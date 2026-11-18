@@ -60,6 +60,20 @@ class CaptionNodeEditor(QtWidgets.QWidget):
                 form.addRow(title,field)
             else:
                 form.addRow(title, field)
+        from .text_color_contrast import SETTING, THRESHOLD, DEFAULT_THRESHOLD, MAX_THRESHOLD, enabled
+        contrast = QtWidgets.QCheckBox('自动增强文字与描边对比')
+        contrast.setChecked(enabled(self.params))
+        contrast.toggled.connect(lambda checked: self.basic_change(SETTING, checked))
+        self.basic_controls[SETTING] = contrast
+        form.addRow(contrast)
+        threshold = QtWidgets.QSpinBox()
+        threshold.setRange(0, MAX_THRESHOLD)
+        threshold.setValue(params.get(THRESHOLD, DEFAULT_THRESHOLD))
+        threshold.setEnabled(contrast.isChecked())
+        threshold.valueChanged.connect(lambda value: self.basic_change(THRESHOLD, value))
+        contrast.toggled.connect(threshold.setEnabled)
+        self.basic_controls[THRESHOLD] = threshold
+        form.addRow('近黑阈值 %', threshold)
         position = QtWidgets.QComboBox()
         for title, value in (("下方", "bottom"), ("中间", "middle"), ("上方", "top")):
             position.addItem(title, value)
@@ -112,9 +126,19 @@ class CaptionNodeEditor(QtWidgets.QWidget):
         if key=='color' and 'color' in self.params.get('color_rules',{}):
             from .palette_rules import set_rule
             set_rule(self.params,'color',None);values['color_rules']=self.params['color_rules']
+            self.sync_basic_contrast()
         self.notify(values)
 
-    def basic_palette_changed(self):self.notify({'color_rules':copy.deepcopy(self.params.get('color_rules',{}))})
+    def sync_basic_contrast(self):
+        from .text_color_contrast import SETTING, THRESHOLD, enabled
+        control = self.basic_controls[SETTING]
+        with QtCore.QSignalBlocker(control):
+            control.setChecked(enabled(self.params))
+        self.basic_controls[THRESHOLD].setEnabled(control.isChecked())
+
+    def basic_palette_changed(self):
+        self.sync_basic_contrast()
+        self.notify({'color_rules':copy.deepcopy(self.params.get('color_rules',{}))})
 
     def notify(self, values):
         try:

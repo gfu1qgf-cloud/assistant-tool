@@ -61,7 +61,7 @@ def render_preview_overlay(title, body, width, height, settings, image_cache=Non
         from .captions import design_layers
         layers, _ = resolve_sources(expand_watermarks(design_layers(normalize_layers(settings.get("layers")), title, body)), title, body)
         from .text_colors import resolve_colors
-        layers = resolve_colors(layers, settings.get("_color_scope", "design"))
+        layers = resolve_colors(layers, settings.get("_color_scope", "design"), palette_scope=settings.get('_palette_scope'))
         from .text_wrap import bind_exclusions
         bind_exclusions(layers, settings.get('_text_wrap_layers'))
         active = [layer for layer in layers if layer["kind"] != "image" and layer["enabled"] and layer["opacity"]]
@@ -165,7 +165,7 @@ def render_overlay(title, body, width, height, settings, image_cache=None, *, al
     from .captions import design_layers
     layers, _ = resolve_sources(expand_watermarks(design_layers(normalize_layers(settings.get("layers")), title, body)), title, body)
     from .text_colors import resolve_colors
-    layers = resolve_colors(layers, settings.get("_color_scope", "design"))
+    layers = resolve_colors(layers, settings.get("_color_scope", "design"), palette_scope=settings.get('_palette_scope'))
     from .text_wrap import bind_exclusions
     bind_exclusions(layers, settings.get('_text_wrap_layers'))
     enabled = {layer["kind"] for layer in layers if layer["enabled"] and layer["opacity"] > 0}

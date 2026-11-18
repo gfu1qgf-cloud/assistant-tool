@@ -600,7 +600,7 @@ def static_planes(title, body, width, height, settings, image_cache):
     from .layer_timing import active as timed
     layers, _ = resolve_sources(layers, title, body)
     from .text_colors import resolve_colors
-    layers = resolve_colors(layers, settings.get("_color_scope", "design"))
+    layers = resolve_colors(layers, settings.get("_color_scope", "design"), palette_scope=settings.get('_palette_scope'))
     from .size_modes import effective
     layers=[effective(layer) for layer in layers]
     result, group, first = [], [], True

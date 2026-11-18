@@ -43,6 +43,9 @@ def prepare_caption(_task, params, _services):
 
 
 def validate_caption_parameters(params):
+    from .text_colors import normalize_color
+    from .text_color_contrast import SETTING, THRESHOLD
+    normalize_color({key: params[key] for key in (SETTING, THRESHOLD) if params.get(key) is not None})
     if 'color_rules' in params:
         from .palette_rules import normalize
         normalize(params['color_rules'])
@@ -80,8 +83,9 @@ def compile_caption(operation, directory, context, video_info, *, timing=None):
         if ref is None:raise ValueError('图片光标缺少资源快照，请重新提交节点。')
         ref.verify()
         if Path(ref.path).resolve()!=Path(layer['caption_cursor_image']).resolve():raise ValueError('光标资源与字幕设置不一致。')
-    from .palette_rules import resolve_object,node_palette_scope
-    layer=resolve_object(layer,node_palette_scope(context))
+    from .palette_rules import node_scope, node_palette_scope
+    from .text_colors import resolve_colors
+    layer = resolve_colors([layer], node_scope(context), palette_scope=node_palette_scope(context))[0]
     context.report(f"字幕节点：每组最多{layer['caption_words']}词，每行最多{layer['caption_per_line']}词；使用输入字幕时间。", None)
     context.check_canceled()
     words = subtitle_words(assets["filename"], video_info["duration"], layer["caption_timing"] == "uniform")

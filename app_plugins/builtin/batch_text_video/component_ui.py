@@ -536,6 +536,11 @@ class TextBoxProperties(QtWidgets.QWidget):
         self.outline_toggle.toggled.connect(self._toggle_outline)
         self.controls["outline_width"].setToolTip("0为关闭描边。像素按1080宽画布计算，导出时按实际画布缩放。")
         self._color(outline,"outline_color","描边颜色")
+        from .text_color_contrast import SETTING, THRESHOLD, MAX_THRESHOLD
+        self._check(outline, SETTING, '自动增强文字与描边对比')
+        self.controls[SETTING].setToolTip('按实际字色加深或提亮描边，必要时偏移色相，避开近黑色。随机配色默认开启。')
+        self._number(outline, THRESHOLD, '近黑阈值 %', 0, MAX_THRESHOLD, 0)
+        self.controls[THRESHOLD].setToolTip('按等效灰度亮度判断近黑。提高阈值会避开更多深色，可能更常偏移色相或提亮。默认 27%。')
         self._number(outline,"outline_opacity","描边不透明度 %",0,100,2)
         self._number(outline,'outline_blur','描边模糊半径 px',0,150,1)
         self.controls['outline_blur'].setToolTip('0为清晰描边；仅柔化描边，文字主体保持清晰。')
@@ -646,6 +651,11 @@ class TextBoxProperties(QtWidgets.QWidget):
         self._weight_status_key = None
 
     def _show_effect_controls(self):
+        from .text_color_contrast import SETTING, THRESHOLD, enabled as contrast_enabled
+        contrast_active = contrast_enabled(self.layer or {})
+        with QtCore.QSignalBlocker(self.controls[SETTING]):
+            self.controls[SETTING].setChecked(contrast_active)
+        self.controls[THRESHOLD].setEnabled(contrast_active)
         caption=bool(self.layer and self.layer['kind']=='caption')
         for section in self.style_sections.sections.values():
             section.disable_content_when_off = not caption
@@ -712,6 +722,7 @@ class TextBoxProperties(QtWidgets.QWidget):
         self.controls["background_mode"].setToolTip(self._background_mode_tip)
 
     def set_layer(self,layer):
+        from .text_color_contrast import SETTING, enabled as contrast_enabled
         self.layer = copy.deepcopy(layer)
         self.setEnabled(bool(layer and layer["kind"] in {"title","body","text","caption"}))
         if not layer or layer["kind"] not in {"title","body","text","caption"}:
@@ -733,7 +744,7 @@ class TextBoxProperties(QtWidgets.QWidget):
             elif isinstance(control,QtWidgets.QAbstractSpinBox):
                 control.setValue(layer[key])
             elif isinstance(control,QtWidgets.QCheckBox):
-                control.setChecked(layer[key])
+                control.setChecked(contrast_enabled(layer) if key == SETTING else layer[key])
             else:
                 control.setText(str(layer[key]))
         self.loading = False
@@ -746,8 +757,11 @@ class TextBoxProperties(QtWidgets.QWidget):
     def update_values(self):
         if self.loading or not self.layer:
             return
+        from .text_color_contrast import SETTING
         values = {}
         for key,control in self.controls.items():
+            if key == SETTING and key not in self.layer and self.sender() is not control:
+                continue  # Editing another field must not freeze the auto default.
             values[key] = control.currentFont().family() if isinstance(control,QtWidgets.QFontComboBox) else control.currentData() if isinstance(control,QtWidgets.QComboBox) else (
                 control.value() if isinstance(control,QtWidgets.QAbstractSpinBox) else control.isChecked() if isinstance(control,QtWidgets.QCheckBox) else control.text().strip())
         if values["font_weight"] is None:

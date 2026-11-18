@@ -24,6 +24,9 @@ def context(window):
 def raw_value(window,key):
     from .caption_styles import effects
     layer=window.owner.layer
+    from .text_color_contrast import SETTING, enabled
+    if key == ('layer', SETTING):
+        return enabled(layer)
     return effects(layer)[key[1]] if key[0]=='effect' else layer[key[1]]
 
 

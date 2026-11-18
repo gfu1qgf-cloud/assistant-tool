@@ -81,6 +81,9 @@ def choose(value,rule,scope,identifier,path):
 
 def resolve_object(value,scope='design'):
     result=dict(value);rules=normalize(result.pop(KEY,{}))
+    from .text_color_contrast import RUNTIME, enabled
+    if rules and enabled(value):
+        result[RUNTIME] = True
     if any(path.startswith('caption_effects/') for path in rules):
         result['caption_effects']=copy.deepcopy(value.get('caption_effects',{}))
     for path,rule in rules.items():
@@ -100,8 +103,11 @@ def resolve_settings(settings,scope):
     from .components import walk_components
     if any(layer.get(KEY) for layer in walk_components(settings.get('layers',[]))):
         result['layers']=copy.deepcopy(settings['layers'])
+        from .caption_rotation import active
         for layer in walk_components(result['layers']):
             if layer.get(KEY):
+                if active(layer) and not layer.get('_caption_variant_id'):
+                    continue  # The active style owns its palette and contrast switch.
                 updated=resolve_object(layer,scope);layer.clear();layer.update(updated)
     return result
 

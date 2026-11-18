@@ -287,6 +287,8 @@ class CaptionParameterWindow(QtWidgets.QDialog):
         self.title.setText('控件：'+layer['name']+'　　预设：'+combo.currentText())
         mode = self.mode.currentData()
         left, right = comparison_layers(layer, mode)
+        from .text_color_contrast import SETTING, enabled
+        left[SETTING], right[SETTING] = enabled(left), enabled(right)
         values, reference = {'layer': left, 'effect': effects(left)}, {'layer': right, 'effect': effects(right)}
         self.table.headerItem().setText(1, '预设原值（只读）' if mode == 'preset' else '当前值（可修改）')
         self.table.headerItem().setText(2, '预设原值（只读）' if mode == 'overrides' else '基础白字（只读）')

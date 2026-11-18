@@ -114,14 +114,10 @@ def build_layer(inputs, params, context, *, media="text"):
         raise ValueError("添加文字没有内容，请连接文字／文案池，或在来源里填写。")
     if kind == "text":
         from .text_colors import resolve_colors
-        task, globals_value = getattr(context, "task", None), getattr(context, "workflow_globals", None)
-        from .palette_rules import node_scope
-        scope=node_scope(context)
-        from .palette_rules import resolve_object,node_palette_scope
-        layer=resolve_object(layer,node_palette_scope(context))
-        layer = resolve_colors([layer], scope)[0]
+        from .palette_rules import node_scope, node_palette_scope
         from .workflow_colors import apply_color_inputs
         layer = apply_color_inputs(layer, inputs)
+        layer = resolve_colors([layer], node_scope(context), palette_scope=node_palette_scope(context))[0]
     if kind == "image":
         from .visual_media import is_animated, VISUAL_SUFFIXES
         from .chroma_key import validate_mask

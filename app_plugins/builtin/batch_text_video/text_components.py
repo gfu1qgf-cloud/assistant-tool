@@ -15,6 +15,10 @@ def text_padding(layer, scale):
 
 def draw_text_groups(painter, groups, layer, x, y, scale):
     """One typography path for static boxes and animated text strips."""
+    from .text_color_contrast import stroke_for
+    stroke = stroke_for(layer, layer['color'])
+    if stroke != layer.get('outline_color', '#000000'):
+        layer = dict(layer, outline_color=stroke)
     painter.setRenderHint(QtGui.QPainter.RenderHint.TextAntialiasing)
     outline = max(1, round(layer.get("outline_width", 2)*scale)) if layer.get("outline_width", 2) else 0
     if layer.get("shadow_enabled"):
