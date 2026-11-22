@@ -9,7 +9,8 @@ from .palette_library import canonical
 
 KEY='color_rules'
 ROOT_FIELDS={'color','outline_color','shadow_color','background_color','key_color','caption_cursor_color',
-             'background_tint_color','title_color','body_color','caption_group_palette'}
+             'background_tint_color','title_color','body_color','caption_group_palette',
+             'color_gradient_end','outline_gradient_end'}
 
 def valid_path(path):
     if path in ROOT_FIELDS:return True

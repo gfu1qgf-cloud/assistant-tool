@@ -15,10 +15,31 @@ def text_padding(layer, scale):
 
 def draw_text_groups(painter, groups, layer, x, y, scale):
     """One typography path for static boxes and animated text strips."""
+    from .text_gradients import brush
     from .text_color_contrast import stroke_for
-    stroke = stroke_for(layer, layer['color'])
+    fill_mode = layer.get('color_gradient', 'none')
+    edge_mode = layer.get('outline_gradient', 'none')
+    colors = [layer['color']]
+    if fill_mode != 'none':
+        colors.append(layer['color_gradient_end'])
+    stroke = stroke_for(layer, colors)
     if stroke != layer.get('outline_color', '#000000'):
         layer = dict(layer, outline_color=stroke)
+    fill_pen = QtGui.QPen(QtGui.QColor(colors[0]))
+    edge_brush = None
+    if fill_mode != 'none' or edge_mode != 'none':
+        ink = QtCore.QRectF()
+        for layout, offset in groups:
+            ink = ink.united(layout_bounds(layout).translated(x, y + offset))
+        if fill_mode != 'none':
+            fill_pen.setBrush(brush(ink, fill_mode, QtGui.QColor(colors[0]), QtGui.QColor(colors[1])))
+        if edge_mode != 'none':
+            last = stroke_for(dict(layer, outline_color=layer['outline_gradient_end']), colors)
+            first_color, last_color = QtGui.QColor(stroke), QtGui.QColor(last)
+            opacity = round(layer['outline_opacity'] * 2.55)
+            first_color.setAlpha(opacity)
+            last_color.setAlpha(opacity)
+            edge_brush = brush(ink, edge_mode, first_color, last_color)
     painter.setRenderHint(QtGui.QPainter.RenderHint.TextAntialiasing)
     outline = max(1, round(layer.get("outline_width", 2)*scale)) if layer.get("outline_width", 2) else 0
     if layer.get("shadow_enabled"):
@@ -35,12 +56,12 @@ def draw_text_groups(painter, groups, layer, x, y, scale):
         paint_blurred(painter, bounds, layer.get('shadow_blur', 0)*scale, draw_shadow)
     if outline and layer.get('outline_position') == 'outside':
         from .text_outline import draw_outside
-        draw_outside(painter, groups, layer, x, y, scale)
+        draw_outside(painter, groups, layer, x, y, scale, brush=edge_brush)
     elif outline:
         def draw_outline(target):
             color = QtGui.QColor(layer.get("outline_color", "#000000"))
             color.setAlpha(round(layer.get("outline_opacity", 84.31)*2.55))
-            target.setPen(color)
+            target.setPen(QtGui.QPen(edge_brush, 1.) if edge_brush is not None else color)
             offsets = [(-outline, 0), (outline, 0), (0, -outline), (0, outline)]
             if outline > 2:
                 offsets += [(-outline, -outline), (-outline, outline), (outline, -outline), (outline, outline)]
@@ -52,8 +73,8 @@ def draw_text_groups(painter, groups, layer, x, y, scale):
             bounds=bounds.united(layout_bounds(layout).translated(x,y+offset))
         paint_blurred(painter,bounds.adjusted(-outline,-outline,outline,outline),
             layer.get('outline_blur',0)*scale,draw_outline)
+    painter.setPen(fill_pen)
     for layout, offset in groups:
-        painter.setPen(QtGui.QColor(layer["color"]))
         layout.draw(painter, QtCore.QPointF(x, y+offset))
 
 

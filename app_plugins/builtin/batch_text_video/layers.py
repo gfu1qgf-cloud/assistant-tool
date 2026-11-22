@@ -112,6 +112,8 @@ def normalize_layers(value=None):
             normalize_background(layer)
             from .text_colors import normalize_color
             normalize_color(layer)
+            from .text_gradients import normalize as normalize_gradients
+            normalize_gradients(layer)
             fields += [("font_min", 8, 200), ("font_max", 8, 200), ("line_spacing", .8, 3)]
             fields += [("letter_spacing",-5,30),("word_spacing",-5,60),("paragraph_spacing",0,120),
                 ("outline_width",0,15),("outline_opacity",0,100),("outline_blur",0,150),("shadow_opacity",0,100),

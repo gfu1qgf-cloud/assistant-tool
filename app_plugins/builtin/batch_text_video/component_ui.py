@@ -448,10 +448,14 @@ class TextBoxProperties(QtWidgets.QWidget):
         self.controls["font"] = font
         self.font_size_form = form
         self.font_size_section = self.style_sections.sections['font']
+        self.font_presets = QtWidgets.QPushButton('高级字体预设…')
+        self.font_presets.clicked.connect(self.choose_font_preset)
+        form.addRow(self.font_presets)
         self._number(form,'font_min','最小字号',8,200,0)
         self._number(form,'font_max','最大字号',8,200,0)
         color_form = form
         self._color(color_form,"color","基准文字颜色")
+        self._gradient_controls(color_form, 'color', '文字')
         mode = Combo()
         mode.addItem("固定颜色", "fixed"); mode.addItem("同色系随机 · 每条视频一个颜色", "family")
         mode.currentIndexChanged.connect(self.update_values)
@@ -536,6 +540,7 @@ class TextBoxProperties(QtWidgets.QWidget):
         self.outline_toggle.toggled.connect(self._toggle_outline)
         self.controls["outline_width"].setToolTip("0为关闭描边。像素按1080宽画布计算，导出时按实际画布缩放。")
         self._color(outline,"outline_color","描边颜色")
+        self._gradient_controls(outline, 'outline', '描边')
         from .text_color_contrast import SETTING, THRESHOLD, MAX_THRESHOLD
         self._check(outline, SETTING, '自动增强文字与描边对比')
         self.controls[SETTING].setToolTip('按实际字色加深或提亮描边，必要时偏移色相，避开近黑色。随机配色默认开启。')
@@ -577,8 +582,9 @@ class TextBoxProperties(QtWidgets.QWidget):
             self.style_sections.body.removeWidget(section)
             form.addRow(section)
         from .property_pairs import order_form_fields, pair_form_fields
-        order_form_fields(form,[font,weight,self.weight_status,flags,cases,
+        order_form_fields(form,[self.font_presets,font,weight,self.weight_status,flags,cases,
             self.controls['font_min'],self.controls['font_max'],self.controls['color'],
+            self.controls['color_gradient'],self.controls['color_gradient_end'],
             self.controls['color_mode'],self.random_color_section,self.layout_section]+
             [self.style_sections.sections[key] for key in ('outline','shadow','background')])
         self.font_size_pair=pair_form_fields(form,'字号',[
@@ -605,6 +611,29 @@ class TextBoxProperties(QtWidgets.QWidget):
         attach_button(control,lambda:self.layer,key,lambda:self._palette_changed(key))
         self.controls[key] = control
         form.addRow(label,control)
+
+    def _gradient_controls(self, form, prefix, title):
+        from .text_gradients import MODES
+        mode = Combo()
+        for label, value in MODES:
+            mode.addItem(label, value)
+        mode.currentIndexChanged.connect(self.update_values)
+        self.controls[prefix + '_gradient'] = mode
+        form.addRow(title + '渐变', mode)
+        self._color(form, prefix + '_gradient_end', '渐变终点色')
+
+    def choose_font_preset(self):
+        if not self.layer or self.layer['kind'] == 'caption':
+            return
+        from .font_presets import FontPresetDialog, preset_patch
+        dialog = FontPresetDialog(self)
+        try:
+            if dialog.exec():
+                patch = preset_patch(self.layer, dialog.selected)
+                self.set_layer({**self.layer, **patch})
+                self.changed.emit(patch)
+        finally:
+            dialog.deleteLater()
 
     def _number(self,form,key,label,low,high,decimals):
         control = Spin()
@@ -657,6 +686,16 @@ class TextBoxProperties(QtWidgets.QWidget):
             self.controls[SETTING].setChecked(contrast_active)
         self.controls[THRESHOLD].setEnabled(contrast_active)
         caption=bool(self.layer and self.layer['kind']=='caption')
+        self.font_presets.setVisible(not caption)
+        for prefix, form in (('color', self.font_size_form),
+                             ('outline', self.style_sections.sections['outline'].content.layout())):
+            mode = self.controls[prefix + '_gradient']
+            end = self.controls[prefix + '_gradient_end']
+            for field, visible in ((mode, not caption), (end, not caption and mode.currentData() != 'none')):
+                field.setVisible(visible)
+                label = form.labelForField(field)
+                if label is not None:
+                    label.setVisible(visible)
         for section in self.style_sections.sections.values():
             section.disable_content_when_off = not caption
             section.sync_enabled()
@@ -693,7 +732,8 @@ class TextBoxProperties(QtWidgets.QWidget):
             self.weight_status.setText(summary)
             self.weight_status.setToolTip(details)
             self._weight_status_key = key
-        for key in ("color","outline_color","shadow_color","background_color"):
+        for key in ("color","outline_color","shadow_color","background_color",
+                    "color_gradient_end","outline_gradient_end"):
             swatch = QtGui.QPixmap(18,18)
             swatch.fill(QtGui.QColor(self.controls[key].text()))
             self.controls[key].setIcon(QtGui.QIcon(swatch))
@@ -731,6 +771,8 @@ class TextBoxProperties(QtWidgets.QWidget):
         normalize_color(self.layer)
         from .text_background import normalize_background
         normalize_background(self.layer)
+        from .text_gradients import normalize as normalize_gradients
+        normalize_gradients(self.layer)
         self.layer.setdefault('outline_position', 'center')
         layer = self.layer
         self.loading = True
@@ -769,7 +811,8 @@ class TextBoxProperties(QtWidgets.QWidget):
             return
         values["color_seed"] = int(values["color_seed"])
         if values["font_min"] > values["font_max"] or not all(QtGui.QColor(values[key]).isValid()
-                for key in ("color","outline_color","shadow_color","background_color")):
+                for key in ("color","outline_color","shadow_color","background_color",
+                            "color_gradient_end","outline_gradient_end")):
             self.setToolTip("请检查字号范围和颜色，当前无效值尚未应用。")
             return
         if self.sender() is self.controls['color_mode'] and values['color_mode']=='family':

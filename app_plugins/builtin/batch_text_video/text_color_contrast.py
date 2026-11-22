@@ -17,8 +17,11 @@ RANDOM_FIELDS = {'color', 'outline_color', 'caption_group_palette',
 def enabled(layer):
     if layer.get(SETTING) is not None:
         return layer[SETTING]
+    rules = layer.get('color_rules', {})
     return (layer.get(RUNTIME, False) or layer.get('color_mode') == 'family'
-            or any(field in RANDOM_FIELDS for field in layer.get('color_rules', {})))
+            or any(field in RANDOM_FIELDS for field in rules)
+            or any(layer.get(prefix + '_gradient', 'none') != 'none' and prefix + '_gradient_end' in rules
+                   for prefix in ('color', 'outline')))
 
 
 @lru_cache(maxsize=4096)

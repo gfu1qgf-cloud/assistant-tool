@@ -15,7 +15,9 @@ POPPINS_FILES = tuple(
 )
 _loaded_application = None
 OPEN_SANS_FILES = ('OpenSans[wdth,wght].ttf', 'OpenSans-Italic[wdth,wght].ttf')
-BUNDLED_FONTS = {'poppins': POPPINS_FILES, 'opensans': OPEN_SANS_FILES}
+BUNDLED_FONTS = {'poppins': POPPINS_FILES, 'opensans': OPEN_SANS_FILES,
+                 'playball': ('Playball-Regular.ttf',), 'cinzel': ('Cinzel[wght].ttf',),
+                 'lobster': ('Lobster-Regular.ttf',)}
 POPPINS_STYLES = dict(zip(range(100, 1000, 100),
     ("Thin", "ExtraLight", "Light", "Regular", "Medium", "SemiBold", "Bold", "ExtraBold", "Black")))
 

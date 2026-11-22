@@ -76,6 +76,16 @@ for resource in ("OpenSans[wdth,wght].ttf", "OpenSans-Italic[wdth,wght].ttf", "O
         raise SystemExit("Missing bundled Open Sans resource: " + resource)
     datas.append((str(data_file), data_file.parent.relative_to(project_root).as_posix()))
 
+# Title preset faces, with unchanged upstream font files and OFL notices.
+for family, filename in (("playball", "Playball-Regular.ttf"), ("cinzel", "Cinzel[wght].ttf"),
+                         ("lobster", "Lobster-Regular.ttf")):
+    font_dir = project_root / "app_plugins" / "builtin" / "batch_text_video" / "fonts" / family
+    for resource in (filename, "OFL.txt", "METADATA.pb", "SOURCE.txt"):
+        data_file = font_dir / resource
+        if not data_file.is_file():
+            raise SystemExit("Missing bundled title font resource: " + str(data_file))
+        datas.append((str(data_file), data_file.parent.relative_to(project_root).as_posix()))
+
 # Bundle the standard, pinned FFmpeg processes and their original notices.
 ffmpeg_runtime = project_root / "runtime" / "ffmpeg"
 required_ffmpeg_files = ("ffmpeg.exe", "ffprobe.exe", "ffplay.exe", "LICENSE", "README.txt", "BUILD_INFO.txt")
