@@ -42,29 +42,26 @@ class FlatSourceInspectorTests(unittest.TestCase):
             if layer['kind'] in {'watermark','node_effect'}: continue
             with self.subTest(kind=layer['kind']):
                 panel.select_layer_id(layer['id']); editor=panel.editor
-                self.assertIs(editor.body.itemAt(0).widget(),editor.content_editor)
+                self.assertEqual(editor.pages.page_index(editor.content_editor), 0)
+                self.assertIs(editor.pages.stack.widget(0).widget().layout().itemAt(0).widget(), editor.content_editor)
                 self.assertNotIn('source',editor.sections)
                 current=editor.content_editor.parentWidget()
                 while current is not editor:
                     self.assertNotIsInstance(current,PropertySection)
                     current=current.parentWidget()
-                for section in editor.sections.values(): section.set_expanded(False)
-                self.assertTrue(editor.content_editor.isVisibleTo(editor))
                 editor.reveal('source'); self.app.processEvents()
+                self.assertTrue(editor.content_editor.isVisibleTo(editor))
 
-    def test_geometry_is_flat_for_text_and_visuals_and_reveal_opens_caption_basic(self):
+    def test_geometry_moves_to_its_page_and_reveal_opens_it(self):
         panel=self.panel()
         for layer in panel.values():
             panel.select_layer_id(layer['id']); editor=panel.editor
             if not editor.geometry_editor: continue
             self.assertIs(editor.targets['position'],editor.geometry_editor)
             self.assertNotIn('position',editor.sections)
-            if layer['kind']=='caption':
-                editor.sections['basic'].set_expanded(False)
-                editor.reveal('position'); self.app.processEvents()
-                self.assertTrue(editor.sections['basic'].toggle.isChecked())
-            else:
-                self.assertIs(editor.geometry_editor.parentWidget(),editor)
+            editor.reveal('position'); self.app.processEvents()
+            self.assertEqual(editor.pages.tabs.currentIndex(), 1)
+            self.assertTrue(editor.geometry_editor.isVisibleTo(editor))
 
     def test_switching_control_types_does_not_lose_source_position_or_style(self):
         panel=self.panel()
@@ -78,6 +75,25 @@ class FlatSourceInspectorTests(unittest.TestCase):
         self.assertEqual(panel.current()['text'],'Moja skúšobná veta.')
         self.assertEqual(panel.current()['x'],37)
         self.assertEqual(panel.current()['font_weight'],700)
+
+    def test_title_search_finds_background_and_keeps_same_panel_after_typing(self):
+        panel = self.panel()
+        panel.select_layer_id('title')
+        editor = panel.editor
+        radius = editor.text_properties.controls['background_radius']
+        pages = editor.pages
+        pages.index_parameters('圆角')
+        label = next(name for name, widget in pages.matches.items() if widget is radius)
+        self.assertIn('外观 / 底色', label)
+        pages.locate_match(label)
+        self.app.processEvents()
+        self.assertEqual(pages.tabs.tabText(pages.tabs.currentIndex()), '外观')
+        self.assertTrue(editor.sections['background'].toggle.isChecked())
+        self.assertFalse(editor.sections['font'].isAncestorOf(radius))
+        self.assertEqual(panel.current()['id'], 'title')
+        panel.select_layer_id('body')
+        panel.select_layer_id('title')
+        self.assertEqual(pages.tabs.tabText(pages.tabs.currentIndex()), '外观')
 
     def test_watermark_sources_and_corner_edits_share_one_panel_without_nested_scrolls(self):
         panel=self.panel(); mark=next(layer for layer in panel.values() if layer['kind']=='watermark')
@@ -129,7 +145,9 @@ class FlatSourceInspectorTests(unittest.TestCase):
             if layer['kind']=='image': self.assertLess(panel.content_editor.height(),160)
             name=('scroll' if layer.get('text_animation') not in (None,'none') else layer['kind'])
             if output and name not in samples:
-                if name=='scroll': panel.editor.sections['scroll'].set_expanded(True)
+                if name=='scroll': panel.editor.reveal('scroll')
+                if name=='title': panel.editor.reveal('background')
+                if name=='caption': panel.editor.reveal('font')
                 scroll.resize(460,1080);self.app.processEvents();scroll.verticalScrollBar().setValue(0)
                 self.assertTrue(scroll.grab().save(str(Path(output)/(name+'.png'))))
                 samples[name]=1

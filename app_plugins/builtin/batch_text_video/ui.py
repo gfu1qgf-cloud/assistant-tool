@@ -535,6 +535,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self.layer_scroll = QtWidgets.QScrollArea()
         self.layer_scroll.setWidgetResizable(True)
         self.layer_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.layer_scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.layer_scroll.setWidget(self.layer_panel)
         catalog_scroll = QtWidgets.QScrollArea()
         catalog_scroll.setWidgetResizable(True)

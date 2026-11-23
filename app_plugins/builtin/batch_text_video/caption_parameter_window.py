@@ -56,7 +56,14 @@ def parameter_targets(owner):
     def add(editor, controls, domain):
         for key, control in controls.items():
             if key in EXCLUDED or control.isHidden(): continue
-            targets[(domain, key)] = (control, control_label(editor, control, key), control_path(control))
+            path = control_path(control)
+            pages = getattr(owner.parameter_panel, 'pages', None)
+            if pages is not None:
+                page = pages.page_index(control)
+                if page >= 0:
+                    tab = pages.tabs.tabText(page)
+                    path = tab if path == '字幕参数' else tab + ' › ' + path
+            targets[(domain, key)] = (control, control_label(editor, control, key), path)
     add(owner, owner.controls, 'layer')
     add(owner, owner.font_effect_controls, 'effect')
     add(owner.effects_editor, owner.effects_editor.controls, 'effect')
@@ -380,6 +387,10 @@ class CaptionParameterWindow(QtWidgets.QDialog):
         target = parameter_targets(self.owner).get(key)
         if target is None: self.refresh(); return
         control = target[0]
+        panel = self.owner.parameter_panel
+        pages = getattr(panel, 'pages', None)
+        if pages is not None:
+            pages.show_widget(control)
         parent = control.parentWidget()
         while parent is not None:
             if isinstance(parent, PropertySection): parent.set_expanded(True)

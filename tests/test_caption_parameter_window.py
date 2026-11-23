@@ -39,11 +39,14 @@ class CaptionParameterWindowTests(unittest.TestCase):
         return {tuple(item.data(0, QtCore.Qt.ItemDataRole.UserRole)): item for item in
                 (window.table.topLevelItem(i) for i in range(window.table.topLevelItemCount()))}
 
-    def test_shortcut_remains_visible_when_basic_is_collapsed_and_titles_stay_plain(self):
+    def test_shortcut_stays_in_toolbar_on_different_pages(self):
         panel, _ = self.panel(); editor = panel.editor
         editor.sections['basic'].set_expanded(False); self.app.processEvents()
         self.assertTrue(panel.caption_properties.parameter_button.isVisible())
-        self.assertIs(panel.caption_properties.parameter_button.parentWidget(), editor.sections['basic'].header)
+        self.assertIs(panel.caption_properties.parameter_button.parentWidget(), editor.pages)
+        editor.reveal('font')
+        self.app.processEvents()
+        self.assertTrue(panel.caption_properties.parameter_button.isVisible())
         self.assertFalse(any('当前使用' in section.toggle.text() for section in editor.findChildren(PropertySection)))
         self.assertFalse(any('#1765ad' in section.toggle.styleSheet() for section in editor.findChildren(PropertySection)))
 

@@ -221,6 +221,11 @@ def apply_style(layer, preset, *, reset_layout=False):
     if not is_catalog(result):
         return preserve_content(freeze_effect_parameters(result),layer)
     style = effects(result,include_common=False)
+    random_sizes = {'word_pop_random', 'word_pop_random_pulse', 'word_random_position', 'scatter_pop'}
+    if style['anim_in_type'] in random_sizes or style['block_typography_enabled']:
+        result['caption_random_size'] = True
+        if result.get('caption_size_contrast') == 0:
+            result['caption_size_contrast'] = 1.
     requested = style['font_family']
     families = {name.casefold(): name for name in QtGui.QFontDatabase.families()}
     fallback = {'arimo': 'Arial', 'anton': 'Impact'}.get(requested.casefold(), 'Poppins')
