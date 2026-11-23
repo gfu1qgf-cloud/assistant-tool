@@ -12,7 +12,7 @@ EFFECT_LABELS = {
     'keyword_match':'匹配方式', 'keyword_color':'关键词颜色', 'keyword_scale':'关键词字号倍数',
     'pop_start':'回弹起始倍数', 'pop_peak':'回弹峰值倍数', 'lzx_pop_scale':'柔弹峰值倍数（1–2）',
     'anim_in_type':'入场动画', 'anim_out_type':'出场动画', 'anim_in_duration':'入场秒数',
-    'anim_out_duration':'出场秒数', 'rotation':'整体旋转角度',
+    'anim_out_duration':'出场秒数', 'rotation':'字词旋转角度',
     'word_pop_random_duration':'逐词弹入秒数', 'word_pop_random_pulse_min_scale':'回弹最小峰值',
     'word_pop_random_pulse_max_scale':'回弹最大峰值', 'word_pop_random_pulse_duration':'逐词回弹秒数',
     'letter_jump_scale':'放大峰值', 'letter_jump_duration':'放大秒数',

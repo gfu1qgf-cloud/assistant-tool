@@ -155,6 +155,9 @@ def render_text_box(layer, width, height, *, _local_surface=False):
     try:
         if _local_surface:
             painter.translate(bleed - background_box.left(), bleed - background_box.top())
+        else:
+            from .layer_transform import angle, turn_painter
+            turn_painter(painter, angle(layer), width*layer['x']/100, height*layer['y']/100)
         if obstacles:
             clip = QtGui.QPainterPath()
             clip.addRect(QtCore.QRectF(0, 0, width, height))

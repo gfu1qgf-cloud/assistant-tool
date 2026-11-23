@@ -69,6 +69,14 @@ class GeometryEditor(QtWidgets.QWidget):
         form.addRow('尺寸方式',self.size_mode)
         self.size_pair = FieldPair([('width','宽',self.properties['width']),('height','高',self.properties['height'])])
         form.addRow('尺寸', self.size_pair)
+        self.rotation = QtWidgets.QDoubleSpinBox()
+        self.rotation.setRange(-180, 180)
+        self.rotation.setDecimals(2)
+        self.rotation.setSuffix(' °')
+        self.rotation.setKeyboardTracking(False)
+        self.rotation.setToolTip('正值顺时针旋转整个控件。')
+        self.rotation.valueChanged.connect(self._rotation_changed)
+        form.addRow('旋转角度', self.rotation)
         self.geometry_labels.update(self.position_pair.labels); self.geometry_labels.update(self.size_pair.labels)
         self.snap_button = QtWidgets.QToolButton()
         self.snap_button.setText('一键贴边／居中')
@@ -88,6 +96,7 @@ class GeometryEditor(QtWidgets.QWidget):
         from .size_modes import effective,is_full
         full=is_full(layer or {})
         self.size_mode.setCurrentIndex(max(0,self.size_mode.findData((layer or {}).get('size_mode','fixed'))))
+        self.rotation.setValue((layer or {}).get('layer_rotation', 0))
         if layer:layer=effective(layer)
         face = bool(layer and layer.get('kind') == 'image' and layer.get('position_reference') == 'face')
         face_index = self.units.findData('face')
@@ -163,12 +172,16 @@ class GeometryEditor(QtWidgets.QWidget):
             self.bind(self.layer)
             self.message.emit('位置调整未应用：'+str(error))
             return
-        values = {key: normalized[key] for key in (*GEOMETRY_KEYS, 'position_anchor_x', 'position_anchor_y','size_mode') if key in normalized}
+        values = {key: normalized[key] for key in (*GEOMETRY_KEYS, 'position_anchor_x', 'position_anchor_y','size_mode','layer_rotation') if key in normalized}
         if normalized.get('position_reference','canvas') != self.layer.get('position_reference','canvas'):
             values['position_reference'] = normalized.get('position_reference','canvas')
         self.layer.update(values)
         self.bind(self.layer)
         self.changed.emit(values)
+
+    def _rotation_changed(self, value):
+        if not self.loading and self.layer:
+            self._emit(dict(self.layer, layer_rotation=value))
 
     def _geometry_changed(self, key):
         if self.loading or not self.layer: return

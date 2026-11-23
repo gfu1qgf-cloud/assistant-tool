@@ -353,7 +353,8 @@ class ComponentNodeTests(unittest.TestCase):
         fixtures=[next(v for v in componentize_layers(None,self.state['settings']) if v['kind']=='title'),
             dict(id='visual',kind='image',name='叠加',source='file',source_file=str(image),path=str(image),
                 x=52,y=44,width=80,height=70,opacity=65,enabled=True),
-            dict(new_caption(),caption_timing='task',font_min=20,font_max=30)]
+            dict(new_caption(),caption_timing='task',font_min=20,font_max=30),
+            dict(new_caption(),caption_timing='task',font_min=20,font_max=30,layer_rotation=25)]
         for layer in fixtures:
             _,effect,converted=self.conversion(layer)
             converted['settings'].update(music_enabled=False,use_voice=layer['kind']=='caption',darkness=0,ffmpeg_path=FFMPEG,

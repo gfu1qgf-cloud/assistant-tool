@@ -658,4 +658,5 @@ def render_design(layer, width, height, *, words=None, duration=None, time=None)
     finally: painter.end()
     from .caption_clip import apply_preview_mask
     apply_preview_mask(image,layer,width,height)
-    return image,layer['font_max']
+    from .layer_transform import rotate_preview
+    return rotate_preview(image, layer), layer['font_max']

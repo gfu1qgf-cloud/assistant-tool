@@ -79,8 +79,9 @@ def prepare_plane(filters, name, ass_path, layer, width, height, duration, fps, 
     from .captions import filter_path
     from .caption_resources import ass_filter
     rate=f'{float(fps):.9f}'
+    from .layer_transform import angle
     mask=mask_image(layer,width,height)
-    if mask is None:
+    if mask is None and not angle(layer):
         filters.append(f'color=c=black@0:s={width}x{height}:r={rate}:d={duration:.9f},'
                        f'format=rgba,{ass_filter(ass_path,alpha=True)}[{name}]')
         return None
@@ -97,27 +98,50 @@ def prepare_plane(filters, name, ass_path, layer, width, height, duration, fps, 
     for color in ('black','white'):
         filters.append(f'color=c={color}:s={width}x{height}:r={rate}:d={duration:.9f},'
                        f'format=rgb24,setparams=range=full,{ass_filter(rgb_ass)}[{name}_{color}]')
-    path=Path(ass_path).with_suffix('.clip.png')
-    if not mask.save(str(path),'PNG'):
+    filters.extend((
+        f'[{name}_black]split[{name}_rgb][{name}_black_alpha]',
+        f'[{name}_black_alpha]format=gbrp,extractplanes=r[{name}_black_r]',
+        f'[{name}_white]format=gbrp,extractplanes=r[{name}_white_r]',
+        f"[{name}_white_r][{name}_black_r]blend=all_expr='255-A+B':shortest=1[{name}_coverage]"))
+    alpha, output = name+'_coverage', name
+    if mask is not None:
+        alpha, output = name+'_alpha', name+'_straight'
+        filters.append(f'[{name}_coverage]split[{alpha}][{name}_mask_alpha]')
+    filters.append(f'[{name}_rgb][{alpha}]alphamerge=shortest=1,setparams=alpha_mode=premultiplied,'
+                   f'format=rgba:alpha_modes=straight[{output}]')
+    if mask is None:
+        return None
+    path = Path(ass_path).with_suffix('.clip.png')
+    if not mask.save(str(path), 'PNG'):
         raise RuntimeError('字幕裁切柔化遮罩保存失败。')
     # Decode the static mask once, then reuse one frame in FFmpeg RAM.
     filters.extend((
         f'[{mask_input}]format=gray,loop=loop=-1:size=1:start=0,setpts=N/({rate}*TB),'
         f'trim=duration={duration:.9f},setsar=1[{name}_mask]',
-        f'[{name}_black]split[{name}_rgb][{name}_black_alpha]',
-        f'[{name}_black_alpha]format=gbrp,extractplanes=r[{name}_black_r]',
-        f'[{name}_white]format=gbrp,extractplanes=r[{name}_white_r]',
-        f"[{name}_white_r][{name}_black_r]blend=all_expr='255-A+B':shortest=1[{name}_coverage]",
-        f'[{name}_coverage]split[{name}_alpha][{name}_mask_alpha]',
-        f'[{name}_rgb][{name}_alpha]alphamerge=shortest=1,setparams=alpha_mode=premultiplied,format=rgba:alpha_modes=straight[{name}_straight]',
         f'[{name}_mask_alpha][{name}_mask]blend=all_mode=multiply:shortest=1[{name}_soft_alpha]',
         f'[{name}_straight][{name}_soft_alpha]alphamerge=shortest=1[{name}]'))
     return path
 
 
 def append_caption(args, filters, source, output, ass_path, layer, width, height, duration, fps, next_index):
-    from .captions import filter_path
-    if Path(ass_path).with_suffix('.cursor.json').is_file():
+    from .layer_transform import angle, rotated_overlay
+    cursor = Path(ass_path).with_suffix('.cursor.json').is_file()
+    if angle(layer):
+        plane = output+'_caption'
+        mask = prepare_plane(filters, plane, ass_path, layer, width, height, duration, fps, f'{next_index}:v')
+        used = 0
+        if mask is not None:
+            args.extend(('-i', str(mask)))
+            used = 1
+        if cursor:
+            from .caption_cursor import append_native
+            combined = output+'_cursor'
+            used += append_native(args, filters, plane, combined, ass_path, layer,
+                                  width, height, duration, fps, next_index+used)
+            plane = combined
+        rotated_overlay(filters, source, plane, output, layer, width, height)
+        return used
+    if cursor:
         text=output+'_text'
         used=append_caption_text(args,filters,source,text,ass_path,layer,width,height,duration,fps,next_index)
         from .caption_cursor import append_native

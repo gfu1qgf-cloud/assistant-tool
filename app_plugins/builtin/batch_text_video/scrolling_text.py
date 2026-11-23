@@ -208,6 +208,8 @@ def render_scroll_preview(layer, width, height, *, duration=None, time=None):
     image = _image(width, height)
     painter = QtGui.QPainter(image)
     try:
+        from .layer_transform import angle, turn_painter
+        turn_painter(painter, angle(layer), assets["x"]+bw/2, assets["y"]+bh/2)
         point = QtCore.QPointF(assets["x"], assets["y"])
         painter.drawImage(point, assets["background"])
         painter.drawImage(point, viewport)
@@ -226,7 +228,7 @@ def prepare_scroll_plane(layer, width, height, duration, directory):
             raise RuntimeError("滚动文字图层保存失败。")
         assets[key] = str(path)
     assets.update(timing=timing, fade=assets["height"]*layer["scroll_edge_fade"]/100,
-                  opacity=layer["opacity"]/100)
+                  opacity=layer["opacity"]/100, rotation=layer.get("layer_rotation", 0))
     return assets
 
 
@@ -256,14 +258,25 @@ def add_scroll_plane(args, filters, assets, input_index, background, label, dura
         f"[{input_index}:v]fps={rate},format=rgba,setpts=PTS-STARTPTS[{prefix}_box]",
         f"[{prefix}_box][{moving}]overlay=0:0:shortest=1:format=auto,format=rgba,colorchannelmixer=aa={assets['opacity']:.9f}[{prefix}_plane]",
     ]
+    plane, x, y = prefix+"_plane", str(assets['x']), str(assets['y'])
+    center = (assets['x']+bw/2, assets['y']+bh/2)
+    if assets.get("rotation"):
+        from .layer_transform import native_rotate
+        filters.append(f"[{plane}]{native_rotate(assets['rotation'])}[{prefix}_rotated]")
+        plane = prefix+"_rotated"
+        x, y = f"{center[0]}-overlay_w/2", f"{center[1]}-overlay_h/2"
     if timing:
         from .overlay_timing import add_timed_plane
         width, height = assets["canvas_width"], assets["canvas_height"]
-        filters += [f"color=c=black@0:s={width}x{height}:r={rate}:d={local_duration:.9f},format=rgba[{prefix}_full_blank]",
-            f"[{prefix}_full_blank][{prefix}_plane]overlay=x={assets['x']}:y={assets['y']}:shortest=1:format=auto[{prefix}_full]"]
-        timed = add_timed_plane(filters, prefix + "_full", prefix + "_timed", width, height, duration, fps, timing,
-                               center=(assets['x']+bw/2, assets['y']+bh/2))
+        if assets.get("rotation"):
+            timed = add_timed_plane(filters, plane, prefix+"_timed", width, height, duration, fps,
+                                    timing, center=center, raw_object=True)
+        else:
+            filters += [f"color=c=black@0:s={width}x{height}:r={rate}:d={local_duration:.9f},format=rgba[{prefix}_full_blank]",
+                f"[{prefix}_full_blank][{plane}]overlay=x={x}:y={y}:shortest=1:format=auto[{prefix}_full]"]
+            timed = add_timed_plane(filters, prefix+"_full", prefix+"_timed", width, height,
+                                    duration, fps, timing, center=center)
         filters.append(f"[{background}][{timed}]overlay=0:0:format=auto:eof_action=pass[{label}]")
     else:
-        filters.append(f"[{background}][{prefix}_plane]overlay=x={assets['x']}:y={assets['y']}:shortest=1:format=auto[{label}]")
+        filters.append(f"[{background}][{plane}]overlay=x='{x}':y='{y}':shortest=1:format=auto[{label}]")
     return 2

@@ -252,7 +252,7 @@ def install_pages(panel, kind):
         position = [panel.geometry_editor]
         if 'text_wrap' in panel.sections:
             position.append(panel.sections['text_wrap'])
-        groups = [('内容', [panel.content_editor]), ('位置', position),
+        groups = [('内容', [panel.content_editor]), ('变换', position),
                   ('外观', [text_appearance(panel.text_properties)]),
                   ('动画', [panel.timing_editor, panel.sections['scroll']])]
     elif kind == 'caption':
@@ -271,10 +271,11 @@ def install_pages(panel, kind):
         cp.rhythm_section.set_expanded(True)
         cp.follow_section.set_expanded(True)
         groups = [('内容', [panel.content_editor, base]),
-                  ('版式', [panel.geometry_editor, cp.rhythm_section, clip]),
+                  ('变换', [panel.geometry_editor]),
+                  ('字幕', [cp.rhythm_section, clip]),
                   ('外观', [appearance]),
-                  ('动画', [panel.timing_editor, panel.sections['rotation'], panel.sections['caption']]),
-                  ('朗读', [cp.follow_section])]
+                  ('动画', [panel.timing_editor, cp.follow_section,
+                            panel.sections['rotation'], panel.sections['caption']])]
     elif kind == 'image':
         visual = panel.visual_properties
         playback, form = form_widget()
@@ -283,7 +284,7 @@ def install_pages(panel, kind):
                       [visual.loop_region_button, visual.loop_region_note])
         visual.hide()
         panel.sections['visual'].set_expanded(True)
-        groups = [('内容', [panel.content_editor, playback]), ('位置', [panel.geometry_editor]),
+        groups = [('内容', [panel.content_editor, playback]), ('变换', [panel.geometry_editor]),
                   ('画面', [visual.basic_form.parentWidget()]), ('抠像', [panel.sections['visual']]),
                   ('动画', [panel.timing_editor, panel.sections['animation'], panel.sections['appearance']])]
     elif kind == 'background':
@@ -293,7 +294,7 @@ def install_pages(panel, kind):
         groups = [('内容', [source]), ('动画', [panel.timing_editor, panel.sections['animation']])]
     elif kind == 'watermark':
         editor = panel.watermark_properties
-        groups = [('内容', [editor.content_group]), ('位置', [editor.position_group]),
+        groups = [('内容', [editor.content_group]), ('变换', [editor.position_group]),
                   ('外观', [text_appearance(editor.text_style)]), ('动画', [panel.timing_editor])]
         detach(editor)
         panel.body.addWidget(editor.corner_group)

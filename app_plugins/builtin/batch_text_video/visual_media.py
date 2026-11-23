@@ -247,6 +247,12 @@ def add_plane(args, filters, layer, input_index, background, label, width, heigh
     from .face_anchor import for_layer as face_for_layer
     face = face_for_layer(layer, alpha_box=alpha_box, ffmpeg=ffmpeg, cancel=cancel)
     raw_anchor = (face["ax"], face["ay"]) if face else (.5, .5)
+    from .layer_transform import angle, angle_bounds, native_rotate
+    degrees = angle(layer)
+    if degrees:
+        turned_width, turned_height = angle_bounds(box_w, box_h, degrees, *raw_anchor)
+        if turned_width*turned_height > 64_000_000 or max(turned_width, turned_height) > 16384:
+            raise ValueError('旋转后的视觉图层过大，请减小控件宽度或高度。')
     loop_box = (box_w, box_h) if alpha_box is None else (
         math.ceil(box_w*alpha_box['width']/alpha_box['w']), math.ceil(box_h*alpha_box['height']/alpha_box['h']))
     loop_source = LoopInput(layer, local_duration, fps, executable, loop_box) if candidate else None
@@ -300,6 +306,16 @@ def add_plane(args, filters, layer, input_index, background, label, width, heigh
     if alpha_box or is_full(layer): effect += ['format=gbrap', 'premultiply=inplace=1']
     effect += native_scale(layer,box_w,box_h)
     if alpha_box or is_full(layer): effect += ['unpremultiply=inplace=1', 'format=rgba']
+    if degrees:
+        if raw_anchor != (.5, .5):
+            # Centre the selected face point on a transparent surface before
+            # rotating, so pan and zoom still use the requested face pivot.
+            ax, ay = raw_anchor
+            effect += ['format=rgba',
+                       f"pad=w='ceil(2*iw*{max(ax, 1-ax):.12f})':h='ceil(2*ih*{max(ay, 1-ay):.12f})':"
+                       f"x='ow/2-iw*{ax:.12f}':y='oh/2-ih*{ay:.12f}':color=black@0"]
+            raw_anchor = (.5, .5)
+        effect.append(native_rotate(degrees))
     if static_source:
         # Cache one fully keyed, despilled, scaled RGBA frame inside FFmpeg.
         # Rebuild the clock before animated scaling, movement and fades. No PNG

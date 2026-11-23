@@ -106,9 +106,11 @@ def compile_caption(operation, directory, context, video_info, *, timing=None):
     from .caption_clip import geometry as clip_geometry
     soft_clip=clip_geometry(layer,width,height) is not None
     cursor=path.with_suffix('.cursor.json').is_file()
+    from .layer_transform import angle
+    rotated = bool(angle(layer))
     from .layer_timing import active
     from .caption_resources import ass_filter,FONT_FOLDER
-    if active(layer) and not (timing or soft_clip or cursor):
+    if active(layer) and not (timing or soft_clip or cursor or rotated):
         # Keep libass blending onto the original canvas. Rendering semi-opaque
         # text onto a new transparent plane would change its coverage/brightness.
         from model.node_workflow.contracts import VideoFilterFragment
@@ -120,11 +122,11 @@ def compile_caption(operation, directory, context, video_info, *, timing=None):
         filters.append(f'[{source}]{format_filter}{ass_filter(path)}[{output}]')
         end_gate(filters, 'output', layer, video_info['duration'])
         return (VideoFilterFragment(operation.video, (), tuple(filters)),)
-    if timing or soft_clip or cursor:
+    if timing or soft_clip or cursor or rotated:
         from .workflow_timing import caption_plane
         return caption_plane(operation, name, "ass", "", context, video_info, timing,
                              center=(width*layer['x']/100, height*layer['y']/100),
-                             clip_layer=layer if soft_clip or cursor or active(layer) else None,directory=directory)
+                             clip_layer=layer if soft_clip or cursor or rotated or active(layer) else None,directory=directory)
     if (path.parent/FONT_FOLDER).is_dir():
         from model.node_workflow.contracts import VideoFilterFragment
         prefix='format=rgba,' if uses_style_renderer(layer) else ''
