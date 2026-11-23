@@ -376,7 +376,7 @@ class LayerPanel(QtWidgets.QWidget):
             elif layer["kind"] == "watermark":
                 item.setToolTip("独立四角水印组件；内容、样式和位置在“水印设置”中统一管理。")
             elif layer["kind"] == "caption":
-                item.setToolTip("跟随当前任务人声，字号可随机；在右侧“字幕样式、时间与动画”中选择预设和对齐来源。播放预览可核对。")
+                item.setToolTip("在右侧「预设」选择字幕样式，在「内容」设置来源与时间戳。可用播放预览核对效果。")
             elif layer['kind'] == 'node_effect':
                 item.setToolTip('节点效果：在此图层位置执行选定工作流，播放预览与导出共用，不重复编码。')
             else:

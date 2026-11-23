@@ -166,20 +166,27 @@ class QueueInspectorLayoutTests(unittest.TestCase):
         editor = panel.editor
         pages = editor.pages
         self.assertEqual([pages.tabs.tabText(i) for i in range(pages.tabs.count())],
-                         ['内容', '变换', '字幕', '外观', '动画'])
+                         ['内容', '预设', '变换', '字幕', '外观', '动画'])
         self.assertEqual(pages.page_index(editor.content_editor), 0)
         self.assertEqual(pages.page_index(editor.sections['basic']), 0)
-        self.assertEqual(pages.page_index(editor.geometry_editor), 1)
-        self.assertEqual(pages.page_index(editor.geometry_editor.rotation), 1)
+        self.assertEqual(pages.page_index(editor.geometry_editor), 2)
+        self.assertEqual(pages.page_index(editor.geometry_editor.rotation), 2)
         cp = panel.caption_properties
         for key in ('caption_display_mode', 'caption_per_line', 'caption_clip_feather'):
-            self.assertEqual(pages.page_index(cp.controls[key]), 2)
-        self.assertEqual(pages.page_index(cp.follow_section), 4)
-        self.assertEqual(pages.page_index(editor.sections['rotation']), 4)
+            self.assertEqual(pages.page_index(cp.controls[key]), 3)
+        self.assertEqual(pages.page_index(cp.follow_section), 5)
+        self.assertEqual(pages.page_index(editor.sections['rotation']), 1)
+        for entry in (cp.controls['caption_preset'], cp.gallery_button, cp.reset_button):
+            self.assertEqual(pages.page_index(entry), 1)
+        self.assertNotEqual(pages.page_index(cp.parameter_button), 1)
+        pages.index_parameters('样式图库')
+        match = next(name for name, widget in pages.matches.items() if widget is cp.gallery_button)
+        pages.locate_match(match)
+        self.assertEqual(pages.tabs.tabText(pages.tabs.currentIndex()), '预设')
         text = panel.text_properties
         font = editor.sections['font']
         for key in ('outline', 'shadow', 'background'):
-            self.assertEqual(pages.page_index(editor.sections[key]), 3)
+            self.assertEqual(pages.page_index(editor.sections[key]), 4)
             self.assertFalse(font.content.isAncestorOf(editor.sections[key]))
         self.assertNotIn('random_size',editor.sections)
         self.assertIs(text.font_size_section,font)

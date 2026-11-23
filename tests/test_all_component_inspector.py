@@ -60,8 +60,35 @@ class FlatSourceInspectorTests(unittest.TestCase):
             self.assertIs(editor.targets['position'],editor.geometry_editor)
             self.assertNotIn('position',editor.sections)
             editor.reveal('position'); self.app.processEvents()
-            self.assertEqual(editor.pages.tabs.currentIndex(), 1)
+            self.assertEqual(editor.pages.tabs.tabText(editor.pages.tabs.currentIndex()), '变换')
             self.assertTrue(editor.geometry_editor.isVisibleTo(editor))
+
+    def test_visual_preset_entry_points_are_on_the_preset_page(self):
+        panel = self.panel()
+        for layer in panel.values():
+            with self.subTest(kind=layer['kind']):
+                panel.select_layer_id(layer['id'])
+                editor = panel.editor
+                pages = editor.pages
+                if layer['kind'] in {'text', 'title', 'body'}:
+                    widget = editor.text_properties.font_presets
+                elif layer['kind'] == 'watermark':
+                    widget = editor.watermark_properties.text_style.font_presets
+                elif layer['kind'] == 'image':
+                    widget = editor.visual_properties.edge_preset
+                    self.assertFalse(widget.isEnabled())
+                    editor.visual_properties.controls['use_saved_matte'].setChecked(False)
+                    mode = editor.visual_properties.controls['key_mode']
+                    mode.setCurrentIndex(mode.findData('green'))
+                    self.assertTrue(widget.isEnabled())
+                    widget.click()
+                    self.assertEqual(panel.current()['key_matte_grow'], -.5)
+                    editor.visual_properties.controls['matting_enabled'].setChecked(False)
+                    self.assertFalse(widget.isEnabled())
+                else:
+                    continue
+                self.assertEqual(pages.tabs.tabText(pages.page_index(widget)), '预设')
+                self.assertEqual(pages.tabs.tabText(pages.tabs.currentIndex()), '内容')
 
     def test_switching_control_types_does_not_lose_source_position_or_style(self):
         panel=self.panel()

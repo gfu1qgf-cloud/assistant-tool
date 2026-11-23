@@ -48,8 +48,6 @@ def text_appearance(editor, *, caption=False):
         editor.style_sections.body.addWidget(section)
     editor.style_sections.sections['font'].set_expanded(False)
     if not caption:
-        detach(editor.font_presets)
-        editor.style_sections.body.insertWidget(0, editor.font_presets)
         from .property_pairs import pair_form_fields
         form = editor.style_sections.sections['background'].content.layout()
         for title, directions in (('横向扩展', (('left','左'), ('right','右'))),
@@ -203,6 +201,8 @@ class InspectorPages(QtWidgets.QWidget):
             entries = []
             entries.extend((item.toggle.text(), item) for item in page.findChildren(PropertySection))
             entries.extend((item.text(), item) for item in page.findChildren(QtWidgets.QCheckBox) if item.text())
+            if title == '预设':
+                entries.extend((item.text(), item) for item in page.findChildren(QtWidgets.QPushButton))
             for label in page.findChildren(QtWidgets.QLabel):
                 target = label.buddy()
                 form = label.parentWidget().layout()
@@ -248,7 +248,9 @@ def install_pages(panel, kind):
     if not panel.flat_sources:
         return
     tools = ()
+    presets = []
     if kind in {'title', 'body', 'text'}:
+        presets = [panel.text_properties.font_presets]
         position = [panel.geometry_editor]
         if 'text_wrap' in panel.sections:
             position.append(panel.sections['text_wrap'])
@@ -261,6 +263,13 @@ def install_pages(panel, kind):
         base.toggle.setText('字幕来源与时间戳')
         tools = (cp.parameter_button,)
         fields = cp.controls
+        cp.preset_page, preset_form = form_widget()
+        transfer_rows(cp.forms['caption'], preset_form, (fields['caption_preset'], cp.preset_actions))
+        cp.forms['presets'] = preset_form
+        preset_form.labelForField(fields['caption_preset']).setText('字幕预设')
+        presets = [cp.preset_page]
+        if 'rotation' in panel.sections:
+            presets.append(panel.sections['rotation'])
         rhythm = cp.forms['caption_layout']
         transfer_rows(cp.forms['caption'], rhythm, (fields['caption_display_mode'], cp.display_note), at=0)
         clip, clip_form = form_widget()
@@ -270,14 +279,18 @@ def install_pages(panel, kind):
         cp.rhythm_section.toggle.setText('字幕显示与换行')
         cp.rhythm_section.set_expanded(True)
         cp.follow_section.set_expanded(True)
-        groups = [('内容', [panel.content_editor, base]),
-                  ('变换', [panel.geometry_editor]),
-                  ('字幕', [cp.rhythm_section, clip]),
-                  ('外观', [appearance]),
-                  ('动画', [panel.timing_editor, cp.follow_section,
-                            panel.sections['rotation'], panel.sections['caption']])]
+        content = [panel.content_editor, base] if hasattr(panel, 'content_editor') else [base]
+        if panel.mode == 'variant':
+            base.toggle.setText('名称与不透明度')
+        groups = [('内容', content)]
+        animation = [cp.follow_section, panel.sections['caption']]
+        if panel.mode != 'variant':
+            groups.append(('变换', [panel.geometry_editor]))
+            animation.insert(0, panel.timing_editor)
+        groups.extend([('字幕', [cp.rhythm_section, clip]), ('外观', [appearance]), ('动画', animation)])
     elif kind == 'image':
         visual = panel.visual_properties
+        presets = [visual.edge_preset]
         playback, form = form_widget()
         keys = ('media_loop', 'media_loop_transition', 'media_loop_fade', 'media_audio_enabled', 'media_audio_volume')
         transfer_rows(visual.basic_form, form, [visual.controls[key] for key in keys] +
@@ -294,6 +307,7 @@ def install_pages(panel, kind):
         groups = [('内容', [source]), ('动画', [panel.timing_editor, panel.sections['animation']])]
     elif kind == 'watermark':
         editor = panel.watermark_properties
+        presets = [editor.text_style.font_presets]
         groups = [('内容', [editor.content_group]), ('变换', [editor.position_group]),
                   ('外观', [text_appearance(editor.text_style)]), ('动画', [panel.timing_editor])]
         detach(editor)
@@ -303,6 +317,8 @@ def install_pages(panel, kind):
     else:
         groups = [('内容', [panel.node_effect_properties]), ('动画', [panel.timing_editor])]
 
+    if presets:
+        groups.insert(1, ('预设', presets))
     panel.pages = InspectorPages(groups, tools=tools, parent=panel)
     panel.body.addWidget(panel.pages, 1)
     if kind == 'background':
