@@ -8,7 +8,7 @@ from .folder_clone import PURPOSE as CLONE_PURPOSE
 class GoogleDriveBrowserPlugin:
     plugin_id = 'google_drive_browser'
     display_name = '谷歌网盘助手'
-    version = '1.5'
+    version = '1.6'
     required_api_version = 1
 
     def __init__(self):

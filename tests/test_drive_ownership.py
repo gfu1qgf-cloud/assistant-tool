@@ -404,7 +404,7 @@ class OwnershipUiTests(unittest.TestCase):
         self.assertEqual(request['operation'],'receive_scan')
         window.completed(dict(root=ROOT,source=None,target=NEW,rows=[dict(id=FILE,name=FILE,status='pending')],
                               free_bytes=None,estimated_bytes=0))
-        window.finished()
+        window._task_finished()
         self.assertTrue(window.accept.isEnabled())
         with patch.object(QtWidgets.QMessageBox,'exec',return_value=QtWidgets.QMessageBox.StandardButton.Yes):
             window.accept.click()
@@ -413,6 +413,79 @@ class OwnershipUiTests(unittest.TestCase):
         self.assertEqual(request['target_ref']['account_id'],'target01')
         self.assertEqual(request['operation'],'accept')
         self.assertTrue(all(call.kwargs['account_id']=='target01' for call in context.prepare_google_account.call_args_list))
+
+    def test_sender_result_refreshes_actions_after_background_handle_is_released(self):
+        window, context = self.make_window()
+        window.source_account.setCurrentIndex(window.source_account.findData('source01'))
+        window.target_account.setCurrentIndex(window.target_account.findData('target01'))
+        window.start_scan()
+        finish = context.submit_background_task.return_value.finished.connect.call_args.args[0]
+        finish()
+        result = dict(root=ROOT, source=OLD, target=NEW, free_bytes=None, estimated_bytes=0,
+                      rows=[dict(id=f'file{i}', name=f'file{i}', status='ready') for i in range(79)])
+        window.completed(result)
+        self.assertTrue(window.invite.isEnabled())
+        self.assertFalse(window.accept.isEnabled())
+        self.assertIn('批量发起', window.status.text())
+        with patch.object(QtWidgets.QMessageBox, 'exec', return_value=QtWidgets.QMessageBox.StandardButton.Yes):
+            window.invite.click()
+        self.assertEqual(context.submit_background_task.call_args.kwargs['payload']['operation'], 'invite')
+
+    def test_receiver_result_recovers_when_finished_signal_is_missing(self):
+        window, context = self.make_window()
+        window.source_account.setCurrentIndex(window.source_account.findData('source01'))
+        window.target_account.setCurrentIndex(window.target_account.findData('target01'))
+        window.start_receive_scan()
+        handle = context.submit_background_task.return_value
+        window.completed(dict(root=ROOT, source=None, target=NEW, free_bytes=None, estimated_bytes=0,
+                              rows=[dict(id=FILE, name=FILE, status='not_invited')]))
+        handle.isSettled.return_value = True
+        window.stop()
+        handle.requestInterruption.assert_not_called()
+        self.assertIsNone(window.handle)
+        self.assertTrue(window.scan.isEnabled())
+        self.assertFalse(window.invite.isEnabled())
+        self.assertFalse(window.accept.isEnabled())
+        self.assertIn('扫描可发起项目', window.status.text())
+
+    def test_real_background_signals_unlock_on_success_and_queued_cancel(self):
+        import time
+        from model.BackgroundTasks import BackgroundTaskManager
+
+        window, context = self.make_window()
+        window.source_account.setCurrentIndex(window.source_account.findData('source01'))
+        window.target_account.setCurrentIndex(window.target_account.findData('target01'))
+        manager = BackgroundTaskManager(logger=lambda *_: None)
+        self.addCleanup(manager.shutdown)
+        result = dict(root=ROOT, source=OLD, target=NEW, free_bytes=None, estimated_bytes=0,
+                      rows=[dict(id=FILE, name=FILE, status='ready')])
+
+        def submit(**kwargs):
+            return manager.submit(owner='google_drive_browser', **{**kwargs, 'runner': lambda *_: result})
+
+        context.submit_background_task.side_effect = submit
+        window.start_scan()
+        deadline = time.monotonic() + 5
+        while (manager.is_busy() or not window.invite.isEnabled()) and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(.005)
+        try:
+            self.assertIsNone(window.handle)
+            self.assertTrue(window.invite.isEnabled())
+            self.assertFalse(window.task_watch.isActive())
+            window.start_scan()
+            window.stop()
+            self.assertIsNone(window.handle)
+            self.assertTrue(window.scan.isEnabled())
+            self.assertFalse(window.invite.isEnabled())
+            self.assertIn('已取消', window.status.text())
+            self.assertNotIn('等待当前', window.status.text())
+        finally:
+            manager.cancel_all()
+            deadline = time.monotonic() + 5
+            while manager.is_busy() and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(.005)
 
     def test_account_manager_refreshes_picker_from_signal(self):
         from qt_compat import QtCore

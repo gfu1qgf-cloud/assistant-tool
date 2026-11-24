@@ -8,6 +8,7 @@ from .ownership import (ITEM_STATUS, PURPOSE, RESOURCE, folder_id,
 
 EMAIL_ROLE = int(QtCore.Qt.ItemDataRole.UserRole) + 1
 READY_ROLE = EMAIL_ROLE + 1
+READ_ONLY = {'scan', 'receive_scan'}
 
 
 class OwnershipDialog(QtWidgets.QDialog):
@@ -15,6 +16,11 @@ class OwnershipDialog(QtWidgets.QDialog):
         super().__init__(parent)
         self.context = context
         self.handle = self.plan = self.bindings = None
+        self.operation = None
+        self.stopping = self.received_outcome = False
+        self.task_watch = QtCore.QTimer(self)
+        self.task_watch.setInterval(500)
+        self.task_watch.timeout.connect(self.recover_terminal_task)
         self.authorization_page = None
         self.setWindowTitle('Google Drive · 批量转移所有权')
         self.resize(870, 560)
@@ -44,6 +50,7 @@ class OwnershipDialog(QtWidgets.QDialog):
         actions = QtWidgets.QHBoxLayout()
         self.accounts = QtWidgets.QPushButton('添加 Google 账号…')
         self.scan = QtWidgets.QPushButton('扫描可发起项目')
+        self.scan.setToolTip('用旧账号扫描可转移的原文件，为「批量发起」准备清单。')
         self.invite = QtWidgets.QPushButton('批量发起…')
         self.receive_scan = QtWidgets.QPushButton('只用新账号查邀请')
         self.accept = QtWidgets.QPushButton('新账号批量接收…')
@@ -159,13 +166,14 @@ class OwnershipDialog(QtWidgets.QDialog):
             self.identity.setText(f'{"、".join(missing)}尚未授权网盘转移，请点账号旁边的「补授权」。' if missing else
                                   '发起时核对两账号；仅接收时只核对新账号。')
         self.scan.setEnabled(bool(idle and distinct and not missing and self.root.text().strip()))
-        eligible = idle and distinct and not missing and self.plan and not self.plan.get('stopped')
+        eligible = (idle and distinct and not missing and self.plan and self.plan['source'] is not None
+                    and not self.plan.get('stopped'))
         self.receive_scan.setEnabled(bool(idle and have_target and self.root.text().strip()))
         statuses = {row['status'] for row in self.plan['rows']} if self.plan else set()
         self.invite.setEnabled(bool(eligible and 'ready' in statuses))
         self.accept.setEnabled(bool(idle and have_target and self.plan and not self.plan.get('stopped')
                                     and 'pending' in statuses))
-        self.cancel.setEnabled(not idle)
+        self.cancel.setEnabled(not idle and not self.stopping)
 
     def open_accounts(self, account_id=None):
         try:
@@ -278,15 +286,19 @@ class OwnershipDialog(QtWidgets.QDialog):
             payload={**bindings, **values, 'operation': operation}, kind='network',
             resources=[RESOURCE], retryable=False)
         self.handle = handle
+        self.operation = operation
+        self.stopping = self.received_outcome = False
         handle.completed.connect(self.completed)
         handle.failed.connect(self.failed)
         handle.progressChanged.connect(self.report)
-        handle.finished.connect(self.finished)
+        handle.finished.connect(self._task_finished)
+        self.task_watch.start()
         self.status.setText('后台执行：'+title)
         self.update_buttons()
 
     def report(self, message, _percent):
-        self.status.setText(message)
+        if not self.stopping:
+            self.status.setText(message)
 
     def completed(self, plan):
         self.plan = plan
@@ -314,20 +326,45 @@ class OwnershipDialog(QtWidgets.QDialog):
         guidance = ('这里只显示新账号能看到的邀请；普通共享不等于所有权邀请。'
                     if receiver_only else '转移后可点「只用新账号查邀请」复核，不需要旧凭据。')
         if receiver_only and not any(row['status'] == 'pending' for row in plan['rows']):
-            guidance = '未发现该目录里仍可接收的邀请；不可读分支请看表格，也可在 Google Drive 搜索 pendingowner:me。'
+            guidance = '该目录没有可接收的邀请。要发起转移，请点「扫描可发起项目」。'
+        elif not receiver_only and any(row['status'] == 'ready' for row in plan['rows']):
+            guidance = '有原文件可发起转移。请点「批量发起…」，核对后确认。'
         self.status.setText(plan.get('stopped') or '已核对本次结果。'+extra+guidance)
+        self.received_outcome = True
+        self.update_buttons()
 
     def failed(self, message):
         self.status.setText(message+' 请先重新扫描；不会自动重试。')
         if self.plan:
             self.plan['stopped'] = message
-
-    def finished(self):
-        self.handle = None
+        self.received_outcome = True
         self.update_buttons()
 
+    @QtCore.pyqtSlot()
+    def _task_finished(self):
+        self.handle = None
+        self.operation = None
+        self.stopping = False
+        self.task_watch.stop()
+        self.update_buttons()
+
+    def recover_terminal_task(self):
+        handle = self.handle
+        if handle is None or handle.isSettled() is not True:
+            return
+        if not self.received_outcome:
+            self.invalidate()
+            self.status.setText('后台任务已结束，未收到结果。请重新扫描核对。')
+        self._task_finished()
+
     def stop(self):
-        if self.handle is not None:
-            self.handle.requestInterruption()
-            self.status.setText('已请求停止，等待当前请求结束；已经写入的项目不会撤销。')
-            self.cancel.setEnabled(False)
+        self.recover_terminal_task()
+        handle = self.handle
+        if handle is None or self.stopping:
+            return
+        self.stopping = True
+        message = '正在停止只读扫描，等待当前 Google 请求结束。' if self.operation in READ_ONLY else (
+            '正在停止，等待当前 Google 请求结束。已完成的云端操作会保留。')
+        self.status.setText(message)
+        self.update_buttons()
+        handle.requestInterruption()
