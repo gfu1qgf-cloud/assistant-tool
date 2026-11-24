@@ -77,16 +77,24 @@ class RealEncodingPipelineTests(unittest.TestCase):
         expected,serial=self.batch(serial_store,serial)
         parallel_store,parallel=self.state('parallel',3)
         barrier=threading.Barrier(3)
+        prepare_barrier=threading.Barrier(3)
         seen=[]
+        preparing=[]
         from app_plugins.builtin.batch_text_video.prepared_export import PreparedExport
         original=PreparedExport.encode
+        render_overlay=engine.render_overlay
         def encode(item):
             seen.append(threading.get_ident())
             barrier.wait(timeout=15)
             return original(item)
-        with patch.object(PreparedExport,'encode',encode):
+        def prepare_overlay(*args, **kwargs):
+            preparing.append(threading.get_ident())
+            prepare_barrier.wait(timeout=15)
+            return render_overlay(*args, **kwargs)
+        with patch.object(PreparedExport,'encode',encode), patch.object(engine,'render_overlay',prepare_overlay):
             actual,parallel=self.batch(parallel_store,parallel)
         self.assertEqual(len(set(seen)),3)
+        self.assertEqual(len(set(preparing)),3)
         self.assertAlmostEqual(parallel['music'][0]['cursor'],2.4,places=3)
         self.assertEqual(parallel['music'][0]['cursor'],serial['music'][0]['cursor'])
         self.assertEqual(parallel['settings']['layers'][1]['sequence_cursor'],0)
@@ -97,6 +105,50 @@ class RealEncodingPipelineTests(unittest.TestCase):
             difference=ImageStat.Stat(ImageChops.difference(self.frame(a),self.frame(b))).mean
             self.assertLess(max(difference),2.,difference)
         self.assertFalse(list((self.root/'parallel').glob('.text-video-*')))
+
+    def test_preparation_failure_keeps_reserved_input_for_retry(self):
+        store, state = self.state('prepare-retry', 3)
+        overlay = engine.render_overlay
+
+        def fail_middle(title, *args, **kwargs):
+            if title == 'TITLE 1':
+                raise ValueError('synthetic preparation failure after reservation')
+            return overlay(title, *args, **kwargs)
+
+        ids = [job['id'] for job in state['jobs']]
+        callbacks = (threading.Event(), lambda *_: None, lambda *_: None, lambda *_: None)
+        with patch.object(engine, 'render_overlay', fail_middle):
+            result, state = execute_batch(store, state, ids, *callbacks)
+        self.assertEqual((result['completed'], result['failed']), (2, 1), result)
+        self.assertNotIn('error', result)
+        job = state['jobs'][1]
+        self.assertEqual(job['status'], '需处理')
+        self.assertEqual(job['render_assignment']['sources']['footer']['value'], 'POOL-1')
+        self.assertAlmostEqual(job['render_assignment']['music']['item']['cursor'], .8)
+        self.assertEqual(state['jobs'][2]['render_assignment']['sources']['footer']['value'], 'POOL-2')
+        cursor = state['music'][0]['cursor']
+        result, state = execute_batch(store, state, [ids[1]], *callbacks)
+        self.assertEqual((result['completed'], result['failed']), (1, 0), result)
+        self.assertEqual(state['music'][0]['cursor'], cursor)
+
+    def test_cancellation_closes_all_active_preparation_contexts(self):
+        store, state = self.state('cancel-prepare', 3)
+        cancel = threading.Event()
+        barrier = threading.Barrier(3, action=cancel.set)
+
+        def hold_overlay(*_args, **_kwargs):
+            barrier.wait(timeout=15)
+            raise engine.Cancelled('interrupted while preparing')
+
+        ids = [job['id'] for job in state['jobs']]
+        with patch.object(engine, 'render_overlay', hold_overlay):
+            result, state = execute_batch(store, state, ids, cancel, lambda *_: None,
+                                          lambda *_: None, lambda *_: None)
+        self.assertTrue(result['cancelled'], result)
+        self.assertNotIn('error', result)
+        self.assertEqual(result['completed'], 0)
+        self.assertFalse(list((self.root/'cancel-prepare').glob('.text-video-*')))
+        self.assertTrue(all(job.get('render_assignment') for job in state['jobs']))
 
     def test_prepared_result_is_not_published_until_coordinator_requests_it(self):
         store,state=self.state('staged',1)

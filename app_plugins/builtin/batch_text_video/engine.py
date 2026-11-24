@@ -399,7 +399,7 @@ def safe_output(folder, name, inputs, *, input_identities=None):
 
 
 @contextmanager
-def _prepare_static_text(job, state, directory, cancel=None, progress=None, report=None, preview=False, *, node_effects=None, preview_limit=None):
+def _prepare_static_text(job, state, directory, cancel=None, progress=None, report=None, preview=False, *, node_effects=None, preview_limit=None, reserve_assignment=None):
     started = time.monotonic()
     if preview_limit is not None and (not preview or isinstance(preview_limit, bool) or
             not isinstance(preview_limit, (int, float)) or not math.isfinite(preview_limit) or
@@ -531,19 +531,57 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
     if music_session is not None:
         media_directory = music_session.media_cache.directory(media_directory, keep=settings.get('keep_media_cache', True))
         music_session.prime(state, media_directory / 'music-cache', ffmpeg, ffprobe)
-    settings = prepare_background_settings(job["path"], media, settings, ffmpeg, directory, cancel)
-    if settings.get("_background_crop"):
-        report("铺满画面：自动去除素材自带的稳定黑边（不修改原文件）。")
-    # Keep all Qt/font work on its stable preparation thread, while independent
-    # audio read-ahead overlaps background analysis, text layout and alignment.
-    if job.get('render_cache_token') or not hasattr(_LAYER_CACHE, "images"):
-        _LAYER_CACHE.images = ImageCache()
-    stage(progress, '生成文字／图层')
-    overlay, layout = render_overlay(job["title"], job["body"], width, height, settings, _LAYER_CACHE.images)
+    from .render_assignment import capture as capture_assignment
+    from .task_associations import dependencies
+
+    def assignment_for(music):
+        assignment = capture_assignment(job, state, settings['layers'], music, voice_path)
+        effective_assignment = copy.deepcopy(discovered['job'].get('render_assignment') or assignment)
+        effective_assignment.setdefault('cursor_sources', {}).update(assignment.get('cursor_sources', {}))
+        signature = dependencies({**discovered['job'], 'render_assignment': effective_assignment}, association_state['settings'])[0]
+        change = discovered['proposal']['fields'].setdefault('association_signature', dict(
+            present='association_signature' in discovered['job'], before=discovered['job'].get('association_signature')))
+        change['after'] = signature
+        return assignment
+
     with data_io.TemporaryDirectory(prefix=".text-video-", dir=output.parent) as temporary, ExitStack() as leases:
         temporary = Path(temporary)
         from model.MediaCacheLeases import media_cache_lease, trim_generated_cache
         target = temporary / "video.mp4"
+
+        def prepare_music():
+            stage(progress, '准备音乐')
+            music_started = time.monotonic()
+            track = choose_music(state, duration, media_directory / 'music-cache', ffmpeg, ffprobe, cancel, report)
+            if track:
+                report(f'音乐准备完成：{time.monotonic()-music_started:.2f}秒（含预取等待）。')
+                if track.get('generated', False):
+                    leases.callback(trim_generated_cache, Path(track['path']).parent, '.flac', 1024**3)
+                    leases.enter_context(media_cache_lease(track['path']))
+                    if music_session is not None:
+                        music_session.release(track['path'])
+            return track
+
+        if reserve_assignment is not None:
+            # Advance each pool in queue order, then release the expensive
+            # image/ASS/FFmpeg preparation to this job's worker independently.
+            from types import SimpleNamespace
+            music = prepare_music()
+            assignment = assignment_for(music)
+            reservation = reserve_assignment(SimpleNamespace(output=output, duration=duration,
+                overwrite=settings['overwrite'], requested_output=requested_output, source_paths=tuple(inputs),
+                music=music, sequence_plan=sequence_plan, assignment=assignment, render_config=config,
+                association_updates=discovered['proposal']))
+            output = reservation.output
+        settings = prepare_background_settings(job["path"], media, settings, ffmpeg, directory, cancel)
+        if settings.get("_background_crop"):
+            report("铺满画面：自动去除素材自带的稳定黑边（不修改原文件）。")
+        if job.get('render_cache_token') or not hasattr(_LAYER_CACHE, "images"):
+            # Keep the old aggregate image-cache budget across preparation lanes.
+            _LAYER_CACHE.images = (ImageCache(limit=64*1024**2//workers)
+                                   if reserve_assignment is not None else ImageCache())
+        stage(progress, '生成文字／图层')
+        overlay, layout = render_overlay(job["title"], job["body"], width, height, settings, _LAYER_CACHE.images)
         from .visual_media import needs_plane, add_plane
         from .scrolling_text import is_scrolling, prepare_scroll_plane, add_scroll_plane
         from . import layer_timing
@@ -578,17 +616,9 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
             elif not value.save(str(path), "PNG"):
                 raise RuntimeError("文字图层保存失败。")
             prepared.append((kind, (path,value) if kind=='caption' else path))
-        stage(progress, '准备音乐')
-        music_started = time.monotonic()
-        music = choose_music(state, duration, media_directory / 'music-cache', ffmpeg, ffprobe, cancel, report)
-        if music:
-            report(f'音乐准备完成：{time.monotonic()-music_started:.2f}秒（含预取等待）。')
+        if reserve_assignment is None:
+            music = prepare_music()
         stage(progress, '组装画面与音轨')
-        if music and music.get('generated', False):
-            leases.callback(trim_generated_cache, Path(music['path']).parent, '.flac', 1024**3)
-            leases.enter_context(media_cache_lease(music['path']))
-            if music_session is not None:
-                music_session.release(music['path'])
         args = [ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", *filter_thread_args(workers)]
         if not media.get("_background_trim") and adaptation and adaptation["repeating"] and (not adaptation["fade"] or
                 media["audio"] and settings["keep_audio"] and not voice_path):
@@ -757,15 +787,10 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
             sequence_plan.extend(copy.deepcopy(node_effects.sequence_plan))
         from .prepared_export import PreparedExport
         from .caption_resources import memory_for_directory
-        from .render_assignment import capture as capture_assignment
-        assignment = capture_assignment(job, state, settings['layers'], music, voice_path)
-        from .task_associations import dependencies
-        effective_assignment=copy.deepcopy(discovered['job'].get('render_assignment') or assignment)
-        effective_assignment.setdefault('cursor_sources',{}).update(assignment.get('cursor_sources',{}))
-        final_signature=dependencies({**discovered['job'],'render_assignment':effective_assignment},association_state['settings'])[0]
-        change=discovered['proposal']['fields'].setdefault('association_signature',dict(
-            present='association_signature' in discovered['job'],before=discovered['job'].get('association_signature')))
-        change['after']=final_signature
+        if reserve_assignment is None:
+            assignment = assignment_for(music)
+        else:
+            music, sequence_plan = reservation.music, reservation.sequence_plan
         stage(progress, '等待编码名额')
         yield PreparedExport(args, target, output, ffprobe, encoded_duration, has_audio, music,
             sequence_plan, cancel, progress, report, settings['overwrite'], encoder,
@@ -778,7 +803,7 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
 
 
 @contextmanager
-def prepare_static_text(job, state, directory, cancel=None, progress=None, report=None, preview=False, *, node_effects=None, preview_limit=None):
+def prepare_static_text(job, state, directory, cancel=None, progress=None, report=None, preview=False, *, node_effects=None, preview_limit=None, reserve_assignment=None):
     # Reject a malformed/forbidden proxy limit before reading state, creating
     # cache sessions or touching media. Keep formal export untruncated.
     if preview_limit is not None and (not preview or isinstance(preview_limit, bool) or
@@ -795,7 +820,7 @@ def prepare_static_text(job, state, directory, cancel=None, progress=None, repor
         # Restore this thread's cancellation scope before yielding the export.
         with cancel_scope(cancel):
             prepared = stack.enter_context(_prepare_static_text(job, state, directory, cancel, progress, report, preview,
-                node_effects=node_effects, preview_limit=preview_limit))
+                node_effects=node_effects, preview_limit=preview_limit, reserve_assignment=reserve_assignment))
         yield prepared
 
 
@@ -814,6 +839,7 @@ def render_static_text(job, state, directory, cancel=None, progress=None, report
 
 
 render_static_text.prepare_export = prepare_static_text
+prepare_static_text.supports_early_assignment = True
 
 
 RENDERERS = {"static_text": render_static_text}
