@@ -104,13 +104,13 @@ class UnifiedSourcesTests(unittest.TestCase):
         for change in ({"blend_mode":"unknown"}, {"key_similarity":float("nan")}, {"media_loop":1}):
             with self.subTest(change=change), self.assertRaises(ValueError): normalize_visual({**layer, **change})
 
-    def test_pool_plus_button_and_audio_mixing_folded_by_default(self):
+    def test_pool_creation_menu_and_audio_mixing_folded_by_default(self):
         with tempfile.TemporaryDirectory() as root, patch.object(BatchTextVideoDialog, "request_background"):
             dialog = BatchTextVideoDialog(store=Store(root))
             self.assertIsNone(dialog.resources.cornerWidget(QtCore.Qt.Corner.TopRightCorner))
-            self.assertTrue(dialog.pool_tools.isAncestorOf(dialog.new_pool_button))
-            self.assertFalse(dialog.new_pool_button.isHidden())
-            self.assertEqual(dialog.new_pool_button.text(),'新建池…')
+            self.assertEqual(dialog.pool_tools.findChildren(QtWidgets.QToolButton), [dialog.pool_add_button])
+            resources = next(action.menu() for action in dialog.menu_bar.actions() if action.text() == '资源')
+            new_pool = next(action for action in resources.actions() if action.text() == '新建资源池…')
             self.assertFalse(dialog.mix_toggle.isChecked())
             tabs = dialog.project_tabs
             self.assertEqual([tabs.tabText(i) for i in range(tabs.count())], ['视频', '音频', '时长'])
@@ -118,9 +118,9 @@ class UnifiedSourcesTests(unittest.TestCase):
             self.assertTrue(tabs.pages['audio'].isAncestorOf(dialog.mix_toggle))
             self.assertTrue(tabs.pages['duration'].isAncestorOf(dialog.controls['unvoiced_duration_seconds']))
             with patch("app_plugins.builtin.batch_text_video.custom_pool_ui.NewPoolDialog.exec",
-                       return_value=QtWidgets.QDialog.DialogCode.Rejected):
-                hit = []; dialog.new_pool_button.clicked.connect(lambda: hit.append(True))
-                dialog.new_pool_button.click(); self.assertTrue(hit)
+                       return_value=QtWidgets.QDialog.DialogCode.Rejected) as opened:
+                new_pool.trigger()
+                opened.assert_called_once()
             dialog.close(); dialog.deleteLater(); self.app.processEvents()
 
     def test_fixed_audio_file_sets_one_file_source_and_persists(self):

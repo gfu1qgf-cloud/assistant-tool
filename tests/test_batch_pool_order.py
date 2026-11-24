@@ -144,10 +144,11 @@ class PoolOrderTests(unittest.TestCase):
                     self.assertFalse(order.active(dialog.state,'copy_pool'))
                     with patch.object(dialog,'is_batch_busy',return_value=True):
                         self.assertFalse(change(dialog,'copy_pool'))
-                self.assertEqual(dialog.pool_order_button.text(),'顺序')
-                self.assertTrue(dialog.pool_tools.isAncestorOf(dialog.pool_order_button))
-                dialog.pool_order_button.menu().aboutToShow.emit()
-                self.assertEqual([a.text() for a in dialog.pool_order_button.menu().actions()],['互斥选择…','随机使用顺序','恢复原顺序'])
+                resources = next(action.menu() for action in dialog.menu_bar.actions() if action.text() == '资源')
+                order_menu = next(action.menu() for action in resources.actions() if action.text() == '当前池使用顺序')
+                order_menu.aboutToShow.emit()
+                self.assertEqual([a.text() for a in order_menu.actions()],
+                                 ['互斥选择…', '随机使用顺序', '恢复原顺序'])
             finally:
                 dialog.close();dialog.deleteLater()
 

@@ -116,9 +116,12 @@ class CustomPoolController:
         bar.customContextMenuRequested.connect(self.pool_tab_menu)
         self.sync_custom_pools()
 
-    def custom_pool_key_at(self, index):
+    def pool_key_at(self, index):
         page = self.resources.widget(index)
-        key = page.property('resource_key') if page is not None else None
+        return page.property('resource_key') if page is not None else None
+
+    def custom_pool_key_at(self, index):
+        key = self.pool_key_at(index)
         return key if key and key.startswith('pool:') else None
 
     def close_pool_tab(self, index):
@@ -128,13 +131,28 @@ class CustomPoolController:
 
     def pool_tab_menu(self, position):
         bar = self.resources.tabBar()
-        key = self.custom_pool_key_at(bar.tabAt(position))
-        if not key or self.is_batch_busy():
+        if self.is_batch_busy():
             return
+        key = self.pool_key_at(bar.tabAt(position))
         menu = QtWidgets.QMenu(bar)
-        delete = menu.addAction('删除此资源池…')
+        if key:
+            use = menu.addMenu('使用此池素材')
+            self.add_pool_use_actions(use, key)
+            use.menuAction().setVisible(bool(use.actions()))
+            order = menu.addMenu('使用顺序与互斥')
+            from .pool_order_ui import add_actions
+            add_actions(self, order, key)
+            order.menuAction().setVisible(bool(order.actions()))
+        menu.addAction('新建资源池…', self.new_resource_pool)
+        delete = None
+        if key and key.startswith('pool:'):
+            menu.addSeparator()
+            menu.addAction('重命名此资源池…',
+                           lambda: self._pool_command(key, self.rename_resource_pool))
+            delete = menu.addAction('删除此资源池…')
         try:
-            if menu.exec(bar.mapToGlobal(position)) is delete:
+            selected = menu.exec(bar.mapToGlobal(position))
+            if delete is not None and selected is delete:
                 self.delete_resource_pool(key=key)
         finally:
             menu.deleteLater()

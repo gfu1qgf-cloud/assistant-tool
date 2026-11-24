@@ -56,7 +56,9 @@ class WorkspaceNavigationTests(unittest.TestCase):
         self.assertIs(dialog.tabs.currentWidget(), dialog.resources)
         self.assertEqual(dialog.active_resource(), dialog.visible_pool_key())
         self.assertTrue(dialog.pool_tools.isVisible())
-        self.assertTrue(dialog.new_pool_button.isVisible())
+        self.assertEqual(dialog.pool_tools.findChildren(QtWidgets.QToolButton), [dialog.pool_add_button])
+        self.assertEqual(dialog.play_preview_button.property('workspaceAction'), 'primary')
+        self.assertEqual(dialog.right_tabs.tabBar().property('workspaceTabs'), 'main')
         render = dialog.render_queue_panel
         render.tabs.setCurrentWidget(render.settings_page)
         next(action for action in view.actions() if action.text() == '渲染队列').trigger()
@@ -95,13 +97,21 @@ class WorkspaceNavigationTests(unittest.TestCase):
         dialog.custom_tables[self.pool_id].selectRow(0)
         self.assertIn('3 项', dialog.pool_count_label.text())
         self.assertIn('已选 1 项', dialog.pool_count_label.text())
-        dialog._populate_pool_use_menu()
-        actions = dialog.pool_use_menu.actions()
-        self.assertIn('固定图层', actions[0].text())
-        with patch.object(dialog, 'use_pool_images') as use:
-            actions[0].trigger(); use.assert_called_once_with(False, key)
-        with patch.object(dialog, 'use_pool_images') as use:
-            actions[1].trigger(); use.assert_called_once_with(True, key)
+        dialog.resources.setCurrentIndex(0)
+        bar = dialog.resources.tabBar()
+        tab = dialog.resources.indexOf(dialog.custom_pages[self.pool_id])
+
+        def choose_use_action(menu, position):
+            use_menu = next(action.menu() for action in menu.actions() if action.text() == '使用此池素材')
+            self.assertIn('固定图层', use_menu.actions()[0].text())
+            use_menu.actions()[0].trigger()
+            return use_menu.actions()[0]
+
+        with patch.object(QtWidgets.QMenu, 'exec', new=choose_use_action), \
+             patch.object(dialog, 'use_pool_images') as use:
+            dialog.pool_tab_menu(bar.tabRect(tab).center())
+            use.assert_called_once_with(False, key)
+        self.assertIs(dialog.resources.currentWidget(), dialog.custom_pages[self.pool_id])
 
     def test_pool_tab_close_and_context_menu_target_the_clicked_custom_pool(self):
         dialog = self.dialog
@@ -125,7 +135,10 @@ class WorkspaceNavigationTests(unittest.TestCase):
             self.assertFalse(button.isEnabled())
         dialog.update_navigation_busy(False)
         self.assertTrue(button.isEnabled())
-        with patch.object(QtWidgets.QMenu, 'exec', new=lambda menu, pos: menu.actions()[0]), \
+        def choose_delete(menu, position):
+            return next(action for action in menu.actions() if action.text() == '删除此资源池…')
+
+        with patch.object(QtWidgets.QMenu, 'exec', new=choose_delete), \
              patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.StandardButton.Yes):
             dialog.pool_tab_menu(bar.tabRect(index).center())
         self.assertEqual(dialog.resources.currentIndex(), 0)
@@ -199,7 +212,21 @@ class WorkspaceNavigationTests(unittest.TestCase):
             dialog.resources.setCurrentWidget(dialog.custom_pages[self.pool_id])
             dialog.open_global_queue()
             self.app.processEvents()
-            self.assertTrue(dialog.grab().save(os.environ['LZX_WORKSPACE_SCREENSHOT']))
+            screenshot = Path(os.environ['LZX_WORKSPACE_SCREENSHOT'])
+            self.assertTrue(dialog.grab().save(str(screenshot)))
+            dialog.show_design()
+            dialog.layer_panel.select_layer_id('title')
+            self.app.processEvents()
+            self.assertTrue(dialog.grab().save(str(screenshot.with_name('editor.png'))))
+            palette = QtGui.QPalette(dialog.palette())
+            for role, color in (('Window','#20242a'), ('Base','#15191f'), ('Text','#eef2f7'),
+                                ('WindowText','#eef2f7'), ('Button','#303744'), ('ButtonText','#eef2f7')):
+                palette.setColor(getattr(QtGui.QPalette.ColorRole, role), QtGui.QColor(color))
+            dialog.setPalette(palette)
+            from app_plugins.builtin.batch_text_video.workspace_style import install_style
+            install_style(dialog)
+            self.app.processEvents()
+            self.assertTrue(dialog.grab().save(str(screenshot.with_name('dark-editor.png'))))
 
     def test_failed_bulk_save_rolls_back_and_busy_project_still_allows_project_browsing(self):
         dialog = self.dialog; tools = dialog.render_queue_panel.tools

@@ -86,10 +86,6 @@ class LayerPanel(QtWidgets.QWidget):
         self.catalog = VisualDropArea(self._can_import_visuals, self.add_images)
         layout = QtWidgets.QVBoxLayout(self.catalog)
         layout.setContentsMargins(0,0,0,0)
-        note = QtWidgets.QLabel("上方图层盖住下方。\n固定内容整批共用；轮换内容从资源池逐视频取用。")
-        note.setWordWrap(True)
-        note.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Preferred)
-        layout.addWidget(note)
         tools = QtWidgets.QHBoxLayout()
         self.add_button = QtWidgets.QPushButton("添加图片…")
         menu = QtWidgets.QMenu(self.add_button)
@@ -117,6 +113,7 @@ class LayerPanel(QtWidgets.QWidget):
         self.down_button.clicked.connect(lambda: self.move_layer(1))
         layout.addLayout(tools)
         self.list = LayerList(self._can_import_visuals, self.add_images)
+        self.list.setToolTip('列表上方的图层盖住下方图层。')
         from .thumbnails import attach
         attach(self.list)
         self.list.setObjectName("batch_video_layers")

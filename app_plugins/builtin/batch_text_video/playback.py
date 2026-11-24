@@ -219,6 +219,7 @@ class PlaybackController:
         self.preview_stack.addWidget(self.preview)
         layout.addWidget(self.preview_stack, 1)
         row = QtWidgets.QHBoxLayout()
+        row.setSpacing(6)
         self.play_preview_button = QtWidgets.QPushButton("播放预览")
         self.play_preview_button.setAutoDefault(False)
         self.play_preview_button.setToolTip("首次后台生成低分辨率完整预览，包含当前图层、人声和音乐；不推进任何轮换记录。再次播放复用缓存。")
@@ -239,9 +240,10 @@ class PlaybackController:
         self.playback_slider.setEnabled(False)
         self.playback_slider.sliderReleased.connect(self.seek_preview)
         self.playback_time = QtWidgets.QLabel("00:00 / 00:00")
-        for widget in (self.quick_preview_button, self.play_preview_button, self.edit_preview_button, self.quick_export_button):
+        for widget in (self.play_preview_button, self.quick_preview_button, self.edit_preview_button):
             row.addWidget(widget)
         row.addStretch(1)
+        row.addWidget(self.quick_export_button)
         layout.addLayout(row)
         self.playback_timeline = QtWidgets.QWidget()
         timeline = QtWidgets.QHBoxLayout(self.playback_timeline)

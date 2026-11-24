@@ -50,7 +50,10 @@ class AllTasksPanel(QtWidgets.QWidget):
         for button in (self.check_all,self.clear_all,self.unfinished,self.uncheck,self.delete):row.addWidget(button)
         for button in (panel.start_button,self.uncheck,self.stop,self.delete,self.jump,self.retry,self.check_all,self.clear_all):button.setAutoDefault(False)
         row.addStretch();layout.addLayout(row)
-        self.summary = QtWidgets.QLabel();self.summary.setWordWrap(True);layout.addWidget(self.summary)
+        self.summary = QtWidgets.QLabel()
+        self.summary.setProperty('workspaceLabel', 'strong')
+        self.summary.setWordWrap(True)
+        layout.addWidget(self.summary)
         self.table = QtWidgets.QTableWidget(0,5)
         self.table.setObjectName('allExportTasks')
         self.table.setHorizontalHeaderLabels(['任务／成品文件名','项目','状态','进度','耗时'])
@@ -61,7 +64,7 @@ class AllTasksPanel(QtWidgets.QWidget):
         self.table.horizontalHeader().setMinimumSectionSize(44)
         for col,width in ((1,72),(2,86),(3,48),(4,66)):self.table.setColumnWidth(col,width)
         self.table.verticalHeader().setVisible(False)
-        install_row_progress(self.table)
+        install_row_progress(self.table, status_column=2)
         self.table.itemChanged.connect(self.changed)
         self.table.currentCellChanged.connect(self.detail_changed)
         self.table.itemSelectionChanged.connect(self.selection_changed)
@@ -187,7 +190,6 @@ class AllTasksPanel(QtWidgets.QWidget):
         text=self.status(key);self.table.item(row,2).setText(text)
         self.table.item(row,2).setToolTip(self.error(key) or entry['job'].get('render_dirty_reason') or text)
         failed=text.startswith('需') or text=='匹配失败'
-        self.table.item(row,2).setForeground(QtGui.QBrush(QtGui.QColor('#b91c1c')) if failed else QtGui.QBrush())
         percent=self.owner._render_progress.get(pid,{}).get(jid)
         if text=='待重新渲染':percent=0
         elif text=='已完成':percent=100
@@ -373,7 +375,9 @@ class AllTasksPanel(QtWidgets.QWidget):
 
     def detail_changed(self,*_):
         key=self.current_key();entry=self.entries.get(key)
-        self.detail.setText((self.error(key) or entry['job'].get('render_dirty_reason') or entry['job'].get('output') or '') if entry else '')
+        detail = (self.error(key) or entry['job'].get('render_dirty_reason') or entry['job'].get('output') or '') if entry else ''
+        self.detail.setText(detail.partition('\n')[0])
+        self.detail.setToolTip(detail)
         self.detail.setVisible(bool(self.detail.text()))
 
     def preview_current(self,*,rerender=False):

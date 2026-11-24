@@ -29,13 +29,6 @@ class PoolController(CustomPoolController, MattingController):
         self.resources.addTab(music_page, "音乐")
         self.video_pool.setAcceptDrops(True)
         self.video_pool.filesDropped.connect(lambda paths: self.add_files(paths, background=True))
-        self.new_pool_button = QtWidgets.QToolButton()
-        self.new_pool_button.setText("＋")
-        self.new_pool_button.setToolTip("新建资源池")
-        self.new_pool_button.setAccessibleName("新建资源池")
-        self.new_pool_button.clicked.connect(self.new_resource_pool)
-        from .pool_order_ui import install
-        install(self)
         for page, key in ((self.video_pool, "backgrounds"), (self.copy_pool, "copy_pool"),
                           (self.image_pool, "image_pool"), (music_page, "music")):
             page.setProperty("resource_key", key)
@@ -92,6 +85,13 @@ class PoolController(CustomPoolController, MattingController):
             if shortcut:
                 action.setShortcut(shortcut)
         resources.addSeparator()
+        use_menu = resources.addMenu('使用当前池素材')
+
+        def rebuild_use_menu():
+            use_menu.clear()
+            self.add_pool_use_actions(use_menu, self.visible_pool_key())
+
+        use_menu.aboutToShow.connect(rebuild_use_menu)
         order_menu = resources.addMenu("当前池使用顺序")
         from .pool_order_ui import add_actions as order_actions
         def rebuild_order_menu():

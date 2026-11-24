@@ -31,27 +31,17 @@ class WorkspaceNavigation:
         self.pool_add_button.setMenu(self.pool_add_menu)
         self.pool_add_menu.aboutToShow.connect(self._populate_pool_add_menu)
         self.pool_add_button.clicked.connect(self.add_to_visible_pool)
-        self.pool_use_button = QtWidgets.QToolButton()
-        self.pool_use_button.setText('使用素材')
-        self.pool_use_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.pool_use_menu = QtWidgets.QMenu(self.pool_use_button)
-        self.pool_use_button.setMenu(self.pool_use_menu)
-        self.pool_use_menu.aboutToShow.connect(self._populate_pool_use_menu)
-        self.resources.setCornerWidget(None)
-        self.new_pool_button.setText('新建池…')
-        from .pool_exclusion_ui import install as install_exclusion
-        install_exclusion(self)
-        for button in (self.pool_add_button, self.pool_use_button, self.pool_order_button, self.pool_exclusion_button, self.new_pool_button):
-            actions.addWidget(button)
-        self.new_pool_button.show()
+        actions.addWidget(self.pool_add_button)
         actions.addStretch()
-        tools.addLayout(actions)
         self.pool_count_label = QtWidgets.QLabel()
-        self.pool_count_label.setWordWrap(True)
-        tools.addWidget(self.pool_count_label)
+        self.pool_count_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
+        actions.addWidget(self.pool_count_label)
+        tools.addLayout(actions)
         self.resource_pane_layout.insertWidget(0, self.pool_tools)
         self.resources.currentChanged.connect(self.refresh_resource_actions)
         self.tabs.currentChanged.connect(self.refresh_resource_actions)
+        from .workspace_style import install_style
+        install_style(self)
         self.refresh_navigation()
 
     def show_resources(self):
@@ -105,14 +95,13 @@ class WorkspaceNavigation:
         self.pool_add_button.setAccessibleName(label)
         count, selected = table.rowCount(), len(table.identifiers())
         self.pool_count_label.setText(f'{count} 项 · 已选 {selected} 项' if count else '暂无素材')
-        self.pool_use_button.setEnabled(count > 0)
-        self.pool_order_button.setEnabled(count > 0 and not self.is_batch_busy())
-        from .pool_exclusion import choices, pool_key
-        self.pool_exclusion_button.setVisible(pool_key(key) in choices(self.state))
-        self.pool_exclusion_button.setEnabled(not self.is_batch_busy())
 
     def _pool_command(self, key, callback):
         if self.is_batch_busy(): return
+        for index in range(self.resources.count()):
+            if self.pool_key_at(index) == key:
+                self.resources.setCurrentIndex(index)
+                break
         self.show_resources()
         self._active_resource_key = key
         self.table_for(key).setFocus()
@@ -131,18 +120,17 @@ class WorkspaceNavigation:
             self.pool_add_menu.addAction('导入当前任务文案、人声及字幕…', self.import_sheet_text)
             self.pool_add_menu.addAction('导入任务文件夹…', self.add_task_folder)
 
-    def _populate_pool_use_menu(self):
+    def add_pool_use_actions(self, menu, key):
         from .custom_pools import get_pool
-        self.pool_use_menu.clear()
-        key = self.visible_pool_key()
-        if not key: return
+        if not key:
+            return
         pool = get_pool(self.state, key[5:]) if key.startswith('pool:') else None
         kind = pool['kind'] if pool else {'image_pool': 'image', 'backgrounds': 'background',
                                          'copy_pool': 'text', 'music': 'music'}[key]
         selected = bool(self.table_for(key).identifiers())
         def add(text, callback, enabled=True):
-            action = self.pool_use_menu.addAction(text, lambda _=False: self._pool_command(key, callback))
-            action.setEnabled(enabled)
+            action = menu.addAction(text, lambda _=False: self._pool_command(key, callback))
+            action.setEnabled(enabled and not self.is_batch_busy())
         if kind in {'image', 'video', 'visual'}:
             add('所选素材 → 固定图层', lambda: self.use_pool_images(False, key), selected)
             add('绑定此池 → 逐个成品循环', lambda: self.use_pool_images(True, key))

@@ -297,20 +297,14 @@ class ContentSourceEditor(QtWidgets.QWidget):
         task_pool = text and layer['source'] == 'pool' and not layer.get('pool_id')
         self.copy_binding.setVisible(task_pool)
         items = layer.get("sequence_items", [])
+        self.note.setVisible(sequence)
         if sequence:
             cursor = layer["sequence_cursor"] % len(items) if items else 0
-            self.note.setText(("绑定“" + layer.get("pool_name", "图片池" if not text else "文案池") + "”，" if layer["source"] == "pool" else "")+
-                (f"共{len(items)}项；下次分配第{cursor+1}项。任务固定分配后预留，失败重试沿用；预览不占用。" if items else "没有可轮换内容，请先向资源池添加内容。"))
+            self.note.setText(f"{len(items)} 项 · 下次分配第 {cursor+1} 项" if items else "暂无轮换素材")
             self.reset.setEnabled(bool(items))
             if task_pool and layer.get('copy_binding', 'task') == 'task':
-                self.note.setText('已搭配的任务／文案按同一条记录取标题和正文，不受轮换游标、重试或重新导入影响。未搭配的纯视频才按池顺序使用。')
+                self.note.setText('已匹配的任务优先用原文案')
                 self.reset.setVisible(False)
-        elif layer["source"] == "job":
-            self.note.setText("读取每个任务自己的文案；旧的标题和正文配置保持兼容。")
-        elif layer["source"] == "voice":
-            self.note.setText("使用当前任务的人声与字幕；时间戳来源在下方设置。")
-        else:
-            self.note.setText("固定来源用于每个视频；原文件不会被修改。")
 
     def emit_change(self):
         self.show_mode()

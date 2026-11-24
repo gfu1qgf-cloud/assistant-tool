@@ -1,6 +1,6 @@
 """Shared discoverable order menu for default and named resource pools."""
 import copy
-from qt_compat import QtCore, QtWidgets
+from qt_compat import QtCore
 from . import pool_order
 
 
@@ -19,20 +19,6 @@ def add_actions(host, menu, key):
     action.setEnabled(not busy and randomized)
 
 
-def install(host):
-    host.pool_order_button = QtWidgets.QToolButton()
-    host.pool_order_button.setText('顺序')
-    host.pool_order_button.setToolTip('随机使用顺序／恢复原顺序')
-    host.pool_order_button.setAccessibleName('资源池使用顺序')
-    host.pool_order_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
-    menu = QtWidgets.QMenu(host.pool_order_button)
-    def rebuild():
-        menu.clear()
-        add_actions(host, menu, host.visible_pool_key())
-    menu.aboutToShow.connect(rebuild)
-    host.pool_order_button.setMenu(menu)
-
-
 def refresh(host):
     for key in pool_order.libraries(host.state):
         table = host.table_for(key)
@@ -44,7 +30,7 @@ def refresh(host):
         labels = [('随机 ' if randomized else '')+str(i+1) for i in range(table.rowCount())]
         table.setVerticalHeaderLabels(labels)
         for row in range(table.rowCount()):
-            table.verticalHeaderItem(row).setToolTip('使用序号；'+('已随机，可从“使用顺序”恢复原顺序。' if randomized else '按当前列表顺序使用。'))
+            table.verticalHeaderItem(row).setToolTip('使用序号；'+('已随机，可从资源池标签右键菜单恢复原顺序。' if randomized else '按当前列表顺序使用。'))
 
 
 def change(host, key, *, restore=False):

@@ -50,7 +50,7 @@ class GlobalRenderQueuePanel(QtWidgets.QWidget):
         self.delete_action.setShortcutContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.delete_action.triggered.connect(self.delete_selected)
         self.table.addAction(self.delete_action)
-        install_row_progress(self.table)
+        install_row_progress(self.table, status_column=1)
         global_layout.addWidget(self.table)
         self.empty_label = QtWidgets.QLabel('没有勾选的视频。请在下方生成列表勾选，计划会自动刷新。')
         self.empty_label.setWordWrap(True)
