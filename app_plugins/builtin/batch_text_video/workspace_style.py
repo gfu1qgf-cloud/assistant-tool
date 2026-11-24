@@ -27,7 +27,7 @@ def install_style(owner):
     owner.animation_timeline.setObjectName('workspaceTimeline')
     owner.animation_timeline.setContentsMargins(8, 5, 8, 6)
     owner.render_queue_panel.flat.search.setProperty('workspaceField', 'search')
-    for widget in (owner.pool_count_label, owner.duration_status, owner.playback_time):
+    for widget in (owner.pool_count_label, owner.duration_status):
         widget.setProperty('workspaceLabel', 'muted')
     for widget in (owner.play_preview_button, owner.render_queue_panel.start_button):
         widget.setProperty('workspaceAction', 'primary')

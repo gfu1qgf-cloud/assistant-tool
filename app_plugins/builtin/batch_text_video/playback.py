@@ -213,11 +213,19 @@ class PlaybackController:
         self._playback_key = None
         self._playback_file = ""
         self._playback_duration = 0.0
+        self._preview_at_end = False
         self._playback_preview_limit = None
         self._batch_after_preview = None
         self.preview_stack = QtWidgets.QStackedWidget()
         self.preview_stack.addWidget(self.preview)
         layout.addWidget(self.preview_stack, 1)
+        from PYUI.playback_controls import PlaybackControls
+        self.playback_controls = PlaybackControls()
+        self.playback_controls.playRequested.connect(self._resume_preview)
+        self.playback_controls.pauseRequested.connect(self._pause_preview)
+        self.playback_controls.seekRequested.connect(self.seek_preview)
+        layout.addWidget(self.playback_controls)
+        self.playback_controls.hide()
         row = QtWidgets.QHBoxLayout()
         row.setSpacing(6)
         self.play_preview_button = QtWidgets.QPushButton("播放预览")
@@ -235,23 +243,11 @@ class PlaybackController:
         self.quick_export_button.setAutoDefault(False)
         self.quick_export_button.setToolTip("Ctrl+E：只将当前预览的搭配导出为正式成品，不生成其他队列任务；沿用成品分辨率、任务目录及覆盖设置。成功后保存轮换进度。")
         self.quick_export_button.clicked.connect(self.quick_export_current)
-        self.playback_slider = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
-        self.playback_slider.setRange(0, 0)
-        self.playback_slider.setEnabled(False)
-        self.playback_slider.sliderReleased.connect(self.seek_preview)
-        self.playback_time = QtWidgets.QLabel("00:00 / 00:00")
         for widget in (self.play_preview_button, self.quick_preview_button, self.edit_preview_button):
             row.addWidget(widget)
         row.addStretch(1)
         row.addWidget(self.quick_export_button)
         layout.addLayout(row)
-        self.playback_timeline = QtWidgets.QWidget()
-        timeline = QtWidgets.QHBoxLayout(self.playback_timeline)
-        timeline.setContentsMargins(0, 0, 0, 0)
-        timeline.addWidget(self.playback_slider, 1)
-        timeline.addWidget(self.playback_time)
-        layout.addWidget(self.playback_timeline)
-        self.playback_timeline.hide()
         from .pool_preview import PoolPreview
         self.pool_preview = PoolPreview(self)
         self.pool_preview.selectionChanged.connect(self._pool_preview_changed)
@@ -281,10 +277,9 @@ class PlaybackController:
             owner.close()
         self.preview_stack.setCurrentWidget(self.preview)
         self.animation_timeline.show()
-        self.playback_timeline.hide()
-        self.playback_slider.setEnabled(False)
-        self.playback_slider.setRange(0, 0)
-        self.playback_time.setText("00:00 / 00:00")
+        self._preview_at_end = False
+        self.playback_controls.hide()
+        self.playback_controls.reset()
         self._refresh_playback_buttons()
 
     def play_preview(self, _checked=False, *, preview_limit=None):
@@ -317,11 +312,11 @@ class PlaybackController:
             if key == self._playback_key and self._playback_file and Path(self._playback_file).is_file():
                 self.preview_stack.setCurrentWidget(self.playback_surface)
                 self.animation_timeline.hide()
-                self.playback_timeline.show()
+                self.playback_controls.show()
                 if self.playback_surface.is_playing():
-                    self.playback_surface.pause()
+                    self._pause_preview()
                 else:
-                    self.playback_surface.play()
+                    self._resume_preview()
                 return
             self.invalidate_playback()
             self._playback_key = key
@@ -370,11 +365,11 @@ class PlaybackController:
                 self.playback_surface.errorOccurred.connect(self._playback_error)
                 self.preview_stack.addWidget(self.playback_surface)
             self._playback_file, self._playback_duration = result["path"], result["duration"]
-            self.playback_slider.setRange(0, round(self._playback_duration*1000))
-            self.playback_slider.setEnabled(True)
+            self._preview_at_end = False
+            self.playback_controls.set_media(round(self._playback_duration*1000))
             self.preview_stack.setCurrentWidget(self.playback_surface)
             self.animation_timeline.hide()
-            self.playback_timeline.show()
+            self.playback_controls.show()
             self.playback_surface.prepare(self._playback_file, 0, self._playback_duration, 0)
             self.playback_surface.play()
             self.playback_status.setText('播放的是开头最多10秒的快速预览；正式导出仍是完整时长。' if self._playback_preview_limit else
@@ -400,6 +395,7 @@ class PlaybackController:
     def _playback_playing(self, playing):
         if self.sender() is not None and self.sender() is not self.playback_surface:
             return
+        self.playback_controls.set_playing(playing)
         self._refresh_playback_buttons(playing)
 
     def _refresh_playback_buttons(self, playing=None):
@@ -414,20 +410,33 @@ class PlaybackController:
     def _playback_position(self, value):
         if self.sender() is not None and self.sender() is not self.playback_surface:
             return
-        if not self.playback_slider.isSliderDown():
-            self.playback_slider.setValue(round(value*1000))
-        def text(seconds):
-            value = max(0, int(seconds))
-            return f"{value//60:02}:{value%60:02}"
-        self.playback_time.setText(text(value) + " / " + text(self._playback_duration))
+        position = self._playback_duration if self._preview_at_end else value
+        self.playback_controls.set_position(round(position*1000))
 
-    def seek_preview(self):
+    def _resume_preview(self):
+        if self.playback_surface is None:
+            return
+        if self._preview_at_end:
+            self.seek_preview(0)
+        self.playback_surface.play()
+
+    def _pause_preview(self):
+        if self.playback_surface is not None:
+            self.playback_surface.pause()
+
+    def seek_preview(self, position_ms):
         if not self.playback_surface or not self._playback_file:
             return
         playing = self.playback_surface.is_playing()
-        value = self.playback_slider.value()/1000
+        self._preview_at_end = position_ms >= round(self._playback_duration*1000)
+        value = min(self._playback_duration, max(0, position_ms/1000))
+        if self._preview_at_end:
+            # A timestamp at EOF has no frame. Seek just inside the clip and
+            # keep the transport at the logical end until replay or a new seek.
+            value = max(0, self._playback_duration-.04)
+            self._pause_preview()
         self.playback_surface.prepare(self._playback_file, 0, self._playback_duration, value)
-        if playing:
+        if playing and not self._preview_at_end:
             self.playback_surface.play()
 
     def return_to_editor(self):
@@ -438,7 +447,7 @@ class PlaybackController:
             self.playback_surface.pause()
         self.preview_stack.setCurrentWidget(self.preview)
         self.animation_timeline.show()
-        self.playback_timeline.hide()
+        self.playback_controls.hide()
 
     def _playback_error(self, message):
         self.return_to_editor()

@@ -275,10 +275,10 @@ class AnimationScrubDialogTests(unittest.TestCase):
         dialog.animation_timeline.set_duration(15)
         dialog.animation_timeline.end_button.click()
         dialog.animation_preview_timer.stop()
-        dialog.animation_timeline.hide(); dialog.playback_timeline.show()
+        dialog.animation_timeline.hide(); dialog.playback_controls.show()
         dialog.return_to_editor()
         self.assertFalse(dialog.animation_timeline.isHidden())
-        self.assertTrue(dialog.playback_timeline.isHidden())
+        self.assertTrue(dialog.playback_controls.isHidden())
         self.assertEqual(dialog.animation_timeline.snapshot()['time'], 15)
 
     def test_current_node_text_workflow_is_visible_and_preparation_is_cached_between_seeks(self):

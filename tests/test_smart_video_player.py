@@ -206,6 +206,40 @@ class RealNativePreviewTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(len(finished), 1)
 
+    def test_batch_transport_click_and_fast_forward_show_the_requested_native_frame(self):
+        from qt_compat import QtTest
+        from app_plugins.builtin.batch_text_video.store import Store
+        from app_plugins.builtin.batch_text_video.ui import BatchTextVideoDialog
+
+        source = self.root/'portrait.mp4'
+        with patch.object(BatchTextVideoDialog, 'request_background'), \
+             patch.object(BatchTextVideoDialog, '_start_overlay'):
+            dialog = BatchTextVideoDialog(store=Store(self.root/'batch-transport'))
+            self.addCleanup(dialog.deleteLater)
+            self.addCleanup(dialog.close)
+            dialog.resize(1250, 850)
+            dialog.show()
+            dialog._playback_key = 'transport'
+            dialog._playback_ready({'key': 'transport', 'path': str(source), 'duration': 6.})
+            surface = dialog.playback_surface
+            controls = dialog.playback_controls
+            backend = surface.backend
+            controls.play_button.click()
+            self.assertFalse(surface.is_playing())
+            slider = controls.seek_bar
+            span = slider.width()-2*slider.INSET
+            point = QtCore.QPoint(slider.INSET+round(span*.58), slider.height()//2)
+            QtTest.QTest.mouseClick(slider, QtCore.Qt.MouseButton.LeftButton, pos=point)
+            self.wait(lambda: not backend._seek_pending[0] and 3.2 < backend.position < 3.8)
+            frame = backend._last_frames[0].toImage()
+            self.assertGreater(frame.pixelColor(frame.width()//2, frame.height()//2).green(), 90)
+            controls.forward_button.click()
+            self.wait(lambda: not backend._seek_pending[0] and backend.position > 5.7)
+            frame = backend._last_frames[0].toImage()
+            self.assertGreater(frame.pixelColor(frame.width()//2, frame.height()//2).blue(), 220)
+            self.assertFalse(surface.is_playing())
+            self.assertEqual(controls.position_label.text(), '00:06')
+
     def test_queued_next_file_and_reset_replace_native_sources(self):
         surface = self.surface(preload=True)
         self.seek(surface, self.root / "portrait.mp4", 1)

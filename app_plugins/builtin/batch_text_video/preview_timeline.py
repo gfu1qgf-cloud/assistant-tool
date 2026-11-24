@@ -2,6 +2,7 @@
 import math
 
 from qt_compat import QtCore, QtWidgets
+from PYUI.playback_controls import SeekBar, timecode
 from .adaptation import target_duration
 
 
@@ -13,22 +14,6 @@ def editor_duration(settings, source_duration=None, voice_duration=None, *, has_
     if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
         return None
     return float(value)
-
-
-class TimeSlider(QtWidgets.QSlider):
-    def mousePressEvent(self, event):
-        if event.button() == QtCore.Qt.MouseButton.LeftButton:
-            option = QtWidgets.QStyleOptionSlider()
-            self.initStyleOption(option)
-            style = self.style()
-            groove = style.subControlRect(style.ComplexControl.CC_Slider, option, style.SubControl.SC_SliderGroove, self)
-            handle = style.subControlRect(style.ComplexControl.CC_Slider, option, style.SubControl.SC_SliderHandle, self)
-            point = event.position().toPoint()
-            if not handle.contains(point):
-                value = style.sliderValueFromPosition(self.minimum(), self.maximum(),
-                    point.x()-groove.left()-handle.width()//2, max(1, groove.width()-handle.width()), option.upsideDown)
-                self.setValue(value)
-        super().mousePressEvent(event)
 
 
 class AnimationTimeline(QtWidgets.QWidget):
@@ -57,7 +42,10 @@ class AnimationTimeline(QtWidgets.QWidget):
         self.start_button.setText('开头'); self.end_button.setText('结尾')
         self.start_button.setToolTip('查看成片开头的实际动画状态')
         self.end_button.setToolTip('查看成片末尾的实际动画状态')
-        self.slider = TimeSlider(QtCore.Qt.Orientation.Horizontal)
+        self.slider = SeekBar()
+        self.slider.setAccessibleName('动画快览时间')
+        self.slider.label_for_value = lambda value: timecode(
+            round((self.duration or 0)*1000*value/self.STEPS), precise=True)
         self.slider.setRange(0, self.STEPS)
         self.slider.setPageStep(self.STEPS//10)
         self.slider.setToolTip('拖动查看该时刻的滚动文字、图片入场／退场与持续动画；使用完整成品时长，不生成视频或推进资源池。图片背景可快览缩放；视频与其他视觉素材仍是首帧。节点使用已保存的工作流；AI、脚本和模型计算不会自动执行。')
