@@ -14,7 +14,7 @@ OWNER = 'google_drive_browser'
 SERVICES = {'drive':('谷歌网盘','drive','v3','drive'),
             'sheets':('谷歌表格','sheets','v4','spreadsheets'),
             'docs':('谷歌文档','docs','v1','documents')}
-READ = frozenset(('list','get','read','find'))
+READ = frozenset(('list','get','read','find','locate'))
 DESTRUCTIVE = frozenset(('trash','clear','delete_text'))
 ACCOUNT = NodeParameter('account','Google 账号',required=False)
 CONFIRM = NodeParameter('allow_delete','允许正式执行此删除','choice','no',
@@ -45,6 +45,14 @@ SHEET_RANGE = (p('resource','表格链接或 ID'),p('sheet','分页名称'),p('a
 DOC = (p('resource','文档链接或 ID'),p('tab','文档分页 ID（只有一个分页时可留空）'))
 DOC_TEXT = p('needle','要精确匹配的原文',multiline=True)
 ROWS = p('rows','二维行数据（JSON，接线时覆盖）',multiline=True)
+INSERT = SHEET_RANGE[:2]+(
+    NodeParameter('at_row','插入到第几行上方', 'integer',2,1,9_999_999),
+    NodeParameter('start_col','数据／格式从哪一列开始','integer',1,1,18278),
+    NodeParameter('template','模板格式和下拉','choice','below',choices=(
+        ('below','复制原插入位置这一行'),('above','复制上一行'),('none','不复制模板'))),
+    NodeParameter('style_columns','复制格式列数（0＝数据宽度；空行默认 3 列）','integer',0,0,5000),
+)
+INSERT_OUTPUTS = (NodePort('first_row','插入的第一行','integer'),NodePort('last_row','插入的最后一行','integer'))
 
 SPECS = (
     Spec('drive','list','网盘 · 列出文件夹',
@@ -65,6 +73,25 @@ SPECS = (
     Spec('sheets','find','表格 · 按列查找行',
          SHEET_RANGE+(NodeParameter('column','选区内第几列','integer',1,1,5000),p('needle','精确匹配值')),
          '返回所有精确匹配的行及当前表格行号。多人协作时，行号不是稳定的任务 ID。'),
+    Spec('sheets','locate','表格 · 定位首末数据行／列',
+         SHEET_RANGE+(
+            NodeParameter('axis','扫描方向','choice','ROWS',choices=(('ROWS','逐行'),('COLUMNS','逐列'))),
+            NodeParameter('match','定位方式','choice','first',choices=(
+                ('first','第一个有数据的行／列'),('last','最后一个有数据的行／列'),
+                ('blank','第一个全空的行／列')))),
+         '只在你设置的起始行、起始列和结束位置内查找。从表格行列 1 开始计数，找不到时输出 0；'
+         '数字 0、FALSE 和有公式的单元格均算有数据。输出行号可以直连插行节点。',
+         (NodePort('found','找到了','boolean'),NodePort('index','原表行号或列号','integer'),
+          NodePort('row','原表行号','integer'),NodePort('column','原表列号','integer'),
+          NodePort('location','选中行／列的 A1 区域','text'))),
+    Spec('sheets','insert_blank','表格 · 插入空行',
+         INSERT+(NodeParameter('row_count','空行条数','integer',1,1,500),),
+         '整行向下推移，默认从指定列复制原行的格式和下拉，不复制正文。请与只填现有空行的追加节点区分。',
+         INSERT_OUTPUTS),
+    Spec('sheets','insert_rows','表格 · 插入组装好的数据行',
+         INSERT+(ROWS,), '将二维数据作为新行插到指定位置。从起始列写入，同时保留所选模板格式和下拉；'
+         '公式样式的文本仍按文字写入，不重新解释。整批插行和写值一次完成。',
+         INSERT_OUTPUTS),
     Spec('sheets','append','表格 · 在空白行追加',SHEET_RANGE+(ROWS,),
          '在指定区域内最后一个非空行下方写入；不插行，不改格式。区域必须预留空白行。不要与其他程序同时写同一区域。'),
     Spec('sheets','update','表格 · 更新区域的值',SHEET_RANGE+(ROWS,),
@@ -149,6 +176,7 @@ def inspector(context,spec,parameters,params,changed,parent):
 
 
 def register_google_nodes(context):
+    from .sheet_workflow_ops import assemble_node
     for service,(title,api,version,scope) in SERVICES.items():
         for read in (True,False):
             context.register_google_authorization(GoogleAuthorization(
@@ -158,8 +186,9 @@ def register_google_nodes(context):
     for spec in SPECS:
         parameters = (ACCOUNT,)+spec.params+((CONFIRM,) if spec.op in DESTRUCTIVE else ())
         inputs = tuple(NodePort.bound(parameter.key,parameter.title.split('（',1)[0],
-                                     'data' if parameter.key=='rows' else 'text')
-                       for parameter in spec.params if parameter.kind in {'text','multiline'})
+                       'data' if parameter.key=='rows' else 'integer' if parameter.kind=='integer' else 'text')
+                       for parameter in spec.params if parameter.kind in {'text','multiline'}
+                       or parameter.key in {'at_row','start_col','row_count'})
         outputs = (NodePort('data','结果数据','data'),NodePort('id','资源 ID','text'),
                    NodePort('url','资源链接','text'))+spec.extra_outputs
         context.register_node(NodeDefinition(
@@ -168,3 +197,4 @@ def register_google_nodes(context):
             inspector_factory=partial(inspector,context,spec,parameters),execution='compute',
             category=SERVICES[spec.service][0],keywords=('Google','增删改查','Workspace'),
             description=spec.help+(' 只读；显式预览时会联网读取。' if spec.read else ' 正式运行才修改，预览不会写入。')))
+    context.register_node(assemble_node(OWNER))

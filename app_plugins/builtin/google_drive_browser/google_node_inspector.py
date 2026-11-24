@@ -4,7 +4,7 @@ from functools import partial
 from qt_compat import QtCore, QtWidgets
 from PYUI.node_input_bindings import lock_wired_parameter
 from .google_nodes import ACCOUNT, account_rows, purpose
-from .sheet_range_editor import SheetRangeEditor
+from .sheet_range_editor import ColumnSpinBox, SheetRangeEditor
 
 
 class GoogleNodeInspector(QtWidgets.QWidget):
@@ -37,6 +37,10 @@ class GoogleNodeInspector(QtWidgets.QWidget):
             if spec.service=='sheets' and parameter.key=='area':
                 control = SheetRangeEditor(value,self)
                 control.changed.connect(setter)
+            elif spec.service=='sheets' and parameter.key=='start_col':
+                control = ColumnSpinBox(self)
+                control.setValue(value)
+                control.valueChanged.connect(setter)
             elif parameter.kind=='integer':
                 control = QtWidgets.QSpinBox(self)
                 control.setRange(parameter.minimum,parameter.maximum)

@@ -180,6 +180,13 @@ def sheets_op(api, operation, inputs, params, context):
                                                   fields='spreadsheetId,properties(title)'))
         return result('sheets',node.get('spreadsheetId'),{'title':(node.get('properties') or {}).get('title',name)})
     key = google_id(field(inputs,params,'resource'),'sheets')
+    if operation in {'locate','insert_blank','insert_rows'}:
+        from . import sheet_workflow_ops
+        spreadsheets = api.spreadsheets()
+        if operation=='locate':
+            return sheet_workflow_ops.locate(spreadsheets,key,inputs,params,context)
+        return sheet_workflow_ops.insert(spreadsheets,key,with_data=operation=='insert_rows',
+                                         inputs=inputs,params=params,context=context)
     area, first, width, height = sheet_range(field(inputs,params,'sheet'),field(inputs,params,'area'))
     values = api.spreadsheets().values()
     args = {'spreadsheetId':key,'range':area}

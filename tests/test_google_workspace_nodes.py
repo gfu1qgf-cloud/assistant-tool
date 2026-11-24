@@ -106,6 +106,66 @@ class GoogleOperationsTests(unittest.TestCase):
         values.update.assert_called_once()
         values.append.assert_not_called()
 
+    def test_locate_rows_and_columns_reports_absolute_coordinates_and_keeps_zero(self):
+        values = self.api.spreadsheets.return_value.values.return_value
+        base = dict(resource=SHEET,sheet="审'核",area='C5:F8',axis='ROWS',match='first')
+        respond(values.get,{'values':[[],[0],[False],['=""']]})
+        lookup = lambda **kwargs:ops.sheets_op(self.api,'locate',{},dict(base,**kwargs),self.run)
+        first=lookup()
+        self.assertEqual((first['found'],first['index'],first['row'],first['column'],first['location']),
+                         (True,6,6,3,'C6:F6'))
+        self.assertEqual(first['data'].value['values'],[0])
+        self.assertEqual(lookup(match='last')['row'],8)
+        self.assertEqual(lookup(match='blank')['row'],5)
+        respond(values.get,{'values':[[' '],[],[False]]})
+        column=lookup(axis='COLUMNS')
+        self.assertEqual((column['index'],column['location']),(5,'E5:E8'))
+        self.assertEqual(values.get.call_args.kwargs,{'spreadsheetId':SHEET,'range':"'审''核'!C5:F8",
+            'majorDimension':'COLUMNS','valueRenderOption':'FORMULA'})
+        respond(values.get,{})
+        self.assertEqual((lookup()['found'],lookup()['row']),(False,0))
+        self.assertEqual(lookup(match='blank')['row'],5)
+        self.api.spreadsheets.return_value.batchUpdate.assert_not_called()
+
+    def test_insert_rows_uses_one_batch_and_preserves_formats_without_copying_values(self):
+        sheets=self.api.spreadsheets.return_value
+        respond(sheets.get,{'spreadsheetId':SHEET,'sheets':[{'properties':{'sheetId':0,'title':'审核','sheetType':'GRID',
+            'gridProperties':{'rowCount':80,'columnCount':20}}}]})
+        respond(sheets.batchUpdate,{'spreadsheetId':SHEET,'replies':[{}, {}, {}, {}]})
+        base=dict(resource=SHEET,sheet='审核',at_row=2,start_col=3,template='below',style_columns=0)
+        data=PythonValue.capture([['=1+2', False, 0],['第二行',None]])
+        outcome=ops.sheets_op(self.api,'insert_rows',{'at_row':7,'rows':data},base,self.run)
+        self.assertEqual((outcome['first_row'],outcome['last_row']),(7,8))
+        requests=sheets.batchUpdate.call_args.kwargs['body']['requests']
+        self.assertEqual(requests[0],{'insertDimension':{'range':{'sheetId':0,'dimension':'ROWS','startIndex':6,
+            'endIndex':8},'inheritFromBefore':False}})
+        self.assertEqual([item['copyPaste']['pasteType'] for item in requests[1:3]],['PASTE_FORMAT','PASTE_DATA_VALIDATION'])
+        self.assertEqual(requests[1]['copyPaste']['source'],{'sheetId':0,'startRowIndex':8,'endRowIndex':9,
+            'startColumnIndex':2,'endColumnIndex':5})
+        self.assertEqual(requests[-1]['updateCells'],{'start':{'sheetId':0,'rowIndex':6,'columnIndex':2},
+            'fields':'userEnteredValue','rows':[{'values':[{'userEnteredValue':{'stringValue':'=1+2'}},
+                {'userEnteredValue':{'boolValue':False}},{'userEnteredValue':{'numberValue':0}}]},
+                {'values':[{'userEnteredValue':{'stringValue':'第二行'}},{}]}]})
+        sheets.batchUpdate.return_value.execute.assert_called_once_with(num_retries=0)
+        sheets.values.return_value.update.assert_not_called()
+
+    def test_insert_blank_refuses_invalid_location_and_never_writes_cell_values(self):
+        sheets=self.api.spreadsheets.return_value
+        respond(sheets.get,{'spreadsheetId':SHEET,'sheets':[{'properties':{'sheetId':8,'title':'审核','sheetType':'GRID',
+            'gridProperties':{'rowCount':80,'columnCount':12}}}]})
+        base=dict(resource=SHEET,sheet='审核',at_row=2,start_col=1,template='below',style_columns=0,row_count=3)
+        for change in ({'at_row':0},{'at_row':1,'template':'above'},{'start_col':11},{'sheet':'别的表'}):
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                ops.sheets_op(self.api,'insert_blank',{},dict(base,**change),self.run)
+        sheets.batchUpdate.assert_not_called()
+        respond(sheets.batchUpdate,{'spreadsheetId':SHEET,'replies':[{}, {}, {}]})
+        outcome=ops.sheets_op(self.api,'insert_blank',{},dict(base,template='above'),self.run)
+        self.assertEqual(outcome['data'].value['rows'],3)
+        requests=sheets.batchUpdate.call_args.kwargs['body']['requests']
+        self.assertEqual([next(iter(x)) for x in requests],['insertDimension','copyPaste','copyPaste'])
+        self.assertTrue(requests[0]['insertDimension']['inheritFromBefore'])
+        self.assertEqual(requests[1]['copyPaste']['source']['startRowIndex'],0)
+
     def test_create_spreadsheet_returns_id_and_fixed_google_url(self):
         call = self.api.spreadsheets.return_value.create
         respond(call,{'spreadsheetId':SHEET,'properties':{'title':'新表'}})
@@ -157,7 +217,7 @@ class RegistrationTests(unittest.TestCase):
         nodes.register_google_nodes(self.context)
 
     def test_all_three_categories_and_two_oauth_purposes_per_service(self):
-        self.assertEqual(self.context.register_node.call_count,16)
+        self.assertEqual(self.context.register_node.call_count,20)
         self.assertEqual(self.context.register_google_authorization.call_count,6)
         self.assertEqual({d.category for key,d in self.registry.definitions.items() if key.startswith(nodes.OWNER+'.')},
                          {'谷歌网盘','谷歌表格','谷歌文档'})
@@ -165,6 +225,7 @@ class RegistrationTests(unittest.TestCase):
     def test_preview_and_unconfirmed_delete_never_open_service(self):
         runtime = SimpleNamespace(workflow_globals=SimpleNamespace(is_preview=True))
         cases = [('drive','mkdir'),('drive','rename'),('drive','trash'),('sheets','append'),
+                 ('sheets','insert_blank'),('sheets','insert_rows'),
                  ('sheets','update'),('sheets','clear'),('sheets','create'),('docs','create'),('docs','append'),
                  ('docs','replace'),('docs','delete_text')]
         with patch.object(nodes,'load_google_service') as load:
@@ -176,6 +237,39 @@ class RegistrationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'默认关闭'):
                     nodes.build(spec(service,operation),{}, {},runtime)
             load.assert_not_called()
+
+    def test_insert_targets_are_wirable_and_account_is_readwrite(self):
+        definition = self.registry.definitions[nodes.OWNER+'.sheets_insert_rows']
+        locator = self.registry.definitions[nodes.OWNER+'.sheets_locate']
+        inputs={p.key:p for p in definition.inputs}
+        self.assertEqual(inputs['at_row'].data_type,'integer')
+        self.assertEqual(inputs['rows'].data_type,'data')
+        self.assertEqual(next(p for p in locator.outputs if p.key=='row').data_type,'integer')
+        changed=Mock()
+        node=new_node(definition)
+        node['params']['account']=ACCOUNT
+        parent=QtWidgets.QWidget()
+        panel=definition.inspector_factory(node['params'],changed,parent)
+        from app_plugins.builtin.google_drive_browser.sheet_range_editor import ColumnSpinBox
+        col=panel.findChild(ColumnSpinBox)
+        col.lineEdit().setText('AA')
+        col.interpretText()
+        changed.assert_called_with({'start_col':27})
+        request=definition.prepare(None,node['params'],None)['google']
+        self.assertEqual(request['authorization_id'],nodes.OWNER+'.node_sheets_write')
+        parent.close()
+
+    def test_assemble_rows_is_local_and_callable_from_lex(self):
+        from model.node_workflow.lex import catalog, dispatch
+        api=catalog(self.registry)
+        kind=nodes.OWNER+'.sheets_assemble_rows'
+        self.assertIn(kind,api)
+        runtime=Mock()
+        parsed=dispatch(api[kind],['001\t张三\t=1+2\r\n002\t"两行\n文字"\t'],{},runtime)
+        self.assertEqual(parsed['data'].value,[['001','张三','=1+2'],['002','两行\n文字','']])
+        self.assertEqual((parsed['rows'],parsed['columns']),(2,3))
+        typed=dispatch(api[kind],['[[12,true,null]]'],{'format':'json'},runtime)
+        self.assertEqual(typed['data'].value,[[12,True,None]])
 
     def test_inspector_uses_account_ids_and_prepare_prefers_readonly_snapshot(self):
         definition = self.registry.definitions[nodes.OWNER+'.sheets_read']
