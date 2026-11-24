@@ -98,11 +98,13 @@ def prepare_plane(filters, name, ass_path, layer, width, height, duration, fps, 
     for color in ('black','white'):
         filters.append(f'color=c={color}:s={width}x{height}:r={rate}:d={duration:.9f},'
                        f'format=rgb24,setparams=range=full,{ass_filter(rgb_ass)}[{name}_{color}]')
+    # Each red sample is 8-bit. Build the coverage table once instead of
+    # interpreting the blend expression for every pixel of every frame.
     filters.extend((
         f'[{name}_black]split[{name}_rgb][{name}_black_alpha]',
         f'[{name}_black_alpha]format=gbrp,extractplanes=r[{name}_black_r]',
         f'[{name}_white]format=gbrp,extractplanes=r[{name}_white_r]',
-        f"[{name}_white_r][{name}_black_r]blend=all_expr='255-A+B':shortest=1[{name}_coverage]"))
+        f'[{name}_white_r][{name}_black_r]lut2=c0=255-x+y:shortest=1[{name}_coverage]'))
     alpha, output = name+'_coverage', name
     if mask is not None:
         alpha, output = name+'_alpha', name+'_straight'

@@ -127,6 +127,15 @@ class CaptionClipFeatherTests(unittest.TestCase):
                         subprocess.run(args+['-filter_complex',';'.join(filters),'-map','[out]',
                             '-ss','1','-frames:v','1',str(target)],check=True,capture_output=True,timeout=30)
                         native=QtGui.QImage(str(target))
+                        if soft:
+                            reference_graph = ';'.join(filters).replace(
+                                'lut2=c0=255-x+y', "blend=all_expr='255-A+B'")
+                            self.assertNotEqual(reference_graph, ';'.join(filters))
+                            reference_path = target.with_name(target.stem + '-reference.png')
+                            subprocess.run(args+['-filter_complex', reference_graph, '-map', '[out]',
+                                '-ss', '1', '-frames:v', '1', str(reference_path)],
+                                check=True, capture_output=True, timeout=30)
+                            self.assertEqual(native, QtGui.QImage(str(reference_path)))
                         for x,y in ((0,0),(59,100),(260,100),(160,100),(60,100),(65,75),(160,70),(160,75),(259,100),(160,169)):
                             expected=round(qt.pixelColor(x,y).alpha()*opacity/100)
                             self.assertAlmostEqual(native.pixelColor(x,y).red(),expected,delta=5,msg=(soft,opacity,x,y))
