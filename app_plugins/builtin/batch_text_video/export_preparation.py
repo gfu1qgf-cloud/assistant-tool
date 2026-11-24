@@ -5,6 +5,7 @@ QImage/font preparation contexts enter and leave on this thread, not an encoder.
 """
 from concurrent.futures import ThreadPoolExecutor, TimeoutError, FIRST_COMPLETED, wait
 from contextlib import ExitStack
+from contextvars import copy_context
 
 from .render_progress import bind, stage
 
@@ -25,7 +26,8 @@ class PreparationWorker:
         if self.pending is not None:
             raise RuntimeError('上一条准备任务尚未回收。')
         entry = dict(index=index, job_id=job['id'], token=token)
-        entry['future'] = self.executor.submit(self.prepare, job, state, token,ahead)
+        context = copy_context()
+        entry['future'] = self.executor.submit(context.run, self.prepare, job, state, token, ahead)
         self.pending = entry
 
     def prepare(self, job, state, token, ahead=False):

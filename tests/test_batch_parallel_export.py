@@ -15,7 +15,8 @@ from app_plugins.builtin.batch_text_video.engine import Cancelled
 from app_plugins.builtin.batch_text_video.layers import normalize_layers
 from app_plugins.builtin.batch_text_video.store import Store, fresh_state
 from app_plugins.builtin.batch_text_video.export_pipeline import pipeline_workers
-from model.MediaEncoding import normalize_export_settings, video_encoding_args, resolve_video_encoder, hardware_error
+from model.MediaEncoding import (batch_encoder_session, hardware_error, normalize_export_settings,
+                                 resolve_video_encoder, video_encoding_args)
 from model.MediaCacheLeases import media_cache_lease, media_cache_in_use
 
 
@@ -423,6 +424,53 @@ class EncodingPolicyTests(unittest.TestCase):
                 probe_qsv(str(executable),cancel)
             process.kill.assert_called_once()
             process.communicate.assert_called_once_with(timeout=10)
+
+
+class EncoderSessionTests(unittest.TestCase):
+    def test_batch_reuses_probe_and_fallback_on_preparation_thread_and_stops_at_batch_boundary(self):
+        from contextlib import contextmanager
+        from app_plugins.builtin.batch_text_video.export_preparation import PreparationWorker
+
+        events = []
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory)/'ffmpeg.exe'
+            binary.touch()
+            with patch('model.MediaEncoding.probe_nvenc', return_value=(False, 'Required NVENC API version')) as nvenc, \
+                 patch('model.MediaEncoding.probe_qsv', return_value=(True, '')) as qsv:
+                @contextmanager
+                def prepare(job, state, directory, cancel, progress, report):
+                    yield resolve_video_encoder(binary, state, cancel, report)
+
+                for count in (1, 2):
+                    with batch_encoder_session(), PreparationWorker(
+                            prepare, directory, lambda *_: None, events.append, None, None) as worker:
+                        for index in range(3):
+                            worker.start(index, {'id': str(index)}, {'video_encoder': 'auto'}, threading.Event())
+                            entry = worker.result()
+                            self.assertEqual(entry['prepared'], 'qsv')
+                            worker.cleanup(entry)
+                    self.assertEqual(nvenc.call_count, count)
+                    self.assertEqual(qsv.call_count, count)
+                    self.assertEqual(sum('本次改用' in message for message in events), count)
+
+    def test_batch_keeps_policies_and_binaries_distinct_and_honors_cancel(self):
+        with tempfile.TemporaryDirectory() as directory, batch_encoder_session():
+            one, two = (Path(directory)/name for name in ('first.exe', 'second.exe'))
+            one.touch()
+            two.touch()
+            token = threading.Event()
+            with patch('model.MediaEncoding.probe_nvenc', return_value=(False, 'unavailable')) as probe:
+                options = {'video_encoder': 'nvenc'}
+                self.assertEqual(resolve_video_encoder(one, options), 'cpu')
+                for _ in range(2):
+                    with self.assertRaisesRegex(RuntimeError, 'unavailable'):
+                        resolve_video_encoder(one, dict(options, encoder_fallback=False))
+                self.assertEqual(resolve_video_encoder(two, options), 'cpu')
+                self.assertEqual(probe.call_count, 3)
+                token.set()
+                with self.assertRaises(InterruptedError):
+                    resolve_video_encoder(two, options, token)
+                self.assertEqual(probe.call_count, 3)
 
 
 if __name__=='__main__':unittest.main()

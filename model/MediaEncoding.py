@@ -1,4 +1,6 @@
 """Explicit H.264 encoding policy; hardware probes run only in render workers."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 import os
 from pathlib import Path
 import subprocess
@@ -14,6 +16,7 @@ _QUALITY_VALUES = {'cpu': {'high': 20, 'medium': 23, 'low': 27},
                    'qsv': {'high': 19, 'medium': 23, 'low': 27}}
 _PROBES = {}
 _LOCK = threading.Lock()
+_BATCH_ENCODERS = ContextVar("batch_video_encoder_choices", default=None)
 MAX_EXPORT_WORKERS = 64
 
 
@@ -123,11 +126,49 @@ def probe_qsv(ffmpeg, cancel=None):
     return _probe_hardware(ffmpeg, 'qsv', cancel)
 
 
+class HardwareEncoderUnavailable(RuntimeError):
+    """An explicitly requested encoder failed its availability check."""
+
+
+@contextmanager
+def batch_encoder_session():
+    """Reuse decisions for each FFmpeg binary and encoding policy in one batch."""
+    token = _BATCH_ENCODERS.set({})
+    try:
+        yield
+    finally:
+        _BATCH_ENCODERS.reset(token)
+
+
 def resolve_video_encoder(ffmpeg, settings, cancel=None, report=None):
     normalize_export_settings(settings)
     requested = settings['video_encoder']
     if requested == 'cpu':
         return 'cpu'
+    if cancel and cancel.is_set():
+        raise InterruptedError('已取消硬件编码检测。')
+    choices = _BATCH_ENCODERS.get()
+    fallback = settings['encoder_fallback']
+    if choices is None:
+        return _select_hardware_encoder(ffmpeg, requested, fallback, cancel, report)
+    path = Path(ffmpeg).resolve()
+    stat = path.stat()
+    key = (os.path.normcase(str(path)), stat.st_size, stat.st_mtime_ns, requested,
+           fallback if requested != 'auto' else True)
+    if key not in choices:
+        try:
+            chosen = _select_hardware_encoder(str(path), requested, fallback, cancel, report)
+        except HardwareEncoderUnavailable as error:
+            choices[key] = (None, str(error))
+            raise
+        choices[key] = (chosen, '')
+    chosen, error = choices[key]
+    if error:
+        raise HardwareEncoderUnavailable(error)
+    return chosen
+
+
+def _select_hardware_encoder(ffmpeg, requested, fallback, cancel, report):
     failures = []
     for encoder in ('nvenc', 'qsv') if requested == 'auto' else (requested,):
         try:
@@ -142,8 +183,8 @@ def resolve_video_encoder(ffmpeg, settings, cancel=None, report=None):
         if encoder == 'nvenc' and 'required nvenc api version' in detail.lower():
             reason = '当前FFmpeg要求的NVENC API高于显卡驱动支持版本；若要使用NVIDIA需更新驱动，程序不会自动更新驱动。'
         failures.append(reason+'\n'+detail)
-    if requested != 'auto' and not settings['encoder_fallback']:
-        raise RuntimeError('\n'.join(failures))
+    if requested != 'auto' and not fallback:
+        raise HardwareEncoderUnavailable('\n'.join(failures))
     if report:
         report('\n'.join(failures)+'\n本次明确回退CPU。')
     return 'cpu'
