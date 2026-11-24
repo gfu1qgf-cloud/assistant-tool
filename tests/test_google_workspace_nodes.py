@@ -217,7 +217,7 @@ class RegistrationTests(unittest.TestCase):
         nodes.register_google_nodes(self.context)
 
     def test_all_three_categories_and_two_oauth_purposes_per_service(self):
-        self.assertEqual(self.context.register_node.call_count,20)
+        self.assertEqual(self.context.register_node.call_count,21)
         self.assertEqual(self.context.register_google_authorization.call_count,6)
         self.assertEqual({d.category for key,d in self.registry.definitions.items() if key.startswith(nodes.OWNER+'.')},
                          {'谷歌网盘','谷歌表格','谷歌文档'})
@@ -268,8 +268,57 @@ class RegistrationTests(unittest.TestCase):
         parsed=dispatch(api[kind],['001\t张三\t=1+2\r\n002\t"两行\n文字"\t'],{},runtime)
         self.assertEqual(parsed['data'].value,[['001','张三','=1+2'],['002','两行\n文字','']])
         self.assertEqual((parsed['rows'],parsed['columns']),(2,3))
-        typed=dispatch(api[kind],['[[12,true,null]]'],{'format':'json'},runtime)
+        typed=dispatch(api[kind],['[[12,true,null]]','json'],{},runtime)
         self.assertEqual(typed['data'].value,[[12,True,None]])
+        columns=dispatch(api[kind],[],{'vectors':[['001','002'],[False]],'axis':'columns'},runtime)
+        self.assertEqual(columns['data'].value,[['001',False],['002',None]])
+        matrix=dispatch(api[kind],[],{'matrix':PythonValue.capture([['动态'],[0]])},runtime)
+        self.assertEqual(matrix['data'].value,[['动态'],[0]])
+        with self.assertRaisesRegex(ValueError,'只接一种'):
+            dispatch(api[kind],[],{'vectors':[[1]],'matrix':[[2]]},runtime)
+
+    def test_graph_packs_mixed_dynamic_fields_to_mocked_sheet_insert(self):
+        def create(kind,**params):
+            node=new_node(self.registry.definitions[kind])
+            node['params'].update(params)
+            return node
+
+        row=create(nodes.OWNER+'.sheets_assemble_cells',count=4)
+        second=create(nodes.OWNER+'.sheets_assemble_cells',count=2)
+        combine=create(nodes.OWNER+'.sheets_assemble_rows',text='这段旧文本不应该被解析')
+        date=create('core.text',text='2026-11-25')
+        quantity=create('core.integer',value=0)
+        checked=create('core.py_json',content='false')
+        next_label=create('core.text',text='下一条')
+        insert=create(nodes.OWNER+'.sheets_insert_rows',
+                      account=ACCOUNT,resource=SHEET,sheet='审核',template='none')
+        finish=create('core.py_output')
+        graph=empty_graph()
+        graph.update(nodes=[row,second,combine,date,quantity,checked,next_label,insert,finish],
+            output_node=finish['id'],connections=[
+                [checked['id'],'value',row['id'],'cell_4'],
+                [date['id'],'text',row['id'],'cell_1'],
+                [quantity['id'],'number',row['id'],'cell_3'],
+                [next_label['id'],'text',second['id'],'cell_2'],
+                [row['id'],'vector',combine['id'],'vectors'],
+                [second['id'],'vector',combine['id'],'vectors'],
+                [combine['id'],'data',insert['id'],'rows'],
+                [insert['id'],'data',finish['id'],'value']])
+        payload,_=prepare_job(graph,self.registry,None,None)
+        api=MagicMock()
+        sheets=api.spreadsheets.return_value
+        respond(sheets.get,{'spreadsheetId':SHEET,'sheets':[{'properties':{'sheetId':2,'sheetType':'GRID','title':'审核',
+                'gridProperties':{'rowCount':20,'columnCount':8}}}]})
+        respond(sheets.batchUpdate,{'spreadsheetId':SHEET,'replies':[{},{}]})
+        connection=MagicMock()
+        connection.__enter__.return_value=api
+        with patch.object(nodes,'load_google_service',return_value=connection) as load:
+            run_data_workflow(payload,SimpleNamespace(check_canceled=Mock(),report=Mock()),registry=self.registry)
+            load.assert_called_once()
+        sent=sheets.batchUpdate.call_args.kwargs['body']['requests'][-1]['updateCells']['rows']
+        self.assertEqual(sent,[{'values':[{'userEnteredValue':{'stringValue':'2026-11-25'}},{},
+            {'userEnteredValue':{'numberValue':0}},{'userEnteredValue':{'boolValue':False}}]},
+            {'values':[{}, {'userEnteredValue':{'stringValue':'下一条'}}]}])
 
     def test_inspector_uses_account_ids_and_prepare_prefers_readonly_snapshot(self):
         definition = self.registry.definitions[nodes.OWNER+'.sheets_read']

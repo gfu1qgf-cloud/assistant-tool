@@ -1,8 +1,9 @@
 """Bounded review-sheet operations, called only by the existing Google worker."""
 import csv
 from io import StringIO
+from itertools import zip_longest
 
-from app_plugins.api import NodeDefinition, NodeParameter, NodePort
+from app_plugins.api import LexExposure, NodeDefinition, NodeParameter, NodePort
 from .google_node_ops import MAX_CELLS, _letters, field, result, sheet_cells, sheet_range, text_value
 from .ownership import _execute
 from model.node_workflow.python_values import PythonValue, parse_json, unpack
@@ -59,8 +60,40 @@ def _row_values(inputs, params):
     return _validate_rows(parse_json(params['rows']) if value is None else unpack(value))
 
 
+AXIS = NodeParameter('axis','组装方向','choice','rows',choices=(('rows','按行组装'),('columns','按列组装')))
+ASSEMBLE_OUTPUTS = (NodePort('data','二维数据 · 接插入／写入','data'),NodePort('rows','总行数','integer'),
+                    NodePort('columns','最多列数','integer'))
+CELL_TYPES = (str,bool,int,float,type(None))
+
+
+def _assemble(vectors, axis):
+    if axis not in {'rows','columns'}:
+        raise ValueError('请选择按行或按列组装。')
+    # Validate scalar shape and size before allocating a possibly padded transpose.
+    if (type(vectors) is not list or not vectors or len(vectors)>MAX_CELLS
+            or any(type(vector) is not list or not vector for vector in vectors)
+            or sum(map(len,vectors))>MAX_CELLS
+            or any(type(cell) not in CELL_TYPES for vector in vectors for cell in vector)):
+        raise ValueError('请输入二维行／列数据，每格只接文字、数字、布尔值或空值。')
+    if axis=='columns':
+        height=max(map(len,vectors))
+        if height>500 or height*len(vectors)>MAX_CELLS:
+            raise ValueError(f'列转成行后的结果超过 500 行／{MAX_CELLS} 格，请拆小批次。')
+        vectors=[list(row) for row in zip_longest(*vectors,fillvalue=None)]
+    rows=_validate_rows(vectors)
+    return {'data':PythonValue.capture(rows),'rows':len(rows),'columns':max(map(len,rows))}
+
+
 def assemble_rows(inputs, params, context):
     context.check_canceled()
+    vectors, matrix = inputs.get('vectors'), inputs.get('matrix')
+    axis=params.get('axis','rows')
+    if vectors and matrix is not None:
+        raise ValueError('「逐行／逐列列表」与「整批二维数据」只接一种。')
+    if vectors:
+        return _assemble(list(vectors),axis)
+    if matrix is not None:
+        return _assemble(unpack(matrix),axis)
     source = text_value(field(inputs,params,'text'),'粘贴的行数据',limit=256000)
     mode = params['format']
     if mode == 'json':
@@ -72,21 +105,62 @@ def assemble_rows(inputs, params, context):
             raise ValueError('粘贴的表格文本格式不完整，请重新复制或改用 JSON 二维数组。') from None
     else:
         raise ValueError('请选择 TSV 或 JSON。')
-    rows = _validate_rows(rows)
-    return {'data':PythonValue.capture(rows),'rows':len(rows),'columns':max(map(len,rows))}
+    return _assemble(rows,axis)
+
+
+def lex_assemble_rows(text: ('text','备用 TSV／JSON 文本')=None,
+                      format: ('text','tsv 或 json')='tsv',
+                      *, vectors: ('list','多个行或列列表')=None,
+                      matrix: ('any','整个二维列表，或包成 PythonValue 的二维列表')=None,
+                      axis: ('text','rows 按行／columns 按列')='rows',
+                      context):
+    return assemble_rows({'text':text,'vectors':vectors,'matrix':matrix},{'text':'','format':format,'axis':axis},context)
 
 
 def assemble_node(owner):
-    return NodeDefinition(owner+'.sheets_assemble_rows','表格 · 组装二维行数据',
-        inputs=(NodePort.bound('text','粘贴的表格文本或 JSON','text'),),
-        parameters=(NodeParameter('text','粘贴表格／输入 JSON','multiline','',required=False),
-            NodeParameter('format','输入格式','choice','tsv',choices=(
+    kind=owner+'.sheets_assemble_rows'
+    fallback=('text','format')
+    return NodeDefinition(kind,'表格 · 组装二维行数据',
+        inputs=(NodePort('vectors','逐行／逐列列表 · 可连多个','list',required=False,multiple=True,overrides=fallback),
+                NodePort('matrix','整批二维数据 · 列表或数据','any',required=False,type_group='matrix',
+                         required_when_connected=True,overrides=fallback),
+                NodePort.bound('text','备用 TSV／JSON 文本','text')),
+        parameters=(AXIS,NodeParameter('text','未接数据时：粘贴表格或 JSON','multiline','',required=False),
+            NodeParameter('format','备用文本格式','choice','tsv',choices=(
                 ('tsv','表格复制 · Tab 分列'),('json','JSON · 保留数值／布尔类型')))),
-        outputs=(NodePort('data','二维数据 · 接插入／写入','data'),NodePort('rows','总行数','integer'),
-                 NodePort('columns','最多列数','integer')),
-        category='谷歌表格',execution='compute',pure_function=True,build=assemble_rows,
-        description='在本机把剪贴板表格文本或 JSON 二维数组变成插入节点可用的数据。'
-                    '不联网、不需要账号。表格粘贴保留原文字（例如 001）；数字和布尔值请用 JSON。')
+        outputs=ASSEMBLE_OUTPUTS, category='谷歌表格',execution='compute',pure_function=True,build=assemble_rows,
+        lex=LexExposure(kind,lex_assemble_rows),
+        description='优先用接入的动态数据；可接多条行／列列表（按连线顺序），或一整个二维数组。'
+                    '按列时转成表格要的行结构，短列补空，不错位。未接数据时才使用粘贴文本。不联网。')
+
+
+def _cell_ports(params):
+    count=_integer(params.get('count',3),'单元格数量',1,32)
+    axis=params.get('axis','rows')
+    return tuple(NodePort(f'cell_{index}',f'{_letters(index)} 列' if axis=='rows' else f'第 {index} 行',
+                          'any',required=False,type_group=f'cell_{index}') for index in range(1,count+1))
+
+
+def assemble_cells(inputs, params, context):
+    context.check_canceled()
+    cells=[]
+    for port in _cell_ports(params):
+        value=inputs.get(port.key)
+        if isinstance(value,PythonValue):
+            value=value.value
+        if type(value) not in CELL_TYPES:
+            raise TypeError(f'「{port.title}」只接受文本、数值、布尔值或空值，请先从列表／对象里取出单个值。')
+        cells.append(value)
+    return {'vector':cells,**_assemble([cells],params.get('axis','rows'))}
+
+
+def assemble_cells_node(owner):
+    return NodeDefinition(owner+'.sheets_assemble_cells','表格 · 按端口组装一行／一列',
+        input_factory=_cell_ports,parameters=(AXIS,NodeParameter('count','单元格端口数量','integer',3,1,32)),
+        outputs=(NodePort('vector','单行／单列列表 · 接二维组装','list'),)+ASSEMBLE_OUTPUTS,
+        category='谷歌表格',execution='compute',pure_function=True,build=assemble_cells,
+        description='每个单元格一个独立输入，可混接日期文字、数值或布尔值。未接的格保留为空，后面的字段不会左移。'
+                    '一行可以直接插入；多行或多列把列表接到「组装二维行数据」。')
 
 
 def _cell(value):

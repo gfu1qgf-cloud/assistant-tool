@@ -303,6 +303,11 @@ def validate(graph, registry, *, root_id=None):
                 for port in ports:
                     key = (node_id, is_output, port.key)
                     if port.data_type == "any" and not effective_types.get(key) and key not in type_conflicts:
+                        # No value flows through an unwired optional input. Its
+                        # type need not be inferred; wired peers and outputs
+                        # continue to require their own concrete type.
+                        if not is_output and not port.required and not incoming.get((node_id, port.key)):
+                            continue
                         # A metadata-only Begin does not need an arbitrary seed.
                         if node["kind"] == "core.loop_begin" and not any(
                                 edge[0] == node_id and edge[1] == "value" for edge in graph["connections"]):

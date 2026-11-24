@@ -176,7 +176,7 @@ def inspector(context,spec,parameters,params,changed,parent):
 
 
 def register_google_nodes(context):
-    from .sheet_workflow_ops import assemble_node
+    from .sheet_workflow_ops import assemble_cells_node, assemble_node
     for service,(title,api,version,scope) in SERVICES.items():
         for read in (True,False):
             context.register_google_authorization(GoogleAuthorization(
@@ -198,3 +198,4 @@ def register_google_nodes(context):
             category=SERVICES[spec.service][0],keywords=('Google','增删改查','Workspace'),
             description=spec.help+(' 只读；显式预览时会联网读取。' if spec.read else ' 正式运行才修改，预览不会写入。')))
     context.register_node(assemble_node(OWNER))
+    context.register_node(assemble_cells_node(OWNER))
