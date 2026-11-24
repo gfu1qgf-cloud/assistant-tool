@@ -1,5 +1,7 @@
 """One-date, creator-only copy grids; never issue a cloud write."""
 from collections import Counter
+from copy import deepcopy
+from datetime import datetime
 
 AUTO_WRITE_KEY = 'daily_quantity_auto_write'
 
@@ -30,6 +32,33 @@ def _valid_preview(value, day):
             if any(not isinstance(label,str) for label in row['labels']):return False
             if any(v!='' and (type(v) is not int or v<0) for v in row['values']):return False
     return isinstance(value.get('daily_counts'),list) and isinstance(value.get('cached_at'),str)
+
+
+def update_cached_counts(previous, day, counts, warnings, *, normalize, fallback=None):
+    """Update only quantities in a saved template; never guess row or column positions."""
+    source = previous if valid_preview(previous, day) and previous["tables"] else fallback
+    source_day = source.get("date") if isinstance(source, dict) else None
+    tables = deepcopy(source["tables"]) if valid_preview(source, source_day) else []
+    for table in tables:
+        table.setdefault("template_day", source_day)
+        table["day"] = day
+    lookup = {(row["sheet"], normalize(row["category"])): row for row in counts}
+    mapped = set()
+    for table in tables:
+        for row in table["rows"]:
+            if not row["copyable"]:
+                continue
+            key = table["sheet"], normalize(row["labels"][2])
+            mapped.add(key)
+            row["values"] = [lookup.get(key, {}).get(slot, 0) for slot in table["slots"]]
+    warnings = list(warnings)
+    if not tables:
+        warnings.append("没有可用的云端表格模板缓存；请从“数量概览”查看或复制数字。")
+    elif lookup.keys() - mapped:
+        warnings.append("有统计类别不在已缓存模板中；这些数字保留在“数量概览”。")
+    return {"schema": 1, "date": day, "tables": tables, "daily_counts": counts,
+            "counted": sum(row["total"] for row in counts), "warnings": warnings, "offline": True,
+            "cached_at": datetime.now().astimezone().isoformat(timespec="seconds")}
 
 
 def make_copy_tables(day, creator, counts, labels, headers, *, owner_rows, periods, normalize):

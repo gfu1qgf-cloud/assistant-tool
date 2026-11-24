@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 from qt_compat import QtCore, QtWidgets
 from model.TaskResultOrganizer import config_bool, config_str
+from model.ReviewSheetDrafts import review_sheet_auto_write
 
 
 FIELD_LABELS = {
@@ -34,7 +35,7 @@ def missing_delivery_fields(config):
         config, "task_submission_creator", config_str(config, "review_sheet_submitter")
     ):
         fields["task_submission_creator"] = config_str(config, "review_sheet_submitter")
-    if (config_bool(config, "review_sheet_enabled", True)
+    if (review_sheet_auto_write(config)
             and config_str(config, "review_sheet_url")
             and not config_str(config, "review_sheet_submitter")):
         fields["review_sheet_submitter"] = config_str(config, "task_submission_creator")

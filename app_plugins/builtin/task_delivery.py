@@ -69,8 +69,12 @@ class TaskDeliveryQuickActions(QtWidgets.QWidget):
         self.daily_links_button.setObjectName("daily_links_btn")
         self.review_status_button = QtWidgets.QPushButton("审核提醒", self)
         self.review_status_button.setObjectName("review_status_btn")
+        self.review_drafts_button = QtWidgets.QPushButton("今日审核表", self)
+        self.review_drafts_button.setToolTip("打开本地审核表，复制今天或以前未填的审核链接")
+        self.review_drafts_button.clicked.connect(lambda: plugin.open_review_drafts())
         secondary.addWidget(self.daily_links_button)
         secondary.addWidget(self.review_status_button)
+        secondary.addWidget(self.review_drafts_button)
         layout.addLayout(secondary)
 
         self.board_widget = None
@@ -156,6 +160,7 @@ class TaskDeliveryPlugin:
         self.quick_upload_dialog = None
         self.quick_upload_thread = None
         self.daily_quantity_dialog = None
+        self.review_draft_dialog = None
         self.daily_quantity_thread = None
         self.daily_quantity_folder_thread = None
         self.daily_quantity_date_thread = None
@@ -200,6 +205,13 @@ class TaskDeliveryPlugin:
                 self.open_review_status,
                 30,
                 "查看审核通过、需要修改和历史提交记录",
+            ),
+            (
+                "review_drafts",
+                "今日审核表…",
+                self.open_review_drafts,
+                31,
+                "在本地复制需要提交审核的视频链接，保留往日记录",
             ),
             (
                 "delivery_inbox",
@@ -258,6 +270,22 @@ class TaskDeliveryPlugin:
 
     def open_review_status(self):
         return self.controller.open_review_status()
+
+    def open_review_drafts(self):
+        if self.review_draft_dialog is None:
+            from .task_delivery_review_drafts import ReviewDraftDialog
+            self.review_draft_dialog = ReviewDraftDialog(self.context.load_config, self.context.parent_widget)
+            self.review_draft_dialog.refresh(recover=True)
+        else:
+            self.review_draft_dialog.refresh(reset_day=True)
+        self.review_draft_dialog.show()
+        self.review_draft_dialog.raise_()
+        self.review_draft_dialog.activateWindow()
+        return self.review_draft_dialog
+
+    def refresh_review_drafts(self):
+        if self.review_draft_dialog is not None and self.review_draft_dialog.isVisible():
+            self.review_draft_dialog.refresh()
 
     def open_delivery_inbox(self):
         try:
@@ -346,6 +374,7 @@ class TaskDeliveryPlugin:
             dialog.refresh_requested.connect(lambda: self.refresh_daily_quantity(manual=True))
             dialog.refresh_dates_requested.connect(lambda dates: self.refresh_daily_quantity(manual=True, only_dates=dates))
             dialog.review_requirement_requested.connect(self.set_daily_quantity_review_requirement)
+            dialog.manual_review_requested.connect(self.set_daily_quantity_manual_review)
             dialog.scan_requested.connect(self.scan_daily_quantity_folder)
             dialog.scan_date_requested.connect(self.scan_daily_quantity_date)
             dialog.view_date_requested.connect(self.view_daily_quantity_date)
@@ -517,6 +546,7 @@ class TaskDeliveryPlugin:
             dialog.show_pending_reviews(pending_review_quantity_records(
                 self.context.load_config(),
                 self.context.parent_widget.task_path_edit.text().strip(),
+                include_manual=True,
             ))
         except (OSError, ValueError) as error:
             self.context.log(f"每日数量待审核清单读取失败：{error}")
@@ -623,6 +653,36 @@ class TaskDeliveryPlugin:
         self.refresh_daily_quantity_review_queue()
         dialog.folder_status.setText(f'已保存 {result["count"]} 个视频的审核要求；正在核对相关日期数量。')
         return self.refresh_daily_quantity(only_dates=result['dates'])
+
+    def set_daily_quantity_manual_review(self, file_ids, status):
+        dialog = self.daily_quantity_dialog
+        if dialog is None:
+            return False
+        threads = (self.daily_quantity_thread, self.daily_quantity_folder_thread,
+                   self.daily_quantity_date_thread, self.daily_quantity_inspection_thread)
+        selection = getattr(self, "daily_quantity_selection", None)
+        if any(thread_is_active(thread) for thread in threads) or (selection and selection.is_busy()):
+            dialog.status.setText("统计、扫描或填写仍在进行，请结束本轮后再标记。")
+            return False
+        config = self.context.load_config()
+        root = self.context.parent_widget.task_path_edit.text().strip()
+        previous = self.daily_quantity_dialog_scope
+        if previous and (previous[1] != root or any(previous[0].get(k) != config.get(k)
+                for k in ("daily_quantity_sheet_url", "task_submission_creator"))):
+            dialog.status.setText("任务目录、统计表或制作人已变化，请重新打开窗口再标记。")
+            return False
+        if not self._save_daily_quantity_external_edits(config, root):
+            return False
+        thread = DailyQuantityThread(config, root, self.context.parent_widget,
+                                     review_edit=(tuple(file_ids), status))
+        self.daily_quantity_thread = thread
+        thread.completed.connect(self._daily_quantity_completed)
+        thread.failed.connect(self._daily_quantity_failed)
+        connect_thread_finished(thread, self, "daily_quantity_thread", self._daily_quantity_finished)
+        dialog.set_busy(True)
+        dialog.status.setText("正在保存人工审核标记并重算本地数量，不联网。")
+        thread.start()
+        return True
 
     def _save_daily_quantity_external_edits(self, config, root):
         dialog = self.daily_quantity_dialog
@@ -791,9 +851,15 @@ class TaskDeliveryPlugin:
                 thread.config.get('task_submission_creator')!=current.get('task_submission_creator')):return
         if self.daily_quantity_dialog is not None:
             self.daily_quantity_dialog.set_busy(False)
+            if result.get("write_mode") == "offline_review":
+                self.daily_quantity_dialog.refresh_review_statuses(
+                    ids=set(result["review_ids"]), manual_status=result["review_status"])
             self.daily_quantity_dialog.show_result(result)
         if result.get('write_mode')=='cache':return
         self.refresh_daily_quantity_review_queue()
+        if result.get("write_mode") == "offline_review":
+            self.context.log(f'每日数量：已保存 {len(result["review_ids"])} 条人工审核标记并离线重算，未修改云端。')
+            return
         warnings = result.get("warnings", [])
         if result.get('write_mode')=='local':
             self.context.log(f'每日数量：本地填写表已更新缓存，归类{result.get("counted",0)}个视频；云端自动填写关闭，未改写表格。')
@@ -836,6 +902,11 @@ class TaskDeliveryPlugin:
                 self.daily_quantity_dialog.raise_()
 
     def _daily_quantity_failed(self, error):
+        if getattr(getattr(self, "daily_quantity_thread", None), "review_edit", None) is not None:
+            if self.daily_quantity_dialog is not None:
+                self.daily_quantity_dialog.set_busy(False)
+                self.daily_quantity_dialog.show_error("人工审核标记未保存：" + error)
+            return
         if getattr(getattr(self,'daily_quantity_thread',None),'cache_only',False):
             if self.daily_quantity_dialog is not None:
                 self.daily_quantity_dialog.copy_panel.note.setText('缓存读取失败，未重新统计、未改写云端：'+str(error))
@@ -851,9 +922,12 @@ class TaskDeliveryPlugin:
         self.daily_quantity_thread = None
         if thread is not None:
             thread.deleteLater()
+        manual_review = getattr(thread, "review_edit", None) is not None
+        if manual_review and self.daily_quantity_dialog is not None:
+            self.daily_quantity_dialog.set_busy(False)
         pending=self._daily_quantity_pending_day;self._daily_quantity_pending_day=None
         if pending:self.load_daily_quantity_copy_cache(pending)
-        elif not getattr(thread,'cache_only',False):self.inspect_daily_quantity()
+        elif not manual_review and not getattr(thread,'cache_only',False):self.inspect_daily_quantity()
 
     def start_quick_upload(self, name, sources):
         if self.quick_upload_thread is not None and self.quick_upload_thread.isRunning():

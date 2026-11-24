@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from .contracts import (NodeDefinition, NodeParameter, NodePort, ResourceRef,
                         FilterOperation, RenderPlan, TaskSnapshot, VideoTimeline, SubtitleTrack, DirectoryRef, FileList, ResourcePool)
-from .contracts import validate_ports
+from .contracts import validate_bindings, validate_ports
 from .operations import bind_operations
 from .scope import execution_mode
 
@@ -84,6 +84,7 @@ class NodeRegistry:
         defaults = {p.key: copy.deepcopy(p.default) for p in definition.parameters}
         for ports in (definition.inputs, definition.input_ports(defaults), definition.result_ports(defaults)):
             validate_ports(ports)
+        validate_bindings(definition.inputs, definition.result_ports(defaults), definition.parameters)
         self.definitions[definition.kind] = definition
         self.owners[definition.kind] = owner
 
@@ -276,7 +277,10 @@ def validate(graph, registry, *, root_id=None):
                 errors.append((node_id, "请填写导出文件路径。"))
             if node['kind'] == 'core.render' and not str(node['params'].get('output') or '').strip() and not incoming.get((node_id, 'output')):
                 errors.append((node_id, '请填写或连接导出文件路径。'))
-            for port in definition.input_ports(node['params']):
+            input_ports = definition.input_ports(node['params'])
+            overridden = {field for port in input_ports if incoming.get((node_id, port.key))
+                          and port.override_active(node['params']) for field in port.overrides}
+            for port in input_ports:
                 connections = incoming.get((node_id, port.key), [])
                 if port.required and not connections:
                     errors.append((node_id, "必须输入端“" + port.title + "”未连接。"))
@@ -297,6 +301,8 @@ def validate(graph, registry, *, root_id=None):
                             continue
                         errors.append((node_id, "多态端口“" + port.title + "”尚未确定数据类型，请接入具体数据来源。"))
             for param in definition.parameters:
+                if param.key in overridden:
+                    continue  # Only the runtime input is authoritative for this execution.
                 value = node["params"].get(param.key, param.default)
                 if param.required and param.kind in {"video_file", "subtitle_file", "output_file", "directory_file"} and not str(value).strip():
                     errors.append((node_id, "请填写“" + param.title + "”。"))
@@ -309,7 +315,11 @@ def validate(graph, registry, *, root_id=None):
                     errors.append((node_id, "参数“" + param.title + "”选项无效。"))
             if definition.validate_parameters is not None:
                 try:
-                    definition.validate_parameters(copy.deepcopy(node["params"]))
+                    settings = copy.deepcopy(node["params"])
+                    for param in definition.parameters:
+                        if param.key in overridden:
+                            settings[param.key] = copy.deepcopy(param.default)
+                    definition.validate_parameters(settings)
                 except Exception as error:
                     errors.append((node_id, "参数设置无效：" + str(error)))
         visiting.remove(node_id)
@@ -511,7 +521,8 @@ def register_core(registry):
         outputs=(NodePort("text", "文本", "text"),),
         parameters=(NodeParameter("text", "文本内容", "multiline"),),
         build=lambda _inputs, params, _context: {"text": str(params.get("text") or "")},
-        category="Python 原生/数据与转换", description="独立文本输入，可替换任务文案或提供其他文本；不读取任务数据。"))
+        category="Python 原生/数据与转换", keywords=("常量", "字符串", "固定文本"),
+        description="独立文本输入，可替换任务文案或提供其他文本；不读取任务数据。"))
     registry.register("core", NodeDefinition("core.task", "任务入口 · 主程序所选行",
         outputs=tuple(NodePort(key, title, kind) for key, title, kind in TASK_FIELDS), build=_task, version=2, execution_scope="line",
         description="每个任务字段有独立输出端；任务路径接 listdir，文案接文本输入。完整快照仅由入口内部读取，不传给业务节点。"))
@@ -543,7 +554,7 @@ def register_core(registry):
         description="可连接多个操作节点；连接顺序就是执行顺序，右键连接可调整。"))
     registry.register("core", NodeDefinition("core.render", "结算并导出 · 指定路径（兼容）",
         inputs=(NodePort("video", "视频", "video"), NodePort("operations", "操作集合", "operations"),
-                NodePort('output', '输出路径 · 可覆盖参数', 'text', required=False)),
+                NodePort.bound('output', '输出路径 · 可覆盖参数', 'text')),
         terminal_result=NodePort("result", "内部导出计划", "render_plan"),
         parameters=(NodeParameter("output", "成品路径", "output_file", required=False),), build=_render,
         description="一次 FFmpeg 渲染；保持原视频尺寸、时长和音频。不会覆盖现有成品。"))

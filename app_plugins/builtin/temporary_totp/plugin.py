@@ -32,13 +32,30 @@ class TemporaryTotpPlugin:
     def apply_settings(self,_config):return True
     def can_close(self):return True,''
 
+    def can_reload(self):
+        if self.dialog is not None:
+            try:
+                if self.dialog.isVisible() or self.dialog.settings is not None or self.dialog.input.text():
+                    return False, '请先关闭临时 TOTP 窗口，再重载插件。当前会话未被清理。'
+            except RuntimeError:
+                pass  # A native window already destroyed is not an active session.
+        return True, ''
+
     def stop(self):
+        from qt_compat import QtWidgets
+        app = QtWidgets.QApplication.instance()
         if self.dialog is not None:
             self.dialog.session.clear()
+            if app is not None:
+                try:app.aboutToQuit.disconnect(self.dialog.clear_session)
+                except (RuntimeError,TypeError):pass
             try:self.dialog.clear_session();self.dialog.close();self.dialog.deleteLater()
             except RuntimeError:pass
             self.dialog=None
         if self.clipboard_guard is not None:
+            if app is not None:
+                try:app.aboutToQuit.disconnect(self.clipboard_guard.clear_owned)
+                except (RuntimeError,TypeError):pass
             try:
                 self.clipboard_guard.clear_owned()
                 self.clipboard_guard.clipboard.dataChanged.disconnect(self.clipboard_guard._changed)

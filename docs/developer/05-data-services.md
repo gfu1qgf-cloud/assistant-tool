@@ -7,6 +7,7 @@
 | 数据 | 放置与访问 |
 |---|---|
 | 用户设置、书签、账号、历史、恢复记录 | 当前宿主私有存储；插件用 `context.storage` |
+| 公开模型、可重新下载的公共资源 | 「程序设置 → 存储与资源」指定的卷外目录；插件用 `context.resources` |
 | 本次任务输入和交付成品 | 提交快照中的任务目录/用户指定目标，按原业务授权处理 |
 | 可重建的公开缩略图或临时解码缓存 | 按该功能明确缓存策略；不能夹带私有链接/提示词/令牌后声称是公开缓存 |
 
@@ -25,6 +26,18 @@ state.write_json(value)  # 使用受管原子写入，不自己另建明文备�
 
 持久化 schema 应有版本、默认值和明确迁移。测试取消/失败时不破坏旧健康文件；原文件保留到新结果校验并原子提交成功。音频流程尤其保留供达芬奇使用的普通 `task_audio.srt`；动态时间戳文件只能增量增加，不能擅自替代。
 
+`context.resources` 是单独的卷外命名空间（`<配置目录>/<插件 ID>/`），不能放密钥、任务、用户素材、私有模型或由这些内容生成的副本。留空使用 `%LOCALAPPDATA%\AssistantTool\Resources`，改址重启生效。路径失效、指向绑定密盘、私有数据重定向或存在目录联接时会明确失败，不退回私有目录。它是可信插件的开发约定，不是 Python 沙箱。
+
+```python
+models = context.resources.directory("models")
+models.require_space(expected_bytes)
+with models.file("public-model.onnx").atomic_writer(binary=True) as output:
+    # 分块写入，并在退出 with 前验证预期大小与已固定的 SHA-256。
+    download_and_verify(output)
+```
+
+文案视频的抠像模型使用该服务；缺少卷外副本时可从旧位置校验并复制，不删除旧文件、不迁移抠像目录里的素材和目录索引。
+
 ## 配置更新
 
 读取：`context.load_config()`。程序设置页用 `load_config / validate / update_config` 协议，宿主集中保存。局部即时保存用 `context.patch_config(updates, expected=...)`，只确认本插件字段，不重新保存全部陈旧配置；该方法仅 GUI 线程。
@@ -42,6 +55,7 @@ API Key 状态可能由后台同步更新，保存事务会合并状态。重置
 | `notify(title, message, critical=False)` | 用户可理解的完成/异常通知，避免逐词/逐文件刷屏 |
 | `gemini_keys` / `open_gemini_key_manager()` | 复用现有 Key 管理，不另起一套明文 Key 文件 |
 | `open_google_account_manager()` | 打开宿主复用的 Google 账号管理页；服务通过 `model.GoogleAccounts.load_managed_service` 获取，插件不保存令牌 |
+| `google_account_choices(purpose_id, include_unready=True)` / `open_google_authorization(..., parent=..., account_id=...)` | 用于插件内选账号的注册用途。可列出已验证但缺权限的账号，调用宿主弹窗就地补授权；执行前仍要用 `prepare_google_account` 核验权限 |
 | `ai_client` / `ai_workflows` / `prepare_ai_workflow(provider)` | 主线程准备服务，worker 使用已审核的纯服务快照，不能捕获窗口 |
 | `prepare_elevenlabs()` | 复用宿主 ELE 服务准备链，按能力路由，不承诺所有 Key 都有所有权限 |
 | `subtitle_generation_settings()` | 复用字幕设置；模型切换和原生库安全约束仍有效 |

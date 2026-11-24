@@ -292,7 +292,7 @@ class WasteDashboard(WeatherSceneDialog):
         self.update_button.clicked.connect(lambda: plugin.check_official(manual=True))
         actions.addWidget(self.update_button)
         test = QtWidgets.QPushButton("测试提醒…")
-        test.clicked.connect(lambda: plugin.preview_reminder(self.date.date().toPyDate()))
+        test.clicked.connect(lambda: plugin.preview_reminder(self.date.date().toPython()))
         actions.addWidget(test)
         actions.addStretch(1)
         overview_layout.addWidget(self.garbage_actions)
@@ -460,7 +460,7 @@ class WasteDashboard(WeatherSceneDialog):
                 selected_row = i
         if self.news_list.count():
             self.news_list.setCurrentRow(selected_row)
-        selected = self.date.date().toPyDate()
+        selected = self.date.date().toPython()
         self.sources.clear()
         try:
             calendar = plugin.calendar_for(selected.year)

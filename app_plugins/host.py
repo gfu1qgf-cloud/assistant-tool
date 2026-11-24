@@ -1,5 +1,6 @@
 import logging
 import hashlib
+import sys
 from pathlib import Path
 from collections import OrderedDict
 
@@ -19,6 +20,10 @@ from app_plugins.api import (
 PLUGIN_MAIN_WIDGET_ORDER_CONFIG_KEY = "plugin_main_widget_order"
 PLUGIN_MAIN_WIDGET_MIME = "application/x-lzx-plugin-main-widget"
 PLUGIN_ENABLED_CONFIG_KEY = "plugin_enabled"
+
+
+def developer_reload_available():
+    return not getattr(sys, "frozen", False)
 
 
 def plugin_owned_property(plugin_attribute, field):
@@ -251,15 +256,32 @@ class PluginContext:
         """Declare an OAuth purpose; no login, token reads or network during register."""
         return self._host.google_authorizations.register(self.plugin_id, definition)
 
-    def prepare_google_account(self, purpose_id):
+    def _google_account_manager(self):
         """Freeze only this plugin's registered purpose/account for a job payload."""
         app = QtWidgets.QApplication.instance()
         if app is None or QtCore.QThread.currentThread() != app.thread():
             raise RuntimeError('Google 账号快照只能在 GUI 主线程准备。')
         if not self._host.is_enabled(self.plugin_id): raise ValueError('插件已禁用。')
-        from model.GoogleAccounts import GoogleAccountManager, prepare_google_account
-        return prepare_google_account(self.plugin_id, purpose_id,
-            manager=GoogleAccountManager(self._host.data_storage, registry=self._host.google_authorizations))
+        from model.GoogleAccounts import GoogleAccountManager
+        return GoogleAccountManager(self._host.data_storage, registry=self._host.google_authorizations)
+
+    def google_account_choices(self, purpose_id, *, include_unready=False):
+        from model.GoogleAccounts import google_account_choices
+        return google_account_choices(self.plugin_id, purpose_id, manager=self._google_account_manager(),
+                                      include_unready=include_unready)
+
+    def google_account_defaults(self, purpose_id):
+        manager = self._google_account_manager()
+        key = self.plugin_id + '.' + purpose_id
+        entry = manager.registry.resolve(key)
+        if entry is None or entry.key != key or not entry.definition.default_roles:
+            return {}
+        return manager.snapshot()['inline_defaults'].get(key, {}).get('roles', {})
+
+    def prepare_google_account(self, purpose_id, *, account_id=None):
+        from model.GoogleAccounts import prepare_google_account
+        return prepare_google_account(self.plugin_id, purpose_id, manager=self._google_account_manager(),
+                                      account_id=account_id)
 
     def register_node(self, definition):
         """Register a pure plan builder, not a widget or live worker resource."""
@@ -312,6 +334,11 @@ class PluginContext:
         """Relative-name data namespace; host creates files and connections."""
         return self._host.data_storage.for_plugin(self.plugin_id)
 
+    @property
+    def resources(self):
+        """Managed volume-external namespace for public, replaceable resources only."""
+        return self._host.resource_storage.for_plugin(self.plugin_id)
+
     def save_config(self):
         return self._host.main_window.saveCurrentConfig()
 
@@ -332,10 +359,17 @@ class PluginContext:
     def open_gemini_key_manager(self):
         return self._host.main_window.openGeminiKeyManager()
 
-    def open_google_account_manager(self):
+    def open_google_account_manager(self, *, purpose_id=None):
         """Host-owned core account UI; plugins never own or copy Google tokens."""
         from PYUI.google_accounts_pyui import open_google_accounts
-        return open_google_accounts(self.parent_widget, self.background_tasks, registry=self._host.google_authorizations)
+        return open_google_accounts(self.parent_widget, self.background_tasks, registry=self._host.google_authorizations,
+                                    authorization_id=self.plugin_id+'.'+purpose_id if purpose_id else None)
+
+    def open_google_authorization(self, purpose_id, *, parent, account_id=None):
+        """Open just the shared OAuth wizard for a declared purpose."""
+        from PYUI.google_accounts_pyui import open_google_authorization
+        return open_google_authorization(parent, self.background_tasks, manager=self._google_account_manager(),
+                                         authorization_id=self.plugin_id+'.'+purpose_id, account_id=account_id)
 
     @property
     def ai_client(self):
@@ -516,7 +550,9 @@ class PluginHost:
         self._ai_workflows = None
         self._elevenlabs = None
         from model.AppDataStorage import application_storage
+        from model.ExternalResources import application_resources
         self.data_storage = application_storage()
+        self.resource_storage = application_resources()
         from model.GoogleAuthorizationRegistry import GoogleAuthorizationRegistry
         self.google_authorizations = GoogleAuthorizationRegistry(
             lambda owner: owner == 'core' or self.is_enabled(owner))
@@ -622,6 +658,18 @@ class PluginHost:
                      enabled=self.is_enabled(plugin_id),
                      error=self._start_errors.get(plugin_id, ""))
                 for plugin_id, plugin in self._plugins.items()]
+
+    def developer_reload_reason(self, plugin_id):
+        if not developer_reload_available():
+            return "正式 EXE 不支持源码重载。"
+        from app_plugins.dev_reload import unsupported_reason
+        return unsupported_reason(self, plugin_id)
+
+    def reload_plugin_for_development(self, plugin_id):
+        if not developer_reload_available():
+            raise RuntimeError("正式 EXE 不支持源码重载。")
+        from app_plugins.dev_reload import reload_plugin
+        return reload_plugin(self, plugin_id)
 
     def save_plugin_states(self, updates, *, expected):
         app = QtWidgets.QApplication.instance()
@@ -1103,8 +1151,23 @@ class PluginHost:
 
     def create_settings_pages(self, dialog, tab_widget):
         controllers = []
+        registered = list(self._settings_pages.items())
+        authorizations = {}
+        for entry in self.google_authorizations.entries(active_only=True):
+            if not entry.definition.select_in_plugin or entry.definition.default_roles:
+                authorizations.setdefault(entry.owner, []).append(entry)
+        if authorizations:
+            from app_plugins.api import PluginSettingsPage
+            from model.GoogleAccounts import GoogleAccountManager
+            from PYUI.google_plugin_accounts_pyui import GooglePluginAccountsPage
+            for owner, declarations in authorizations.items():
+                page = PluginSettingsPage('_google_accounts', 'Google 账号',
+                    lambda parent, group=tuple(declarations): GooglePluginAccountsPage(parent,
+                        manager=GoogleAccountManager(self.data_storage, registry=self.google_authorizations),
+                        tasks=self.background_tasks, entries=group), order=900)
+                registered.append((owner+'._google_accounts', (owner, page)))
         entries = sorted(
-            self._settings_pages.items(),
+            registered,
             key=lambda item: (item[1][1].order, item[1][1].title, item[0]),
         )
         for full_id, (plugin_id, page) in entries:

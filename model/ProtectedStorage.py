@@ -180,12 +180,46 @@ def read_bootstrap(program_root):
     try:
         if path.stat().st_size > 16384: raise ValueError()
         value = json.loads(path.read_text(encoding='utf8'))
-        if (not isinstance(value, dict) or set(value) != {'version', 'mode', 'storage_id', 'volume_id'} or value['version'] != 1
+        base = {'version', 'mode', 'storage_id', 'volume_id'}
+        if (not isinstance(value, dict) or set(value) not in (base, base | {'mounted_volume_id'}) or value['version'] != 1
                 or value['mode'] != 'veracrypt' or not valid_identity(value.get('storage_id'), 32)
-                or not valid_identity(value.get('volume_id'), 64)): raise ValueError()
+                or not valid_identity(value.get('volume_id'), 64)
+                or not valid_identity(active_volume_id(value), 64)): raise ValueError()
     except (OSError, ValueError, TypeError, KeyError):
         raise StorageUnavailable('VC 启动绑定损坏，拒绝回退旧明文配置。请恢复 storage_bootstrap.json 或重新配置。') from None
     return value
+
+
+def active_volume_id(binding):
+    # volume_id stays the immutable ID in the original on-volume marker.
+    return binding.get('mounted_volume_id', binding['volume_id'])
+
+
+def same_storage_marker(marker, binding):
+    return all(marker.get(key) == binding.get(key) for key in ('storage_id', 'volume_id'))
+
+
+def propose_rebind(provider, volume, root, expected):
+    """Create a reviewed binding candidate; never write a marker or credentials."""
+    if expected is None or volume.readonly or volume.volume_id == active_volume_id(expected):
+        raise StorageUnavailable('这不是可重新绑定的卷。')
+    if Path(root) != Path(volume.root) / 'AssistantToolData':
+        raise StorageUnavailable('只能重新绑定卷内原有的 AssistantToolData。')
+    provider.verify(volume.root, identity=volume.volume_id, unique_id=volume.unique_id)
+    if not same_storage_marker(read_marker(root), expected):
+        raise StorageUnavailable('所选卷没有匹配的原数据标记；不会接管其他盘。')
+    for other in provider.mounted():
+        if other.root == volume.root:
+            continue
+        if other.volume_id == active_volume_id(expected):
+            raise StorageUnavailable('原来绑定的卷仍在挂载，不能用另一块卷替换。')
+        try:
+            marker = read_marker(Path(other.root) / 'AssistantToolData')
+        except (OSError, ValueError):
+            continue
+        if same_storage_marker(marker, expected):
+            raise StorageUnavailable('发现多块卷有同一数据标记。请仅挂载要继续使用的原数据卷后重试。')
+    return {**expected, 'mounted_volume_id': volume.volume_id}
 
 
 def migrate(program_root, provider, volume, report=lambda *_: None, *, resume=None):
@@ -358,11 +392,13 @@ def initialize_fresh(program_root, provider, volume, initial_config, report=lamb
         session.close()
 
 
-def bind(program_root, provider, volume, root, expected=None):
+def bind(program_root, provider, volume, root, expected=None, *, rebind_from=None):
     from .AppDataStorage import ApplicationStorage, bind_application_storage
     import app_paths
     marker = read_marker(root)
-    if marker['volume_id'] != volume.volume_id or expected and any(marker[k] != expected[k] for k in ('storage_id','volume_id')):
+    matches = (marker['volume_id'] == volume.volume_id if expected is None else
+               same_storage_marker(marker, expected) and active_volume_id(expected) == volume.volume_id)
+    if not matches:
         raise StorageUnavailable('选中卷或数据身份与启动绑定不符，未读取任何旧明文配置。')
     session = VolumeSession(provider, volume, root, marker=marker)
     try:
@@ -398,6 +434,16 @@ def bind(program_root, provider, volume, root, expected=None):
             if path.name not in ('config.example.json', 'BUILD_INFO.json', BOOTSTRAP): redirects.append((path, Path(root)/path.name))
         storage = ApplicationStorage(root, guard=session, redirects=redirects)
         storage.directory_at(Path(root)/'Temp').ensure()
+        if rebind_from is not None:
+            # Run all normal validation before committing the reviewed ID.
+            # Only one atomic write to the startup binding; the volume marker
+            # and data are never rewritten by this recovery.
+            if propose_rebind(provider, volume, root, rebind_from) != expected:
+                raise StorageUnavailable('启动绑定或所选卷已变化，请重新确认。')
+            session.check(write=True)
+            if read_bootstrap(program_root) != rebind_from:
+                raise StorageUnavailable('启动绑定已被另一个实例更新，请重新启动。')
+            atomic_json(Path(program_root) / BOOTSTRAP, expected)
         app_paths.bind_data_root(root)
         bind_application_storage(storage)
         # Libraries honoring tempfile/environment now write into the volume.

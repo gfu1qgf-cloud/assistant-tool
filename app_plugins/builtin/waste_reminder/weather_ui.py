@@ -139,7 +139,7 @@ class WeatherTab(QtWidgets.QWidget):
         self.chart_range = QtWidgets.QComboBox()
         for hours, title in CHART_SPANS:
             self.chart_range.addItem(title, hours)
-        self.chart_range.setToolTip("普通天气接口最多16天预报；1个月视图的其余日期明确留空，不外推。中键点击图表有小彩蛋。")
+        self.chart_range.setToolTip("普通天气接口最多16天预报；1个月视图的其余日期明确留空，不外推。中键点击图表放球，长按蓄力后松手发射。")
         self.chart_range.currentIndexChanged.connect(self.change_span)
         chart_heading.addWidget(self.chart_range)
         layout.addLayout(chart_heading)
@@ -234,7 +234,8 @@ class WeatherTab(QtWidgets.QWidget):
         self.selected_day = day
         self.table.clearSelection()
         for row in range(self.table.rowCount()):
-            if self.table.item(row, 0).data(QtCore.Qt.ItemDataRole.UserRole) == day:
+            item = self.table.item(row, 0)
+            if item is not None and item.data(QtCore.Qt.ItemDataRole.UserRole) == day:
                 self.table.setCurrentCell(row, 0)
                 break
 

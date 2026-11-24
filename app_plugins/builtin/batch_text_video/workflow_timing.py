@@ -145,8 +145,8 @@ def timing_node():
     from .workflow_timing_ui import timing_inspector
     return NodeDefinition(KIND, "显示时段 · 出入场",
         inputs=(NodePort("operations", "叠加内容", "operations", multiple=True),
-                NodePort("start", "开始秒 · 覆盖设置", "number", required=False),
-                NodePort("end", "结束秒 · 0到视频末尾", "number", required=False)),
+                NodePort.bound("start", "开始秒 · 覆盖设置", "number"),
+                NodePort.bound("end", "结束秒 · 0到视频末尾", "number")),
         outputs=(NodePort("operations", "定时叠加操作", "operations"),),
         parameters=(NodeParameter("start", "开始显示（秒）", "number", 0., 0, 86400),
                     NodeParameter("end", "结束显示（秒；0＝视频末尾）", "number", 0., 0, 86400),

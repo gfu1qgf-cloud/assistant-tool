@@ -20,6 +20,9 @@ class GoogleAuthorization:
     order: int = 100
     allow_legacy: bool = False
     legacy_bindings: tuple = ()
+    select_in_plugin: bool = False
+    default_roles: tuple = ()  # Optional (role ID, label) pairs for per-operation defaults.
+    personal_gmail_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -43,6 +46,13 @@ class GoogleAuthorizationRegistry:
         identifier = lambda value: isinstance(value, str) and re.fullmatch(r'[a-z][a-z0-9_]{0,79}', value)
         if not identifier(owner) or not identifier(definition.purpose_id):
             raise ValueError('Google 授权插件／用途 ID 无效。')
+        roles = definition.default_roles
+        if (not isinstance(roles, tuple) or len(roles) > 8
+                or (roles and not definition.select_in_plugin)
+                or any(not isinstance(role, tuple) or len(role) != 2 or not identifier(role[0])
+                       or not isinstance(role[1], str) or not 1 <= len(role[1].strip()) <= 80 for role in roles)
+                or len({role[0] for role in roles}) != len(roles)):
+            raise ValueError('Google 授权默认角色声明无效。')
         if (not isinstance(definition.title, str) or not definition.title.strip() or len(definition.title) > 160
                 or not isinstance(definition.api, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}', definition.api)
                 or not isinstance(definition.version, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,31}', definition.version)
@@ -50,6 +60,9 @@ class GoogleAuthorizationRegistry:
                 or any(not valid_scope(scope) for scope in definition.scopes)
                 or len(set(definition.scopes)) != len(definition.scopes)
                 or type(definition.order) is not int or type(definition.allow_legacy) is not bool
+                or type(definition.select_in_plugin) is not bool
+                or type(definition.personal_gmail_only) is not bool
+                or (definition.select_in_plugin and (definition.allow_legacy or definition.legacy_bindings))
                 or not isinstance(definition.legacy_bindings, tuple)
                 or any(not isinstance(key, str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,79}(\.[a-z][a-z0-9_]{0,79})?', key)
                        for key in definition.legacy_bindings)):

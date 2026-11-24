@@ -39,7 +39,7 @@ def is_preview(kind):
 
 
 def run_data_workflow(payload, context, *, registry):
-    """Normal (not preview) execution of a pure-data Detail workflow."""
+    """Normal (not preview) execution of a data-output workflow."""
     from .graph import evaluate_graph
     from .media import MediaSession
     from .scope import initialize_execution
@@ -62,8 +62,9 @@ def run_data_workflow(payload, context, *, registry):
                 raise TypeError("数据输出必须是有效的 Python 数据。")
             text = describe(value)
             context.report("数据处理完成", 100)
-            return {"result_kind": "data", "title": registry.definitions[node["kind"]].title,
-                    "text": text, "data_json": value.data_json, "png": "", "task_label": "", "time": None}
+            return {"result_kind": "data", "status": "completed", "title": registry.definitions[node["kind"]].title,
+                    "text": text, "data_json": value.data_json, "png": "", "time": None,
+                    "task_label": context.task.label if context.task else ""}
     finally:
         if previous is None:
             del context.media

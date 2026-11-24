@@ -7,7 +7,8 @@ import threading
 
 from qt_compat import QtCore, QtWidgets
 from model.ProtectedStorage import (migrate, initialize_fresh, bind, read_bootstrap, read_marker,
-                                    commit_bootstrap, StorageUnavailable, StorageCapacityError, WARN_FREE)
+                                    commit_bootstrap, StorageUnavailable, StorageCapacityError, WARN_FREE,
+                                    active_volume_id, same_storage_marker, propose_rebind)
 from model.VeraCryptVolumes import VeraCryptVolumes, VolumeError
 from model.QtThreadLifecycle import connect_thread_finished, thread_is_active
 
@@ -40,6 +41,7 @@ class StorageChooser(QtWidgets.QDialog):
         self.provider = provider
         self.initial_config = initial_config if expected is None else None
         self.worker, self.selection, self.pending = None, None, None
+        self.approved_binding = None
         self.setWindowTitle('VeraCrypt · 选择加密数据卷')
         self.resize(640, 360)
         layout = QtWidgets.QVBoxLayout(self)
@@ -82,14 +84,34 @@ class StorageChooser(QtWidgets.QDialog):
                 space = shutil.disk_usage(volume.root).free / 1024**3
                 found = (Path(volume.root)/'AssistantToolData').exists()
                 self.volumes.addItem(f'{volume.root} · 可用 {space:.1f} GB · ' + ('已有数据目录' if found else '尚未迁移'), volume)
+            if self.expected:
+                offered = [self.volumes.itemData(i) for i in range(self.volumes.count())]
+                preferred = next((i for i, volume in enumerate(offered)
+                                  if volume.volume_id == active_volume_id(self.expected)), None)
+                if preferred is None:
+                    preferred = next((i for i, volume in enumerate(offered) if self.is_rebind_candidate(volume)), None)
+                if preferred is not None:
+                    self.volumes.setCurrentIndex(preferred)
             self.status.setText('请选择加密卷。' if self.volumes.count() else '未找到可写的已挂载 VC 卷。先打开 VeraCrypt 挂载，再点击刷新。')
         except (VolumeError, OSError) as error: self.status.setText(str(error))
         self.selected_changed()
 
     def selected_changed(self):
-        ready = self.volumes.currentData() is not None and self.worker is None
+        volume = self.volumes.currentData()
+        candidate = self.is_rebind_candidate(volume)
+        ready = volume is not None and self.worker is None
         self.use_button.setEnabled(ready); self.migrate_button.setEnabled(ready)
+        self.use_button.setText('重新绑定原数据卷…' if candidate else '使用所选加密数据')
+        self.use_button.setToolTip('数据标记匹配，但卷 ID 已变化，可确认重新绑定。' if candidate else '')
         self.guide_button.setEnabled(self.worker is None)
+
+    def is_rebind_candidate(self, volume):
+        if volume is None or self.expected is None or volume.readonly or volume.volume_id == active_volume_id(self.expected):
+            return False
+        try:
+            return same_storage_marker(read_marker(Path(volume.root) / 'AssistantToolData'), self.expected)
+        except (OSError, ValueError):
+            return False
 
     def open_guide(self):
         if self.worker is not None:
@@ -119,14 +141,28 @@ class StorageChooser(QtWidgets.QDialog):
         volume = self.volumes.currentData()
         if not volume: return
         root = Path(volume.root)/'AssistantToolData'
+        approved = None
         try:
-            volume = self.provider.verify(volume.root, identity=self.expected['volume_id'] if self.expected else None)
+            if self.expected and volume.volume_id != active_volume_id(self.expected):
+                approved = propose_rebind(self.provider, volume, root, self.expected)
+                answer = QtWidgets.QMessageBox.question(self, '确认重新绑定原数据卷',
+                    f'{volume.root} 的原数据标记匹配，但 VeraCrypt 卷 ID 已变化（扩容等操作会改变卷 ID）。\n\n'
+                    '只有在你确认这是原数据卷时才继续。只更新程序启动绑定，不会移动、覆盖或重新加密已有数据。',
+                    QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+                    QtWidgets.QMessageBox.StandardButton.No)
+                if answer != QtWidgets.QMessageBox.StandardButton.Yes:
+                    return
+            binding = approved or self.expected
+            volume = self.provider.verify(volume.root, identity=active_volume_id(binding) if binding else None,
+                                          unique_id=volume.unique_id)
             marker = read_marker(root)
-            if self.expected and any(marker[key] != self.expected[key] for key in ('storage_id','volume_id')):
+            if binding and not same_storage_marker(marker, binding):
                 raise StorageUnavailable('这不是原先绑定的数据卷；未加载空配置。')
-            if marker['volume_id'] != volume.volume_id: raise StorageUnavailable('数据标记与卷身份不同。')
+            if not binding and marker['volume_id'] != volume.volume_id:
+                raise StorageUnavailable('数据标记与卷身份不同。')
         except (VolumeError, OSError, ValueError) as error:
             QtWidgets.QMessageBox.warning(self, '不能使用该数据卷', str(error)); return
+        self.approved_binding = approved
         self.selection = (self.provider, volume, root, marker)
         self.accept()
 
@@ -190,7 +226,8 @@ def configure_startup(program_root, *, force=False, initial_config=None):
     dialog = StorageChooser(program_root, expected, initial_config=initial_config)
     if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted: raise StorageUnavailable('未选择可用的加密数据卷，程序未启动。')
     provider, volume, root, marker = dialog.selection
-    storage = bind(program_root, provider, volume, root, expected)
+    storage = (bind(program_root, provider, volume, root, dialog.approved_binding, rebind_from=expected)
+               if dialog.approved_binding else bind(program_root, provider, volume, root, expected))
     if expected is None:
         try: commit_bootstrap(program_root, marker)
         except OSError:

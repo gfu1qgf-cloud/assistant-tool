@@ -10,8 +10,8 @@ from .service import run_operation, credential_identity
 class ImageRemixPlugin(QtCore.QObject):
     plugin_id = 'image_remix'
     display_name = 'GPT 图片翻版'
-    version = '0.5.0'
-    submission_api_version = 7
+    version = '0.6.0'
+    submission_api_version = 8
     required_api_version = 1
 
     def __init__(self):
@@ -73,7 +73,8 @@ class ImageRemixPlugin(QtCore.QObject):
         # Persist only a fingerprint in jobs. The host's encrypted key list is
         # consulted on each check; no plaintext credentials in plugin storage.
         handle = self.context.submit_background_task(title='图片翻版 · ' + {
-            'create': '提交批次', 'check': '检查并收取', 'retry': '重试失败项', 'complete': '补全Batch缺失图片',
+            'create': '提交批次', 'create_many': '提交提示词表格', 'check': '检查并收取',
+            'retry': '重试失败项', 'complete': '补全Batch缺失图片',
             'cancel': '停止／取消', 'delete': '删除记录', 'snapshot': '读取记录', 'bind': '关联原批次',
             'resume': '继续未提交图片', 'retry_unknown': '确认重试未确认图片', 'retry_planning': '重试提示词创新',
             'models': '刷新账号模型'}[action],
@@ -95,11 +96,7 @@ class ImageRemixPlugin(QtCore.QObject):
         if self.busy():
             return False
         spec = {**spec, 'rewrite_enabled': True, 'rewrite_model': spec.get('rewrite_model') or 'gpt-5-mini'}
-        config = self.context.load_config()
-        try:
-            credential = credential_identity(config)
-        except (ValueError, RuntimeError, OSError) as error:
-            raise ValueError('请在“程序设置 → GPT 图片翻版”添加或检查OpenAI Key并设为当前（与AI试用台共用）。') from error
+        credential = self.submission_credential()
         from .store import Store
         # Save the user's intent before joining the host queue. Even an exit
         # while queued cannot erase it. Image decoding stays in the worker.
@@ -108,6 +105,29 @@ class ImageRemixPlugin(QtCore.QObject):
         self.jobs.insert(0, job)
         self.loaded = True
         return self.launch('create', spec=spec, credential=credential, id=job['id'])
+
+    def submit_many(self, specs):
+        if self.stopping or self.busy() or not specs:
+            return False
+        from .store import Store
+        jobs = Store(self.context.storage.path).create_many(specs, self.submission_credential())
+        self.jobs[:0] = reversed(jobs)
+        self.loaded = True
+        self.message = f'已保存 {len(jobs)} 条任务，正在加入后台队列。'
+        try:
+            if self.launch('create_many', ids=[job['id'] for job in jobs]):
+                return True
+            self.message = f'已保存 {len(jobs)} 条待处理任务，下次检查时继续。'
+        except Exception as error:
+            self.failed(f'已保存 {len(jobs)} 条待处理任务，下次检查时继续。队列启动失败：{error}')
+        self.refresh()
+        return True
+
+    def submission_credential(self):
+        try:
+            return credential_identity(self.context.load_config())
+        except (ValueError, RuntimeError, OSError) as error:
+            raise ValueError('请在“程序设置 → GPT 图片翻版”添加或检查OpenAI Key并设为当前（与AI试用台共用）。') from error
 
     def check(self, *_args, manual=False, instant_only=False):
         if self.stopping:

@@ -1,3 +1,5 @@
+import csv
+from io import StringIO
 from pathlib import Path
 import time
 
@@ -31,7 +33,7 @@ def thumbnail(path, size):
 class RemixDialog(QtWidgets.QDialog):
     def __init__(self, plugin, parent=None):
         super().__init__(parent)
-        if getattr(plugin, 'submission_api_version', 0) < 7:
+        if getattr(plugin, 'submission_api_version', 0) < 8:
             raise RuntimeError('图片翻版已更新，请重启软件后使用；已阻止新旧提交代码混用。')
         self.plugin = plugin
         self.draft_loaded = False
@@ -49,12 +51,14 @@ class RemixDialog(QtWidgets.QDialog):
         body = QtWidgets.QWidget(scroll); scroll.setWidget(body); left_outer.addWidget(scroll)
         form = QtWidgets.QVBoxLayout(body)
         form.setContentsMargins(0, 0, 8, 0)
-        form.addWidget(QtWidgets.QLabel('文字需求／原始图片提示词', left))
-        self.prompt = QtWidgets.QPlainTextEdit(left)
+        self.inputs = QtWidgets.QTabWidget(body)
+        self.prompt = QtWidgets.QPlainTextEdit(self.inputs)
         self.prompt.setPlaceholderText('直接写文字需求即可，参考图可选。GPT按SKILL规范和创新程度构思，不随意推翻人物、故事阶段与明确要求。')
         self.prompt.setMinimumHeight(110)
         self.prompt.setMaximumHeight(150)
-        form.addWidget(self.prompt, 1)
+        self.inputs.addTab(self.prompt, '单条提示词')
+        self.inputs.addTab(self.build_batch_input(), '批量录入')
+        form.addWidget(self.inputs)
         fields = QtWidgets.QFormLayout()
         fields.setLabelAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
         fields.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
@@ -135,7 +139,7 @@ class RemixDialog(QtWidgets.QDialog):
         output_bar = QtWidgets.QHBoxLayout()
         self.output = QtWidgets.QLineEdit(left); self.output.setPlaceholderText('选择结果保存目录；每批创建独立子目录')
         choose = QtWidgets.QPushButton('目录…', left); choose.clicked.connect(self.choose_output)
-        output_bar.addWidget(self.output, 1); output_bar.addWidget(choose); form.addLayout(output_bar)
+        output_bar.addWidget(self.output, 1); output_bar.addWidget(choose); left_outer.addLayout(output_bar)
         right = QtWidgets.QWidget(split); preview_layout = QtWidgets.QVBoxLayout(right)
         preview_layout.setContentsMargins(4, 0, 0, 0)
         preview_layout.addLayout(reference_bar)
@@ -164,6 +168,7 @@ class RemixDialog(QtWidgets.QDialog):
         self.mode_note = QtWidgets.QLabel(self)
         self.mode_note.setWordWrap(True); actions.addWidget(self.mode_note); outer.addLayout(actions)
         self.mode.currentIndexChanged.connect(self.update_mode)
+        self.inputs.currentChanged.connect(self.update_mode)
         self.update_mode()
         self.history = QtWidgets.QTableWidget(0, 5, self)
         self.history.setHorizontalHeaderLabels(['提交时间', '提示词', '状态／数量', '创新', '模型'])
@@ -183,6 +188,106 @@ class RemixDialog(QtWidgets.QDialog):
         self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText); outer.addWidget(self.status)
         self.refresh(plugin.jobs, plugin.message, plugin.handle is not None)
         self.update_skill()
+
+    def build_batch_input(self):
+        page = QtWidgets.QWidget(self.inputs)
+        layout = QtWidgets.QVBoxLayout(page)
+        hint = QtWidgets.QLabel('每行一条。数量留空时使用下方的生成数量，各行共用当前设置和参考图。', page)
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        self.prompt_table = QtWidgets.QTableWidget(3, 2, page)
+        self.prompt_table.setHorizontalHeaderLabels(['图片提示词', '出图数量'])
+        header = self.prompt_table.horizontalHeader()
+        header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        self.prompt_table.setMinimumHeight(122)
+        self.prompt_table.setMaximumHeight(145)
+        layout.addWidget(self.prompt_table)
+        actions = QtWidgets.QHBoxLayout()
+        for label, handler in (('添加行', self.add_prompt_row), ('删除所选行', self.remove_prompt_rows),
+                               ('粘贴提示词', self.paste_prompt_rows)):
+            button = QtWidgets.QPushButton(label, page)
+            button.clicked.connect(handler)
+            actions.addWidget(button)
+        actions.addStretch()
+        layout.addLayout(actions)
+        return page
+
+    def add_prompt_row(self):
+        row = self.prompt_table.rowCount()
+        self.prompt_table.insertRow(row)
+        self.prompt_table.setCurrentCell(row, 0)
+        self.prompt_table.setFocus()
+
+    def remove_prompt_rows(self):
+        rows = {index.row() for index in self.prompt_table.selectedIndexes()}
+        for row in sorted(rows, reverse=True):
+            self.prompt_table.removeRow(row)
+        if not self.prompt_table.rowCount():
+            self.prompt_table.setRowCount(1)
+
+    def prompt_row(self, row):
+        cells = [self.prompt_table.item(row, column) for column in range(2)]
+        return tuple(cell.text().strip() if cell is not None else '' for cell in cells)
+
+    def paste_prompt_rows(self):
+        text = QtWidgets.QApplication.clipboard().text()
+        try:
+            rows = [[line] for line in text.splitlines()]
+            if '\t' in text:
+                rows = list(csv.reader(StringIO(text, newline=''), delimiter='\t', strict=True))
+            elif text.startswith('"'):
+                try:
+                    rows = list(csv.reader(StringIO(text, newline=''), delimiter='\t', strict=True))
+                except csv.Error:
+                    pass  # A plain-text prompt may also begin with quotation marks.
+            if any(len(cells) > 2 for cells in rows):
+                raise ValueError('请复制一列提示词，或复制提示词和出图数量两列。')
+            if not any(cell.strip() for cells in rows for cell in cells):
+                raise ValueError('剪贴板里没有可粘贴的提示词。')
+        except csv.Error:
+            self.status.setText('无法读取剪贴板表格。请复制提示词列和可选的数量列。')
+            return
+        except ValueError as error:
+            self.status.setText(str(error))
+            return
+
+        row = max((index + 1 for index in range(self.prompt_table.rowCount())
+                   if any(self.prompt_row(index))), default=0)
+        first = row
+        for cells in rows:
+            if not any(cell.strip() for cell in cells):
+                continue
+            if row == self.prompt_table.rowCount():
+                self.prompt_table.insertRow(row)
+            for column, value in enumerate(cells):
+                self.prompt_table.setItem(row, column, QtWidgets.QTableWidgetItem(value))
+            row += 1
+        self.prompt_table.setCurrentCell(first, 0)
+        self.status.setText(f'已粘贴 {row - first} 行。')
+
+    def batch_specs(self):
+        shared = self.spec()
+        specs = []
+        for row in range(self.prompt_table.rowCount()):
+            prompt, quantity = self.prompt_row(row)
+            if not prompt and not quantity:
+                continue
+            try:
+                if quantity and not quantity.isdecimal():
+                    raise ValueError
+                count = int(quantity) if quantity else shared['count']
+                if not 1 <= count <= 500:
+                    raise ValueError
+            except ValueError:
+                raise ValueError(f'第 {row + 1} 行：出图数量需填 1–500 之间的整数，也可留空。') from None
+            try:
+                specs.append(validate_spec({**shared, 'prompt': prompt, 'count': count}))
+            except ValueError as error:
+                raise ValueError(f'第 {row + 1} 行：{error}') from None
+        if not specs:
+            raise ValueError('请在表格中填写至少一条提示词。')
+        return specs
 
     def update_innovation(self):
         value = self.innovation.value()
@@ -211,7 +316,10 @@ class RemixDialog(QtWidgets.QDialog):
 
     def update_mode(self):
         instant = self.mode.currentData() == 'instant'
-        self.generate.setText('生成 · 即时提交' if instant else '生成 · 提交Batch')
+        if self.inputs.currentIndex() == 1:
+            self.generate.setText('批量提交 · 即时' if instant else '批量提交 · Batch')
+        else:
+            self.generate.setText('生成 · 即时提交' if instant else '生成 · 提交Batch')
         self.mode_note.setText('先文字创新，再生图；两步均按标准价计费。逐张保存，结果不明不自动重发。'
                               if instant else '两步均用Batch优惠价；先改写后生图，可能需要两轮24小时处理窗口。')
 
@@ -332,11 +440,15 @@ class RemixDialog(QtWidgets.QDialog):
 
     def generate_clicked(self):
         try:
-            spec = validate_spec(self.spec())
+            batch = self.inputs.currentIndex() == 1
+            specs = self.batch_specs() if batch else [validate_spec(self.spec())]
+            spec = specs[0]
             if not Path(spec['output']).is_absolute() or not Path(spec['output']).is_dir():
                 raise ValueError('请先选择有效的结果保存目录。')
+            count = sum(item['count'] for item in specs)
+            overview = (f'提交 {len(specs)} 条提示词，共生成 {count} 张。\n' if batch else f'生成 {count} 张，')
             answer = QtWidgets.QMessageBox.question(self, '提交付费图片批次',
-                f'生成 {spec["count"]} 张，创新程度 {spec["innovation"]}，{self.quality.currentText()}质量。\n'
+                overview + f'创新程度 {spec["innovation"]}，{self.quality.currentText()}质量。\n'
                 f'模型：{spec["model"]}\n参考图：{len(spec["references"])} 张（会上传给OpenAI）。\n' +
                 ('SKILL：'+SKILL_TITLE+'；有图时文字模型也会读取缩略图，产生图片输入费用。\n' if spec['prompt_skill']!='none' else '') +
                 f'先用 {spec["rewrite_model"]} 创新提示词（另有文字费用），完成并校验后才生图。\n' +
@@ -346,7 +458,11 @@ class RemixDialog(QtWidgets.QDialog):
                 QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
                 QtWidgets.QMessageBox.StandardButton.No)
             if answer == QtWidgets.QMessageBox.StandardButton.Yes:
-                if self.plugin.submit(spec):
+                if batch:
+                    if self.plugin.submit_many(specs):
+                        self.prompt_table.clearContents()
+                        self.prompt_table.setRowCount(3)
+                elif self.plugin.submit(spec):
                     self.status.setText('正在保存输入快照并提交；请勿重复点击。关闭此窗口不取消。')
         except Exception as error:
             self.status.setText(str(error))
@@ -484,6 +600,7 @@ class RemixDialog(QtWidgets.QDialog):
                             for i in job['items']]
                 text.setPlainText('\n'.join(content)); layout.addWidget(text); dialog.exec()
             elif chosen == reuse:
+                self.inputs.setCurrentIndex(0)
                 self.prompt.clear(); self.references.clear(); self.load_draft(job['spec'],preserve_legacy=True)
                 # Prefer persistent snapshots when original reference files moved.
                 self.references.clear()

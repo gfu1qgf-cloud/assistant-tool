@@ -13,14 +13,15 @@ from unittest.mock import Mock, patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import numpy as np
 from PIL import Image
-from qt_compat import QtCore, QtWidgets, QtTest
+from qt_compat import QtCore, QtWidgets
 from model.image_retrieval.encoder import ChineseImageEncoder
 from model.video_retrieval.frames import sample_times, scene_times, video_duration, extract_frame, Canceled, run_process
-from model.video_retrieval.index import VideoSearchIndex, discover_videos
+from model.video_retrieval.index import DELETED_VIDEOS_FOLDER, VideoSearchIndex, discover_videos
 from app_plugins.builtin.smart_search.plugin import SmartSearchPlugin
 from app_plugins.builtin.smart_search.settings import normalize_video_settings, SmartSearchSettingsPage
 from app_plugins.builtin.smart_search.video_ui import VideoSearchPanel, fitted_icon, QueryWorker
-from model.BackgroundTasks import BackgroundTaskManager
+from model.BackgroundTasks import BackgroundTaskCanceled, BackgroundTaskManager
+from app_plugins.builtin.smart_search.video_jobs import run_video_delete_job
 
 ROOT = Path(r'C:\Users\RTV\pythonPro\辅助小工具')
 FFMPEG = str(ROOT / 'runtime/ffmpeg/ffmpeg.exe')
@@ -127,6 +128,44 @@ class IndexTests(unittest.TestCase):
         for query in ([0, 0, 0], [float('nan'), 0, 1], [1, 0]):
             with self.assertRaises(ValueError): self.index.search(query, self.encoder.model_id)
 
+    def test_video_deletion_preserves_replaced_files_and_reports_partial_cancellation(self):
+        other = self.library / 'two.mp4'
+        other.write_bytes(b'other')
+        self.sync([str(self.video), str(other)])
+        files = {str(path.resolve()): (path.stat().st_size, path.stat().st_mtime_ns)
+                 for path in (self.video, other)}
+        payload = {'files': files, 'roots': [str(self.library)],
+                   'permanent': True, 'index_root': str(self.index.root)}
+        self.video.write_bytes(b'changed after search')
+        context = Mock()
+        context.is_canceled.return_value = False
+        result = run_video_delete_job({**payload, 'files': {str(self.video.resolve()): next(iter(files.values()))}}, context)
+        self.assertIn('已改变', result['failure_reasons'][0])
+        self.assertEqual(self.video.read_bytes(), b'changed after search')
+        self.assertEqual(self.index.count()[0], 2)
+
+        payload['permanent'] = False
+        payload['files'] = {str(other.resolve()): files[str(other.resolve())],
+                            str(self.video.resolve()): files[str(self.video.resolve())]}
+        context.is_canceled.side_effect = lambda: not other.exists()
+        context.report.side_effect = BackgroundTaskCanceled('stopped during report')
+        result = run_video_delete_job(payload, context)
+        self.assertTrue(result['cancelled'])
+        self.assertEqual(result['deleted'], [str(other.resolve())])
+        self.assertTrue(self.video.is_file())
+        self.assertEqual(self.index.count()[0], 1)
+
+    def test_old_results_are_limited_to_explicit_roots_and_exclude_retained_videos(self):
+        outside = self.root / 'outside.mp4'; outside.write_bytes(b'outside')
+        retained = self.library / DELETED_VIDEOS_FOLDER
+        retained.mkdir()
+        archived = retained / 'archived.mp4'; archived.write_bytes(b'archived')
+        self.sync([str(self.video), str(outside), str(archived)])
+        rows = self.index.search([0, 0, 1], self.encoder.model_id, allowed_roots=[self.library])
+        self.assertEqual([Path(row['path']) for row in rows], [self.video])
+        self.assertEqual(self.index.search([0, 0, 1], self.encoder.model_id, allowed_roots=[]), [])
+        self.assertEqual(discover_videos([self.library, retained]), [str(self.video.resolve())])
+
 
 class GuiTests(unittest.TestCase):
     @classmethod
@@ -195,10 +234,38 @@ class GuiTests(unittest.TestCase):
             self.assertEqual(Path(mime.urls()[0].toLocalFile()), path)
             self.assertEqual(panel.results.defaultDropAction(), QtCore.Qt.DropAction.CopyAction)
             panel.results.setCurrentRow(0)
-            with patch.object(panel.player, 'prepare') as prepare, patch.object(panel.player, 'play'), \
-                 patch('app_plugins.builtin.smart_search.video_ui.resolve_tools', return_value=('f', 'p')):
+            controls = panel.playback_controls
+            self.assertFalse(controls.play_button.isEnabled())
+            with patch.object(panel.player, 'prepare') as prepare, \
+                 patch.object(panel.player, 'play') as play, \
+                 patch.object(panel.player, 'is_playing', return_value=False), \
+                 patch.object(panel.player, 'set_monitor_audio') as audio:
                 panel.preview_selected(False)
                 self.assertEqual(prepare.call_args.args, (str(path), 0, 10, 4.5))
+                self.assertEqual(controls.seek_bar.maximum(), 10_000)
+                self.assertEqual(controls.seek_bar.value(), 4500)
+                panel.player.playingChanged.emit(True)
+                self.assertEqual(controls.play_button.accessibleName(), '暂停')
+                panel.player.playingChanged.emit(False)
+                panel.player.positionChanged.emit(4.25)
+                self.assertEqual(controls.seek_bar.value(), 4250)
+                play.reset_mock()
+                controls.forward_button.click()
+                prepare.assert_called_with(str(path), 0, 10, 9.25)
+                play.assert_not_called()
+                controls.forward_button.click()
+                prepare.assert_called_with(str(path), 0, 10, 9.96)
+                controls.play_button.click()
+                prepare.assert_called_with(str(path), 0, 10, 0)
+                play.assert_called_once()
+                controls.volume_slider.setValue(45)
+                controls.mute_button.click()
+                audio.assert_called_with(.45, True)
+            with patch.object(panel.player, 'reset_source') as reset:
+                panel.stop_preview()
+                reset.assert_called_once()
+                self.assertFalse(controls.seek_bar.isEnabled())
+                self.assertEqual(controls.volume_percent, 45)
             icon = fitted_icon(thumbnail).pixmap(240, 160).toImage()
             self.assertEqual(icon.pixelColor(10, 80).alpha(), 0)
             self.assertGreater(icon.pixelColor(120, 80).red(), 200)
@@ -216,7 +283,11 @@ class GuiTests(unittest.TestCase):
             panel.worker.start(); self.assertTrue(started.wait(1)); self.assertFalse(panel.shutdown())
             allow_finish.set()
             limit = time.monotonic() + 5
-            while panel.worker is not None and time.monotonic() < limit: QtTest.QTest.qWait(10)
+            while panel.worker is not None and time.monotonic() < limit:
+                # PySide6 QTest.qWait holds the GIL on Windows; let a real worker
+                # execute Python while this fixture drains the GUI event queue.
+                self.app.processEvents()
+                time.sleep(.01)
             self.assertIsNone(panel.worker); self.assertTrue(panel.shutdown()); panel.deleteLater()
 
     def test_tabs_lazy_embedded_and_window_hide_preserves_host_index_job(self):
@@ -250,6 +321,84 @@ class GuiTests(unittest.TestCase):
             self.assertIn('更新 2', panel.status.text())
             panel.worker = None; panel.shutdown(); panel.deleteLater()
 
+    def test_video_delete_choices_work_through_the_real_host_job(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            library = root / '视频库'
+            originals = [library / folder / '同名.mp4' for folder in ('甲', '乙', '丙')]
+            for number, path in enumerate(originals):
+                path.parent.mkdir(parents=True)
+                path.write_bytes(bytes([number]))
+            index = VideoSearchIndex(root / 'index')
+            alternate = VideoSearchIndex(index.root, 'base')
+            encoder = Encoder()
+            settings = normalize_video_settings({'library_roots': [str(library)], 'detect_scenes': False})
+            def sync_database(database):
+                with patch('model.video_retrieval.index.video_duration', return_value=6), \
+                     patch('model.video_retrieval.index.extract_frame', side_effect=synthetic_frame):
+                    return database.sync(discover_videos([library]), encoder, settings, 'f', 'p')
+            sync_database(index)
+            sync_database(alternate)
+            manager = BackgroundTaskManager(history_path=root / 'tasks.json')
+            context = Mock()
+            context.submit_background_task.side_effect = lambda **kwargs: manager.submit(owner='smart_search', **kwargs)
+            panel = VideoSearchPanel(settings, context, index=index, encoder=encoder)
+            panel.show_results(index.search([0, 0, 1], encoder.model_id))
+            try:
+                def choose(label, positions):
+                    panel.results.clearSelection()
+                    paths = []
+                    for position in positions:
+                        item = panel.results.item(position)
+                        item.setSelected(True)
+                        paths.append(Path(item.data(QtCore.Qt.ItemDataRole.UserRole)['path']))
+                    pressed = []
+                    def click():
+                        box = QtWidgets.QApplication.activeModalWidget()
+                        if isinstance(box, QtWidgets.QMessageBox):
+                            button = next((value for value in box.buttons() if value.text() == label), None)
+                            if button is not None:
+                                pressed.append(box.defaultButton().text())
+                                button.click()
+                                return
+                            box.reject()
+                    QtCore.QTimer.singleShot(0, click)
+                    panel.delete_button.click()
+                    deadline = time.monotonic() + 5
+                    while panel.is_busy() and time.monotonic() < deadline:
+                        self.app.processEvents()
+                        time.sleep(.01)
+                    self.assertFalse(panel.is_busy())
+                    self.assertEqual(pressed, ['取消'])
+                    return paths
+
+                choose('取消', (0,))
+                context.submit_background_task.assert_not_called()
+                chosen = choose('移入保留文件夹（可恢复）', (0, 1))
+                self.assertTrue(all(not path.exists() for path in chosen))
+                self.assertEqual(panel.results.count(), 1)
+                self.assertEqual(index.count()[0], 1)
+                self.assertEqual(alternate.count()[0], 1)
+                retained = library / DELETED_VIDEOS_FOLDER
+                archived = sorted(retained.rglob('*.mp4'))
+                self.assertEqual({path.parent.name for path in archived}, {path.parent.name for path in chosen})
+                self.assertEqual(len(discover_videos([library])), 1)
+                self.assertEqual(sync_database(index)['updated'], 0)
+                deleted, = choose('永久删除（不可恢复）', (0,))
+                self.assertFalse(deleted.exists())
+                self.assertEqual(panel.results.count(), 0)
+                self.assertEqual(index.count(), (0, 0))
+                self.assertEqual(len(list(retained.rglob('*.mp4'))), 2)
+                restored = library / archived[0].relative_to(retained).parts[1] / archived[0].name
+                archived[0].rename(restored)
+                self.assertEqual(sync_database(index)['updated'], 1)
+                self.assertEqual(index.count()[0], 1)
+                self.assertFalse(context.submit_background_task.call_args.kwargs['retryable'])
+            finally:
+                panel.shutdown()
+                panel.deleteLater()
+                manager.deleteLater()
+
     def test_real_host_manager_continues_indexing_with_hidden_panel(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory); library = root / 'library'; library.mkdir()
@@ -266,7 +415,9 @@ class GuiTests(unittest.TestCase):
                  patch('model.video_retrieval.index.extract_frame', side_effect=synthetic_frame):
                 panel.update_index(); panel.hide()
                 limit = time.monotonic() + 5
-                while panel.worker is not None and time.monotonic() < limit: QtTest.QTest.qWait(10)
+                while panel.worker is not None and time.monotonic() < limit:
+                    self.app.processEvents()
+                    time.sleep(.01)
                 self.assertIsNone(panel.worker)
                 self.assertEqual(index.count()[0], 1)
                 self.assertIn('更新 1', panel.status.text())

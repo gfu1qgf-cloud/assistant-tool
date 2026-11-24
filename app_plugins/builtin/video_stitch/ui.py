@@ -281,9 +281,9 @@ class VideoStitchDialog(QtWidgets.QDialog):
             worker = self.context.submit_background_task(title="视频左右拼接 · " + Path(payload["output"]).name,
                 runner=run_stitch_job, payload=payload, kind="media", resources=[directory_resource(Path(payload["output"]).parent)])
             worker.payload, worker.render = dict(payload), True
-            worker.progressChanged.connect(lambda message, value: self._host_progress(message, value))
-            worker.completed.connect(lambda result, current=worker: self._host_completed(current, result))
-            worker.failed.connect(lambda message: self._failed(message, message))
+            worker.progressChanged.connect(self._host_progress)
+            worker.completed.connect(self._host_completed)
+            worker.failed.connect(self._host_failed)
             worker.finished.connect(self._finished)
         else:
             worker = StitchWorker(payload, render, self)
@@ -313,9 +313,16 @@ class VideoStitchDialog(QtWidgets.QDialog):
         if value is not None:
             self.progress.setValue(value)
 
-    def _host_completed(self, handle, result):
+    def _host_completed(self, result):
         self._completed(result)
-        handle.set_result_handler(self._open_folder)
+        folder = Path(result["output"]).resolve().parent
+        handle = self.sender()
+        if isinstance(handle, BackgroundTaskHandle):
+            handle.set_result_handler(lambda: folder.is_dir() and QtGui.QDesktopServices.openUrl(
+                QtCore.QUrl.fromLocalFile(str(folder))))
+
+    def _host_failed(self, message):
+        self._failed(message, message)
 
     def _metadata(self, data):
         if self._worker is None:

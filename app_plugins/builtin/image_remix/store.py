@@ -78,13 +78,16 @@ class Store:
 
     def save(self, job):
         with self.connection() as db:
-            target_version = 5 if job.get('safety_repair') or job['spec'].get('auto_safety_repair') else 4 if job.get('skill') else 3 if job.get('planning') else 2 if job['spec'].get('mode', 'batch') == 'instant' else 1
-            if target_version > db.execute('PRAGMA user_version').fetchone()[0]:
-                # Old 0.1 clients reject version 2 rather than interpreting a
-                # queued instant intent as a new Batch on downgrade.
-                db.execute('PRAGMA user_version=' + str(target_version))
-            db.execute('INSERT INTO jobs(id,value,created) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value',
-                       (job['id'], json.dumps(job, ensure_ascii=False), job['created']))
+            self._save_job(db, job)
+
+    @staticmethod
+    def _save_job(db, job):
+        db.execute('INSERT INTO jobs(id,value,created) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value',
+                   (job['id'], json.dumps(job, ensure_ascii=False), job['created']))
+        target_version = 5 if job.get('safety_repair') or job['spec'].get('auto_safety_repair') else 4 if job.get('skill') else 3 if job.get('planning') else 2 if job['spec'].get('mode', 'batch') == 'instant' else 1
+        if target_version > db.execute('PRAGMA user_version').fetchone()[0]:
+            # Older clients must reject records they cannot safely interpret.
+            db.execute('PRAGMA user_version=' + str(target_version))
 
     def draft(self, value=None):
         with self.connection() as db:
@@ -109,18 +112,53 @@ class Store:
             return self.get(identifier)
         except ValueError:
             pass
+        job = self._build_job(spec, credential, output, identifier, defer_snapshot)
+        data_directory(job['output']).ensure(exist_ok=False)
+        self.save(job)
+        return job
+
+    def create_many(self, specs, credential):
+        if not credential:
+            raise ValueError('请先在程序设置的OpenAI密钥列表选择一个Key。')
+        jobs = []
+        for spec in specs:
+            spec = validate_spec(spec)
+            output = Path(str(spec.get('output', '')))
+            if not output.is_absolute() or not output.is_dir():
+                raise ValueError('请选择存在的绝对输出目录。')
+            jobs.append(self._build_job(spec, credential, output, uuid4().hex, True))
+
+        directories = []
+        try:
+            for job in jobs:
+                directory = data_directory(job['output'])
+                directory.ensure(exist_ok=False)
+                directories.append(directory)
+            with self.connection() as db:
+                for job in jobs:
+                    self._save_job(db, job)
+        except Exception:
+            for directory in directories:
+                try:
+                    directory.remove()
+                except (OSError, ValueError, RuntimeError):
+                    pass
+            raise
+        return jobs
+
+    def _build_job(self, spec, credential, output, identifier, defer_snapshot):
         from .skill_rules import load_snapshot
         skill=load_snapshot(spec.get('prompt_skill','none'))
         destination = output.resolve() / ('图片翻版_' + time.strftime('%Y%m%d_%H%M%S') + '_' + identifier[:8])
-        data_directory(destination).ensure(exist_ok=False)
         refs = []
-        assets = data_directory(self.root / identifier / 'references')
-        assets.ensure()
-        for source in ([] if defer_snapshot else spec['references']):
-            raw, suffix, mime, width, height = normalize_image(source)
-            filename = hashlib.sha256(raw).hexdigest() + '.' + suffix
-            assets.file(filename).write_bytes(raw)
-            refs.append({'file': filename, 'mime': mime, 'width': width, 'height': height})
+        if not defer_snapshot:
+            assets = data_directory(self.root / identifier / 'references')
+            assets.ensure()
+            for source in spec['references']:
+                raw, suffix, mime, width, height = normalize_image(source)
+                filename = hashlib.sha256(raw).hexdigest() + '.' + suffix
+                assets.file(filename).write_bytes(raw)
+                refs.append({'file': filename, 'mime': mime, 'width': width, 'height': height})
         job = {'schema': 1, 'id': identifier, 'created': time.time(), 'credential': credential,
                'spec': deepcopy(spec), 'references': refs, 'output': str(destination),
                'snapshot_pending': defer_snapshot,
@@ -135,7 +173,6 @@ class Store:
             job['planning'] = initial_plan(spec['count'], spec['rewrite_model'])
             job['status'] = 'planning'
             for item in job['items']: item['prompt'] = ''
-        self.save(job)  # The complete input snapshot exists before any API call.
         return job
 
     def prepare_snapshot(self, job):

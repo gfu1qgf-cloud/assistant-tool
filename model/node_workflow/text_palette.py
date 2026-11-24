@@ -201,8 +201,8 @@ def measure(inputs, params, _context):
 
 def register_palette_nodes(registry):
     registry.register('core', NodeDefinition('core.text_palette', '文字配色 · 色系与可读底色', category='颜色/文字配色',
-        inputs=(NodePort('base', '自选色系基准 · 自选模式使用', 'color', required=False),
-                NodePort('seed', '随机种子', 'text', required=False),
+        inputs=(NodePort.bound('base', '自选色系基准 · 自选模式使用', 'color', when=('family', ('custom',))),
+                NodePort.bound('seed', '随机种子', 'text'),
                 NodePort('iteration', '循环次数 · 可选', 'number', required=False)),
         outputs=(NodePort('text', '正文颜色', 'color'), NodePort('title', '标题颜色', 'color'),
                  NodePort('background', '底色 · 不含黑色', 'color'), NodePort('contrast', '最小对比度', 'number'),

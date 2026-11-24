@@ -14,7 +14,7 @@ from qt_compat import QtCore
 
 def today():
     return QtCore.QDateTime.currentDateTimeUtc().toTimeZone(
-        QtCore.QTimeZone(b"Europe/Rome")).date().toPyDate()
+        QtCore.QTimeZone(b"Europe/Rome")).date().toPython()
 
 
 def validate_item(raw):

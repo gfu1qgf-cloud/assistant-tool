@@ -403,6 +403,7 @@ class TaskDeliveryController:
             self._queue_local_postprocess(local_plan)
             return
         saved_link_count, failed_file_count = self.record_task_result_history(result)
+        self._show_review_draft_result(result)
         if result.get("uploaded_file_count") and self.context.load_config().get(
             "daily_quantity_sheet_url"
         ):
@@ -427,6 +428,8 @@ class TaskDeliveryController:
             details += f"\n每日链接汇总：已保存 {saved_link_count} 人（保留 7 天）"
         if failed_file_count:
             details += f"\n任务提交表待核对：{failed_file_count} 个视频"
+        if result.get("review_draft_count"):
+            details += f"\n今日审核表：新增 {result['review_draft_count']} 条，在「任务交付」复制填写。"
         QMessageBox.information(self.window, "整理任务结果", details)
 
     def _claimed_upload_versions(self):
@@ -496,6 +499,7 @@ class TaskDeliveryController:
             while len(self._completed_versions) > 2048:
                 self._completed_versions.pop(next(iter(self._completed_versions)))
             self.record_task_result_history(result)
+            self._show_review_draft_result(result)
             if result.get("uploaded_file_count"):
                 if self.context.load_config().get("daily_quantity_sheet_url"):
                     self.plugin.refresh_daily_quantity()
@@ -504,11 +508,19 @@ class TaskDeliveryController:
             self.context.log(f"后台上传结果：{plan['batch_date']} / {plan['batch_slot']}，"
                              f"成功 {result.get('uploaded_file_count', 0)}，未成功 {errors}。")
             if not errors and not result.get("cancelled_upload"):
+                drafts = result.get("review_draft_count", 0)
                 self.context.notify("任务上传完成", f"{plan['batch_date']} / {plan['batch_slot']}："
-                                    f"已同步 {result.get('uploaded_file_count', 0)} 个文件。")
+                                    f"已同步 {result.get('uploaded_file_count', 0)} 个文件。"
+                                    + (f" 今日审核表已留存 {drafts} 条。" if drafts else ""))
         except Exception:
             logging.getLogger(__name__).exception("保存后台上传界面汇总失败")
             self.context.log("后台上传已返回，但界面汇总更新失败，请查看日志与上传历史。", logging.ERROR)
+
+    def _show_review_draft_result(self, result):
+        if result.get("review_draft_count"):
+            self.plugin.refresh_review_drafts()
+        if result.get("review_sheet_error"):
+            self.context.notify("审核表记录未保存", "请在「今日审核表」从本机上传记录补找；详见日志。", critical=False)
 
     def _on_background_upload_finished(self, key):
         plan = self._upload_jobs.pop(key, None)

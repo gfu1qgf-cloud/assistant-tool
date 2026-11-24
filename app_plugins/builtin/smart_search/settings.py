@@ -29,7 +29,7 @@ def normalize_video_settings(value=None):
             seen.add(key)
     model = value.get('model')
     return {'model': model if isinstance(model, str) and model in MODEL_SPECS else 'large336',
-            'library_roots': roots, 'include_inventory': value.get('include_inventory', True) is not False,
+            'library_roots': roots,
             'ffmpeg_path': str(value.get('ffmpeg_path') or '').strip(),
             'interval': number('interval', 3, .5, 60),
             'max_frames': number('max_frames', 240, 8, 1000, True),
@@ -51,8 +51,6 @@ class VideoSettingsPage:
         for key, spec in MODEL_SPECS.items():
             self.model.addItem(spec['label'], key)
         form.addRow('视觉模型', self.model)
-        self.inventory = QtWidgets.QCheckBox('同时扫描库存与人物素材目录中的视频')
-        form.addRow('库存联动', self.inventory)
         self.interval = QtWidgets.QDoubleSpinBox()
         self.interval.setRange(.5, 60); self.interval.setSuffix(' 秒')
         form.addRow('常规采样间隔', self.interval)
@@ -71,7 +69,9 @@ class VideoSettingsPage:
         self.ffmpeg.setPlaceholderText('留空使用程序附带的标准 FFmpeg')
         form.addRow('FFmpeg 路径', self.ffmpeg)
         layout.addLayout(form)
-        layout.addWidget(QtWidgets.QLabel('额外视频库（可添加多个，递归扫描；不会移动原文件）'))
+        scope_note = QtWidgets.QLabel('视频库（只扫描手动添加的文件夹及子目录；不会自动加入库存或人物素材，也不会移动原文件）')
+        scope_note.setWordWrap(True)
+        layout.addWidget(scope_note)
         self.roots = QtWidgets.QListWidget(); self.roots.setMaximumHeight(160)
         layout.addWidget(self.roots)
         actions = QtWidgets.QHBoxLayout()
@@ -91,7 +91,7 @@ class VideoSettingsPage:
 
     def values(self):
         return normalize_video_settings({'model': self.model.currentData(),
-            'include_inventory': self.inventory.isChecked(), 'interval': self.interval.value(),
+            'interval': self.interval.value(),
             'max_frames': self.max_frames.value(), 'detect_scenes': self.scenes.isChecked(),
             'scene_threshold': self.threshold.value(), 'result_limit': self.limit.value(),
             'ffmpeg_path': self.ffmpeg.text(),
@@ -100,7 +100,6 @@ class VideoSettingsPage:
     def load_config(self, config):
         value = normalize_video_settings(config.get(CONFIG_KEY))
         self.model.setCurrentIndex(self.model.findData(value['model']))
-        self.inventory.setChecked(value['include_inventory'])
         self.interval.setValue(value['interval']); self.max_frames.setValue(value['max_frames'])
         self.scenes.setChecked(value['detect_scenes']); self.threshold.setValue(value['scene_threshold'])
         self.limit.setValue(value['result_limit']); self.ffmpeg.setText(value['ffmpeg_path'])

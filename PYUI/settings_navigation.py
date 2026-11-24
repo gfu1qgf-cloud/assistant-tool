@@ -75,7 +75,7 @@ class SettingsNavigation(QtWidgets.QWidget):
                 self._page(self.program_group, index)
         for plugin_id, entries in plugin_entries.items():
             name = str(entries[0][1].property("settings_plugin_name") or plugin_id)
-            if len(entries) == 1:
+            if len(entries) == 1 and not str(entries[0][1].property("settings_page_id")).endswith("._google_accounts"):
                 self._page(self.plugin_group, entries[0][0])
             else:
                 group = QtWidgets.QTreeWidgetItem(self.plugin_group, [name])

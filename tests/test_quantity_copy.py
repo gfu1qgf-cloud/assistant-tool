@@ -44,6 +44,48 @@ class CopyModelTests(TestCase):
             self.assertTrue(stats.cached_daily_quantity_preview(dict(config,daily_quantity_sheet_url='other'),root,'2026-09-26',path)['cache_miss'])
             self.assertTrue(stats.cached_daily_quantity_preview(config,Path(root)/'other-project','2026-09-26',path)['cache_miss'])
 
+    def test_automatic_write_off_reuses_local_template_and_never_acquires_google(self):
+        from google.auth.exceptions import RefreshError
+        api, grid = fake_sheet()
+        grid[4][6] = 999
+        old_day, day = '2026-09-26', '2026-11-14'
+        config = {'daily_quantity_sheet_url': 'synthetic', 'task_submission_creator': '本人',
+                  'daily_quantity_auto_write': False}
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'state.json'
+            with patch.object(stats, 'collect_assignments', return_value=({}, [])):
+                stats.reconcile_daily_quantity(config, root, service=api, records=[], state_path=path,
+                    only_dates=[old_day], write_cloud=False)
+            stored = json.loads(path.read_text('utf-8'))
+            scope = stored[stats._scope_key(config, root)]
+            scope['external_videos'] = [{
+                'id': 'a', 'drive_file_id': 'a', 'file_name': 'a.mp4', 'included': True,
+                'batch_date': day, 'batch_slot': '02', 'sheet': '统计', 'category': '甲',
+            }]
+            scope['last_manual_refresh'] = {'latest_date': old_day, 'updated_at': f'{old_day}T18:00:00+02:00'}
+            scope['cells'] = {}
+            old_template = copy.deepcopy(scope['local_previews']['本人'][old_day])
+            path.write_text(json.dumps(stored), encoding='utf-8')
+            with patch.object(stats, 'load_sheets_service', side_effect=RefreshError('deleted_client')) as sheets, \
+                    patch('model.GoogleDriveHelper.load_drive_service', side_effect=AssertionError('no Drive')) as drive, \
+                    patch.object(stats, 'read_review_history', return_value={'items': {}}):
+                result = stats.reconcile_daily_quantity(config, root, records=[], state_path=path,
+                    only_dates=[day], verify_content=True, manual_refresh=True, write_cloud=False)
+            sheets.assert_not_called()
+            drive.assert_not_called()
+            self.assertTrue(result['offline'])
+            self.assertEqual(result['counted'], 1)
+            self.assertEqual(result['preview_days'][day]['tables'][0]['rows'][0]['values'], [0, 1, 0])
+            self.assertEqual(result['preview_days'][day]['tables'][0]['template_day'], old_day)
+            self.assertEqual(result['preview_days'][day]['tables'][0]['day'], day)
+            cached = stats.cached_daily_quantity_preview(config, root, day, path)
+            self.assertEqual(cached['preview_days'], result['preview_days'])
+            refreshed = json.loads(path.read_text('utf-8'))[stats._scope_key(config, root)]
+            self.assertEqual(refreshed['last_manual_refresh'], scope['last_manual_refresh'])
+            self.assertEqual(refreshed['local_previews']['本人'][old_day], old_template)
+            self.assertEqual(grid[4][6], 999)
+            api.spreadsheets().values().batchUpdate.assert_not_called()
+
     def test_creator_rows_and_periods_follow_template_not_count_sort(self):
         labels={'统计':[['','','','2026-09-26'],['组','名字','类别','18点','12点','24点'],
                          ['组','本人','乙'],['组','本人','甲'],['组','别人','丙']]}
@@ -104,6 +146,56 @@ class CopyGridTests(TestCase):
                     {'source_row':8,'labels':['组','本人','乙'],'values':[5,4,6],'copyable':True},
                     {'source_row':9,'labels':['','','甲'],'values':[2,1,3],'copyable':True}]}]}
         self.panel.show_result({'preview_days':{'2026-09-26':self.data}});self.panel.set_day('2026-09-26')
+
+    def test_save_and_refresh_works_offline_with_no_template_and_clears_old_oauth_error(self):
+        from types import SimpleNamespace
+        from qt_compat import QtTest
+        from google.auth.exceptions import RefreshError
+        from app_plugins.builtin.task_delivery import TaskDeliveryPlugin
+
+        day = '2026-11-14'
+        with tempfile.TemporaryDirectory() as root:
+            config = {'daily_quantity_sheet_url': 'synthetic', 'task_submission_creator': '本人',
+                      'daily_quantity_auto_write': False}
+            path = Path(root) / 'state.json'
+            stats._save_state(path, {stats._scope_key(config, root): {'external_videos': [{
+                'id': 'a', 'drive_file_id': 'a', 'file_name': 'a.mp4', 'included': True,
+                'batch_date': day, 'batch_slot': '02', 'sheet': '统计', 'category': '甲',
+            }]}})
+            parent = QtWidgets.QWidget()
+            parent.task_path_edit = QtWidgets.QLineEdit(root, parent)
+            plugin = TaskDeliveryPlugin()
+            notify = Mock()
+            plugin.context = SimpleNamespace(parent_widget=parent, load_config=lambda: config,
+                                             log=lambda *_: None, notify=notify)
+            dialog = plugin.daily_quantity_dialog = DailyQuantityDialog(parent)
+            dialog.folder_day.setDate(QtCore.QDate.fromString(day, 'yyyy-MM-dd'))
+            dialog.refresh_requested.connect(lambda: plugin.refresh_daily_quantity(manual=True))
+            try:
+                dialog.show_error('RefreshError: deleted_client')
+                with patch.object(stats, 'STATE_FILE', path), \
+                        patch.object(stats, 'read_review_history', return_value={'items': {}}), \
+                        patch.object(stats, 'all_video_upload_records', return_value=[]), \
+                        patch.object(stats, 'load_sheets_service', side_effect=RefreshError('deleted_client')) as sheets, \
+                        patch('model.GoogleDriveHelper.load_drive_service', side_effect=AssertionError('no Drive')) as drive:
+                    dialog.refresh_button.click()
+                    for _ in range(250):
+                        if plugin.daily_quantity_thread is None and plugin.daily_quantity_inspection_thread is None:
+                            break
+                        QtTest.QTest.qWait(10)
+                self.assertIsNone(plugin.daily_quantity_thread)
+                self.assertIsNone(plugin.daily_quantity_inspection_thread)
+                sheets.assert_not_called()
+                drive.assert_not_called()
+                notify.assert_not_called()
+                self.assertEqual(dialog.metric_values['total'].text(), '1')
+                self.assertIn('没有已保存的表格模板', dialog.copy_panel.note.text())
+                self.assertNotIn('错误', dialog.tabs.tabText(dialog.settings_tab_index))
+                self.assertNotIn('deleted_client', dialog.details.toPlainText())
+                self.assertEqual(stats.cached_daily_quantity_preview(config, root, day, path)['preview_days'][day]['counted'], 1)
+            finally:
+                dialog.close()
+                parent.deleteLater()
 
     def test_copy_numbers_has_no_header_and_preserves_zero_and_source_order(self):
         with patch('app_plugins.builtin.task_delivery_quantity_copy.set_internal_clipboard_text') as clip:

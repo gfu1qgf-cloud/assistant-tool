@@ -62,10 +62,7 @@ class SmartMusicSearchPlugin:
 
     @staticmethod
     def _settings_from_config(config):
-        settings = normalize_settings(config.get(CONFIG_KEY))
-        if not settings["ffmpeg_path"]:
-            settings["ffmpeg_path"] = str(config.get("shana_ffmpeg_path") or "")
-        return settings
+        return normalize_settings(config.get(CONFIG_KEY))
 
     def update_config(self, config):
         config[CONFIG_KEY] = normalize_settings(self.settings)

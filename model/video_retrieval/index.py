@@ -18,6 +18,7 @@ from .frames import (Canceled, VIDEO_SUFFIXES, video_duration, sample_times,
                      scene_times, extract_frame)
 
 INDEX_ROOT = APP_ROOT / 'SmartVideoSearch'
+DELETED_VIDEOS_FOLDER = '已删除视频（智能搜索）'
 
 
 def discover_videos(roots, canceled=lambda: False):
@@ -25,17 +26,23 @@ def discover_videos(roots, canceled=lambda: False):
     paths, seen = [], set()
     for raw in roots:
         root = Path(raw).expanduser().resolve()
+        if DELETED_VIDEOS_FOLDER in root.parts:
+            continue
         if not root.is_dir():
             raise FileNotFoundError(f'视频库目录无法访问：{root}；旧索引保留。')
-        for directory, _dirs, files in os.walk(root, onerror=lambda error: (_ for _ in ()).throw(error)):
+        for directory, dirs, files in os.walk(root, onerror=lambda error: (_ for _ in ()).throw(error)):
             if canceled():
                 raise Canceled('已取消目录扫描。')
+            dirs[:] = [name for name in dirs if name != DELETED_VIDEOS_FOLDER]
             for name in files:
                 path = Path(directory) / name
                 if path.suffix.lower() in VIDEO_SUFFIXES:
-                    key = os.path.normcase(str(path.resolve()))
+                    resolved = path.resolve()
+                    if root not in resolved.parents or DELETED_VIDEOS_FOLDER in resolved.parts:
+                        continue
+                    key = os.path.normcase(str(resolved))
                     if key not in seen:
-                        paths.append(str(path.resolve()))
+                        paths.append(str(resolved))
                         seen.add(key)
     return sorted(paths, key=str.casefold)
 
@@ -78,6 +85,11 @@ class VideoSearchIndex:
                 db.execute('DELETE FROM frames WHERE path=?', (path,))
                 db.execute('DELETE FROM videos WHERE path=?', (path,))
         self._matrix_cache = None
+
+    def remove_paths(self, paths):
+        with self._lock:
+            self._forget(paths)
+            self._cleanup_thumbnails()
 
     def sync(self, paths, encoder, settings, ffmpeg, ffprobe,
              progress=lambda *_: None, canceled=lambda: False):
@@ -174,7 +186,10 @@ class VideoSearchIndex:
                 except OSError:
                     pass
 
-    def search(self, vector, model_id, minimum_score=-1):
+    def search(self, vector, model_id, minimum_score=-1, *, allowed_roots=None):
+        roots = None if allowed_roots is None else [Path(path).expanduser().resolve() for path in allowed_roots]
+        if roots == []:
+            return []
         query = np.asarray(vector, dtype=np.float32).reshape(-1)
         norm = float(np.linalg.norm(query))
         if not query.size or not np.all(np.isfinite(query)) or norm <= 0:
@@ -201,8 +216,13 @@ class VideoSearchIndex:
                 path = row['path']
                 if path not in checked:
                     try:
-                        stat = Path(path).stat()
-                        checked[path] = (stat.st_size, stat.st_mtime_ns) == (row['size'], row['mtime_ns'])
+                        source = Path(path).resolve(strict=True)
+                        in_scope = roots is None or any(root in source.parents for root in roots)
+                        if in_scope and DELETED_VIDEOS_FOLDER not in source.parts:
+                            stat = source.stat()
+                            checked[path] = (stat.st_size, stat.st_mtime_ns) == (row['size'], row['mtime_ns'])
+                        else:
+                            checked[path] = False
                     except OSError:
                         checked[path] = False
                 if not checked[path]:

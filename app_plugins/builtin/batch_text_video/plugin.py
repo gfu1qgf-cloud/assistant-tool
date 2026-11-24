@@ -83,10 +83,35 @@ class BatchTextVideoPlugin:
             return False, "批量文案视频正在停止，请稍候再退出；已完成的视频和音乐进度会保留。"
         return True, ""
 
+    def can_reload(self):
+        if self.dialog is not None:
+            return self.dialog.reload_status()
+        return True, ""
+
+    def stop_for_reload(self):
+        # Normal stop() may cancel local work or invoke closeEvent. Reload
+        # only retires an already closed, idle editor; it does neither.
+        if not self.can_reload()[0]:
+            return False
+        if self.dialog is not None:
+            self.dialog.deleteLater()
+            self.dialog = None
+        self._detach_font_cache()
+        return True
+
+    @staticmethod
+    def _detach_font_cache():
+        from sys import modules
+        fonts = modules.get(__package__ + ".fonts")
+        if fonts is not None:
+            fonts.detach_font_cache()
+
     def stop(self):
         if self.dialog is not None:
             if not self.can_close()[0]:
                 return False
             self.dialog.close()
-            return not getattr(self.dialog, '_close_save_failed', False)
+            if getattr(self.dialog, '_close_save_failed', False):
+                return False
+        self._detach_font_cache()
         return True

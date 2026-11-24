@@ -12,7 +12,7 @@ from app_plugins.api import GoogleAuthorization
 from app_plugins.host import PluginHost
 from model.AppDataStorage import ApplicationStorage
 from model.GoogleAccounts import (GoogleAccountManager, DISABLED, load_authorization_service,
-    prepare_google_account, load_google_service, load_managed_service)
+    google_account_choices, prepare_google_account, load_google_service, load_managed_service)
 from model.GoogleAuthorizationRegistry import GoogleAuthorizationRegistry
 from test_google_accounts import CLIENT, IDENTITY, token
 
@@ -66,6 +66,46 @@ class RegistryTests(unittest.TestCase):
         self.manager.bind_many({'example.jobs': one, 'other.jobs': two})
         self.assertEqual(prepare_google_account('example', 'jobs', manager=self.manager)['account_id'], one)
         self.assertEqual(prepare_google_account('other', 'jobs', manager=self.manager)['account_id'], two)
+
+    def test_explicit_picker_does_not_read_or_change_global_bindings(self):
+        self.registry.register('inline', replace(DEFINITION, select_in_plugin=True))
+        one,two=self.login(subject='one'),self.login(subject='two')
+        other=self.login(scopes=('https://www.googleapis.com/auth/drive.readonly',),subject='other')
+        self.manager.bind('example.jobs',one)
+        original=self.manager.file.read_bytes()
+        self.assertEqual({row['id'] for row in google_account_choices('inline','jobs',manager=self.manager)},{one,two})
+        choices = {row['id']: row for row in
+                   google_account_choices('inline','jobs',manager=self.manager,include_unready=True)}
+        self.assertEqual(set(choices), {one,two,other})
+        self.assertTrue(choices[one]['ready'])
+        self.assertFalse(choices[other]['ready'])
+        self.assertEqual(set(choices[other]), {'id','email','client','label','ready'})
+        with self.assertRaisesRegex(ValueError,'补充授权'):
+            prepare_google_account('inline','jobs',manager=self.manager,account_id=other)
+        request=prepare_google_account('inline','jobs',manager=self.manager,account_id=two)
+        self.assertEqual(request['account_id'],two)
+        with patch('googleapiclient.discovery.build',return_value='inline-service') as build:
+            self.assertEqual(load_google_service(request,manager=self.manager),'inline-service')
+            with self.assertRaisesRegex(ValueError,'补充授权'):
+                load_google_service({**request,'account_id':other},manager=self.manager)
+            self.assertEqual(build.call_count,1)
+        with self.assertRaisesRegex(ValueError,'全局分配'): self.manager.bind('inline.jobs',two)
+        with self.assertRaisesRegex(ValueError,'已保存'): prepare_google_account('example','jobs',manager=self.manager,account_id=two)
+        with self.assertRaisesRegex(ValueError,'插件中选择'): prepare_google_account('inline','jobs',manager=self.manager)
+        with self.assertRaisesRegex(ValueError,'明确选择'): load_authorization_service('inline.jobs',manager=self.manager)
+        self.assertEqual(original,self.manager.file.read_bytes())
+
+    def test_refresh_classifies_failures_without_raw_oauth_payload(self):
+        from google.auth.exceptions import RefreshError, TransportError
+        from model.GoogleAccounts import _credentials, GoogleAccountRefreshError
+        account=self.login()
+        for error,hint in [(RefreshError('private text',{'error':'invalid_grant','error_description':'secret'}),
+                             '授权已失效'),(TransportError('private address'),'检查网络')]:
+            with self.subTest(hint=hint), patch('google.oauth2.credentials.Credentials.from_authorized_user_info',
+                       return_value=Mock(valid=False,**{'refresh.side_effect':error})):
+                with self.assertRaisesRegex(GoogleAccountRefreshError,hint) as caught:
+                    _credentials(self.manager,account,required_scopes=(SCOPE,))
+                self.assertNotIn('private',str(caught.exception))
 
     def test_prepare_cannot_use_other_owner_or_unregistered_purpose(self):
         for owner, purpose in [('other', 'jobs'), ('example', 'missing')]:
@@ -195,24 +235,56 @@ class HostRegistryTests(unittest.TestCase):
         from app_plugins.host import PluginContext
         with self.assertRaises(ValueError): PluginContext(self.host, 'missing').prepare_google_account('jobs')
 
-    def test_ui_is_generated_from_declarations_including_new_api(self):
-        from PYUI.google_accounts_pyui import GoogleAccountsPage
+    def test_plugin_settings_generated_from_its_declarations_and_preserve_other_choices(self):
+        from PYUI.google_plugin_accounts_pyui import GooglePluginAccountsPage
+        from PYUI.settings_navigation import SettingsNavigation
         with tempfile.TemporaryDirectory() as directory:
             registry = GoogleAuthorizationRegistry(); registry.register('new_plugin', DEFINITION)
+            registry.register('other_plugin', DEFINITION)
             manager = GoogleAccountManager(ApplicationStorage(directory), registry=registry)
             client = manager.add_client(CLIENT, 'Fixture')
             account = manager.save_login(client, IDENTITY, {**token(), 'scopes': [SCOPE]})
-            manager.bind('new_plugin.jobs', account)
-            page = GoogleAccountsPage(manager=manager); page.reload()
-            self.assertEqual(set(page.permissions), {'new_plugin.jobs'})
-            self.assertEqual(set(page.bindings), {'new_plugin.jobs'})
-            registry.owner_enabled = lambda _owner: False; page.reload()
-            self.assertEqual(page.bindings, {})
-            page.save_bindings()  # Must not clear hidden plugin bindings.
-            self.assertEqual(manager.bound_account('new_plugin.jobs')[0], account)
-            registry.owner_enabled = lambda _owner: True; page.reload()
-            self.assertEqual(page.bindings['new_plugin.jobs'].currentData(), account)
+            manager.bind_many({'new_plugin.jobs':account, 'other_plugin.jobs':account})
+            self.host.data_storage = manager.storage
+            self.host.google_authorizations = registry
+            tabs = QtWidgets.QTabWidget(self.window)
+            controllers = self.host.create_settings_pages(self.window,tabs)
+            self.assertEqual(tabs.count(),2)
+            page = next(page for owner,_,page in controllers if owner=='new_plugin')
+            self.assertIsInstance(page,GooglePluginAccountsPage)
+            self.assertEqual(page.property('settings_plugin_id'),'new_plugin')
+            self.assertEqual(set(page.controls),{('new_plugin.jobs','')})
+            navigation = SettingsNavigation(tabs,self.window)
+            self.assertEqual(navigation.items[tabs.indexOf(page)].parent().text(0),'new_plugin')
+            page.refresh()
+            combo = page.controls[('new_plugin.jobs','')][1]
+            self.assertEqual(combo.currentData(),account)
+            combo.setCurrentIndex(combo.findData(''))
+            page.save.click()
+            self.assertNotIn('new_plugin.jobs',manager.snapshot()['bindings'])
+            self.assertEqual(manager.bound_account('other_plugin.jobs')[0],account)
             page.deleteLater(); self.app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+
+    def test_inline_defaults_are_separate_and_reject_duplicate_actor(self):
+        from app_plugins.host import PluginContext
+        with tempfile.TemporaryDirectory() as directory:
+            registry = GoogleAuthorizationRegistry()
+            registry.register('inline',replace(DEFINITION,select_in_plugin=True,
+                                               default_roles=(('source','旧账号'),('target','新账号'))))
+            manager = GoogleAccountManager(ApplicationStorage(directory),registry=registry)
+            client = manager.add_client(CLIENT,'Fixture')
+            old = manager.save_login(client,IDENTITY,{**token(),'scopes':[SCOPE]})
+            new = manager.save_login(client,{**IDENTITY,'email':'second@example.test','sub':'two'},
+                                     {**token(),'scopes':[SCOPE]})
+            key = 'inline.jobs'
+            with self.assertRaisesRegex(ValueError,'不同'):
+                manager.bind_many({},inline_defaults={key:{'source':old,'target':old}})
+            manager.bind_many({},inline_defaults={key:{'source':old,'target':new}})
+            self.host.data_storage, self.host.google_authorizations = manager.storage, registry
+            self.assertEqual(PluginContext(self.host,'inline').google_account_defaults('jobs'),{'source':old,'target':new})
+            self.assertEqual(manager.snapshot()['bindings'],{})
+            manager.remove(old)
+            self.assertEqual(manager.snapshot()['inline_defaults'][key]['roles'],{'target':new})
 
     def test_new_oauth_scope_is_requested_by_ui_not_fixed_service_list(self):
         from PYUI.google_accounts_pyui import GoogleAccountsPage
@@ -222,13 +294,26 @@ class HostRegistryTests(unittest.TestCase):
             manager.add_client(CLIENT, 'Fixture')
             tasks = Mock(); tasks.records.return_value = []
             page = GoogleAccountsPage(manager=manager, tasks=tasks); page.reload()
-            page.permissions['new_plugin.jobs'].setChecked(True); page.login()
+            page.permissions[SCOPE].setChecked(True); page.login()
             self.assertEqual(tasks.submit.call_args.kwargs['payload']['scopes'], [SCOPE])
             page.handle = None
             page.deleteLater(); self.app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
 
+    def test_inline_oauth_can_be_preselected_but_has_no_settings_binding(self):
+        from PYUI.google_accounts_pyui import open_google_accounts
+        with tempfile.TemporaryDirectory() as directory:
+            registry = GoogleAuthorizationRegistry()
+            registry.register('inline', replace(DEFINITION, select_in_plugin=True))
+            manager = GoogleAccountManager(ApplicationStorage(directory), registry=registry)
+            manager.add_client(CLIENT,'Fixture')
+            with patch('PYUI.google_accounts_pyui.GoogleAccountManager',return_value=manager):
+                dialog = open_google_accounts(self.window,None,registry=registry,authorization_id='inline.jobs')
+            self.assertTrue(dialog.account_page.permissions[SCOPE].isChecked())
+            self.assertEqual(manager.snapshot()['bindings'],{})
+            dialog.close()
+
     def test_changed_scope_does_not_disable_login_or_clear_old_binding(self):
-        from PYUI.google_accounts_pyui import GoogleAccountsPage
+        from PYUI.google_plugin_accounts_pyui import GooglePluginAccountsPage
         with tempfile.TemporaryDirectory() as directory:
             registry = GoogleAuthorizationRegistry(); registry.register('example', DEFINITION)
             manager = GoogleAccountManager(ApplicationStorage(directory), registry=registry)
@@ -237,11 +322,12 @@ class HostRegistryTests(unittest.TestCase):
             manager.bind('example.jobs', account)
             registry.unregister_owner('example')
             registry.register('example', replace(DEFINITION, scopes=(SCOPE, 'https://www.googleapis.com/auth/calendar.readonly')))
-            page = GoogleAccountsPage(manager=manager, tasks=Mock()); page.reload()
-            self.assertTrue(page.login_button.isEnabled())
-            self.assertEqual(page.bindings['example.jobs'].currentData(), account)
-            self.assertIn('补充授权', page.status.text())
-            page.save_bindings()  # Fails safely, not an implicit unbind.
+            page = GooglePluginAccountsPage(self.window,manager=manager,tasks=Mock(),entries=registry.entries()); page.refresh()
+            _entry, combo, authorize = page.controls[('example.jobs','')]
+            self.assertTrue(authorize.isEnabled())
+            self.assertEqual(combo.currentData(), account)
+            self.assertIn('补授权', page.status.text())
+            page.save_choices()  # Unchanged missing permission is not an implicit unbind.
             self.assertEqual(manager.bound_account('example.jobs')[0], account)
             page.deleteLater(); self.app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
 

@@ -119,9 +119,9 @@ def register_nodes(context):
     # closure captures only this plain service, never PluginContext/a widget.
     service = context.ai_workflows
     context.register_node(NodeDefinition(KIND, 'AI 调用',
-        inputs=(NodePort('prompt', '提示词 · 覆盖参数', 'text', False),
+        inputs=(NodePort.bound('prompt', '提示词 · 覆盖参数', 'text'),
                 NodePort('text', '待处理文字', 'text', False),
-                NodePort('system', '系统指令 · 覆盖参数', 'text', False),
+                NodePort.bound('system', '系统指令 · 覆盖参数', 'text'),
                 NodePort('images', '图片文件列表 · 最多3张', 'files', False),
                 NodePort('image_path', '单张本地图片路径', 'text', False)),
         outputs=(NodePort('text', '回答文本', 'text'), NodePort('data', '回答数据 · 文本或JSON', 'data'),

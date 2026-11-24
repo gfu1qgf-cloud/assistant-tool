@@ -254,10 +254,10 @@ def compile_lut(operation, directory, context, video_info):
 def register_visual_nodes(registry):
     def add(kind, title, **kwargs):
         registry.register('core', NodeDefinition('core.'+kind, title, category='视频与画面', **kwargs))
-    optional = lambda key, title: NodePort(key, title+' · 可覆盖参数', 'number', required=False)
+    optional = lambda key, title: NodePort.bound(key, title+' · 可覆盖参数', 'number')
     add('background', 'Background · 背景生成',
         inputs=tuple(optional(k, t) for k, t in (('width', '宽度'), ('height', '高度'), ('fps', '帧率'), ('duration', '时长'))) +
-            (NodePort('color', '颜色1', 'color', required=False), NodePort('color2', '颜色2', 'color', required=False)),
+            (NodePort.bound('color', '颜色1', 'color'), NodePort.bound('color2', '颜色2', 'color')),
         outputs=(NodePort('video', '背景视频流', 'video', capabilities=('seek', 'replay')),), parameters=(
             NodeParameter('style', '类型', 'choice', 'solid', choices=(('solid', '纯色／透明'), ('linear', '线性渐变'), ('radial', '径向渐变'))),
             NodeParameter('color', '颜色1 · #RRGGBBAA', 'color', '#202b42'), NodeParameter('color2', '颜色2', 'color', '#6b3056'),
@@ -271,7 +271,7 @@ def register_visual_nodes(registry):
     values = (('x', '锚点放到画布X', 50), ('y', '锚点放到画布Y', 50), ('scale_x', '横向缩放倍数', 1),
               ('scale_y', '纵向缩放倍数', 1), ('rotation', '旋转(度)', 0), ('anchor_x', '素材锚点X(%)', 50), ('anchor_y', '素材锚点Y(%)', 50))
     add('transform', 'Transform · 通用变换', inputs=(NodePort('video', '视频流', 'video'),) +
-        tuple(optional(k, t) for k, t, _ in values) + (NodePort('color', '边缘底色', 'color', required=False),),
+        tuple(optional(k, t) for k, t, _ in values) + (NodePort.bound('color', '边缘底色', 'color'),),
         outputs=(NodePort('video', '变换后视频流', 'video', capabilities=('seek', 'replay')),),
         parameters=tuple(NodeParameter(k, t, 'number', v, -100000 if k not in {'scale_x', 'scale_y'} else .001,
                                       100000 if k not in {'scale_x', 'scale_y'} else 100) for k, t, v in values) + (
@@ -285,7 +285,7 @@ def register_visual_nodes(registry):
         build=build_transform, compile_source=compile_transform, validate_parameters=transform_values,
         description='平移、缩放、旋转、素材锚点与镜像；接收并返回公共视频流，只在最后编码。'
             '百分比位置以输出画布为基准，锚点以素材为基准；保持尺寸与改变画布是两个明确选项。')
-    add('lut', 'LUT · 原创风格／自选文件', inputs=(NodePort('file', '.cube路径 · 覆盖参数', 'text', required=False), optional('strength', '强度0–1')),
+    add('lut', 'LUT · 原创风格／自选文件', inputs=(NodePort.bound('file', '.cube路径 · 覆盖参数', 'text', when=('style', ('file',))), optional('strength', '强度0–1')),
         outputs=(NodePort('operations', '调色操作', 'operations'),), parameters=(
             NodeParameter('style', '预设／文件', 'choice', 'warm', choices=tuple((k, t) for k, t, _ in LOOKS)+(('file', '自选.cube'),)),
             NodeParameter('file', '.cube文件', required=False), NodeParameter('strength', '强度0–1', 'number', .5, 0, 1),

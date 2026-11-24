@@ -1241,8 +1241,8 @@ class NodeWorkspaceTests(unittest.TestCase):
         panel = self.panel()
         nodes = next(a.menu() for a in panel.menu.actions() if a.text() == "节点")
         native = next(a.menu() for a in nodes.actions() if a.text() == "Python 原生")
-        self.assertEqual(len(native.actions()), 10)
         sections = {a.text(): a.menu() for a in native.actions() if a.menu()}
+        self.assertIn("Print · 打印到任务日志", [a.text() for a in sections["调试"].actions()])
         self.assertIn("流程控制", sections)
         self.assertNotIn("流程控制", [a.text() for a in nodes.actions()])
         control = {a.text(): a.menu() for a in sections["流程控制"].actions() if a.menu()}

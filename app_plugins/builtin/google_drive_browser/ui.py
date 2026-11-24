@@ -55,7 +55,7 @@ class DriveBrowserDialog(QtWidgets.QDialog):
         self.operation = ''
         self.local, self.preview_item, self._pin = '', None, None
         self._thumbnail_queue = []
-        self.setWindowTitle('谷歌网盘浏览器 · 完整缩略图 / 离线收藏'); self.resize(1280, 820)
+        self.setWindowTitle('谷歌网盘助手 · 浏览与收藏'); self.resize(1280, 820)
         root = QtWidgets.QVBoxLayout(self)
         menu = QtWidgets.QMenuBar(self); menu.setNativeMenuBar(False); root.addWidget(menu)
         files = menu.addMenu('文件'); files.addAction('打开网盘链接…', self.paste_link)

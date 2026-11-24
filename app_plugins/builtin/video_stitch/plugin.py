@@ -50,3 +50,19 @@ class VideoStitchPlugin:
     def stop(self):
         if self.dialog is not None:
             self.dialog.close()
+
+    def can_reload(self):
+        if self.dialog is not None:
+            if self.dialog.is_busy() or self.dialog.timer.isActive():
+                return False, "视频拼接仍在处理，请等结束后再重载。没有取消任务。"
+            if not self.dialog.isHidden():
+                return False, "请先关闭视频拼接窗口，再重载插件。"
+        return True, ""
+
+    def stop_for_reload(self):
+        if not self.can_reload()[0]:
+            return False
+        if self.dialog is not None:
+            self.dialog.deleteLater()
+            self.dialog = None
+        return True

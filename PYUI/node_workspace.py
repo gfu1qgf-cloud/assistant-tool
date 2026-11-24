@@ -35,6 +35,7 @@ class NodeWorkspace(QtWidgets.QWidget):
         super().__init__(parent)
         self.host = host
         self.registry = host.available_nodes()
+        self._plugin_node_revision = getattr(host, "_plugin_node_revision", 0)
         from .node_inspectors import install_core_inspectors
         install_core_inspectors(self.registry)
         self.graph = (export_example_graph(self.registry, True) if "smart_video_editor.edit" in self.registry.definitions
@@ -121,19 +122,8 @@ class NodeWorkspace(QtWidgets.QWidget):
                 action.setText(prefix + (" · " + title if title else ""))
         self.history.stack.undoTextChanged.connect(partial(sync_history_title, self.undo_action, "撤销"))
         self.history.stack.redoTextChanged.connect(partial(sync_history_title, self.redo_action, "重做"))
-        nodes_menu = self.menu.addMenu("节点")
-        self._action(nodes_menu, "查找／添加节点…（画布按 Tab）", self.show_node_search)
-        nodes_menu.addSeparator()
-        groups = {}
-        for definition in visible_nodes(self.registry):
-            parent_menu, path = nodes_menu, ""
-            for part in node_category(definition).split("/"):
-                path = path + "/" + part
-                if path not in groups:
-                    groups[path] = parent_menu.addMenu(part)
-                parent_menu = groups[path]
-            self._action(parent_menu, definition.title, partial(self.add_node, definition.kind))
-        self._action(groups["/Python 原生/流程控制/Begin · End 循环块"], "添加成对循环块 · Begin + End", self.add_loop_block)
+        self.nodes_menu = self.menu.addMenu("节点")
+        self._populate_nodes_menu()
         run_menu = self.menu.addMenu("运行")
         self.run_action = self._action(run_menu,"执行并导出成品",self.run)
         self.preview_action = self._action(run_menu,"打开所选预览节点",self.preview_selected)
@@ -202,7 +192,7 @@ class NodeWorkspace(QtWidgets.QWidget):
         self.inspector = QtWidgets.QScrollArea(splitter)
         self.inspector.setWidgetResizable(True)
         self.inspector.setMinimumWidth(220)
-        self.inspector.setMaximumWidth(350)
+        self.inspector.setMaximumWidth(600)
         splitter.addWidget(self.view)
         splitter.addWidget(self.inspector)
         splitter.setStretchFactor(0,4)
@@ -232,13 +222,59 @@ class NodeWorkspace(QtWidgets.QWidget):
         self.scene.clipboardRequested.connect(self.clipboard_operation)
         self.inspect_selection()
         self.validate_ui()
-        QtCore.QTimer.singleShot(0,self.fit)
+        QtCore.QTimer.singleShot(0, self, self.fit)
 
     @staticmethod
     def _action(menu,title,callback):
         action = menu.addAction(title)
         action.triggered.connect(lambda _checked=False:callback())
         return action
+
+    def _populate_nodes_menu(self):
+        menu = self.nodes_menu
+        for action in tuple(menu.actions()):
+            if submenu := action.menu():
+                submenu.deleteLater()
+        menu.clear()
+        self._action(menu, "查找／添加节点…（画布按 Tab）", self.show_node_search)
+        menu.addSeparator()
+        groups = {}
+        for definition in visible_nodes(self.registry):
+            parent_menu, path = menu, ""
+            for part in node_category(definition).split("/"):
+                path = path + "/" + part
+                if path not in groups:
+                    groups[path] = parent_menu.addMenu(part)
+                parent_menu = groups[path]
+            self._action(parent_menu, definition.title, partial(self.add_node, definition.kind))
+        self._action(groups["/Python 原生/流程控制/Begin · End 循环块"],
+                     "添加成对循环块 · Begin + End", self.add_loop_block)
+
+    def refresh_plugin_nodes(self):
+        revision = getattr(self.host, "_plugin_node_revision", 0)
+        if self._plugin_node_revision == revision:
+            return
+        from .node_inspectors import install_core_inspectors
+        registry = self.host.available_nodes()
+        install_core_inspectors(registry)
+        self._finish_inspector_edits(release_focus=True)
+        # Replace the registry, not the graph, undo stack or task selection.
+        self.registry = self.scene.registry = registry
+        self._populate_nodes_menu()
+        blocker = QtCore.QSignalBlocker(self.mode_combo)
+        self.mode_combo.clear()
+        for mode, title in EXECUTION_MODES:
+            self.mode_combo.addItem(title, mode)
+        for key, definition in registry.workflow_types.items():
+            self.mode_combo.addItem(definition.title, key)
+        del blocker
+        self.scene.rebuild()
+        self.validate_ui()
+        self._plugin_node_revision = revision
+
+    def showEvent(self, event):
+        self.refresh_plugin_nodes()
+        super().showEvent(event)
 
     def error(self,message):
         self.status.setText(str(message))
@@ -495,8 +531,8 @@ class NodeWorkspace(QtWidgets.QWidget):
         self.current_errors = errors
         data_output = any(n["id"] == self.graph["output_node"] and n["kind"] == "core.py_output" for n in self.graph["nodes"])
         if data_output and not self.graph.get("workflow_type"):
-            self.run_action.setText("执行并查看数据")
-            self.run_button.setText("执行数据流程")
+            self.run_action.setText("逐行执行数据" if task_mode else "执行并查看数据")
+            self.run_button.setText("逐行执行数据" if task_mode else "执行数据流程")
         for item in self.scene.nodes.values():
             item.errors = [message for node_id,message in errors if node_id == item.data["id"]]
             item.setToolTip(getattr(item, "base_tooltip", item.definition.description) + ("\n"+"\n".join(item.errors) if item.errors else ""))
@@ -544,6 +580,19 @@ class NodeWorkspace(QtWidgets.QWidget):
         return preview_available(self.graph, self.registry) and (
             is_preview(node['kind']) or can_preview_operations(self.graph, self.registry, node))
 
+    def _inspector_input_sources(self, node_id):
+        # Give custom inspectors connection labels, never evaluate upstream
+        # nodes in the editor. Reconnect/disconnect rebuilds the selection.
+        sources = {}
+        for source_id, output, target_id, input_key in self.graph["connections"]:
+            if target_id != node_id:
+                continue
+            source = self.scene.nodes.get(source_id)
+            port = source.ports.get((True, output)) if source is not None else None
+            label = f"{source.definition.title} → {port.port.title}" if port is not None else "上游节点"
+            sources.setdefault(input_key, []).append(label)
+        return {key: tuple(labels) for key, labels in sources.items()}
+
     def inspect_selection(self):
         self._finish_inspector_edits(release_focus=True)
         self._inspector_generation += 1
@@ -552,6 +601,7 @@ class NodeWorkspace(QtWidgets.QWidget):
         self.inspected = selected.data["id"] if selected else None
         content = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(content)
+        layout.setContentsMargins(6,8,6,8)
         if selected is None:
             label = QtWidgets.QLabel("点击节点设置参数。\n\n画布按 Tab／右键查找节点；中键移动，滚轮缩放；Alt 点连线添加接点。Ctrl+C/V 复制粘贴，Ctrl+X 剪切，Ctrl+D 复制一份，Ctrl+A 全选；Ctrl+Z 撤销，Ctrl+Y 重做。选择 Begin/End 复制会包含完整循环块。\n\n节点 → Python 原生：流程控制、逻辑判断、列表、字典、JSON、字符串、数学等。循环在“流程控制 → Begin · End 循环块”；条件选择只计算选中的分支。列表索引从 0 开始；取项后用类型转换接回插件。文件菜单有循环与批量分组示例。\n\n节点 → 预览：接上数据后双击查看。文件 → 保存：只填名称，保存在程序工作流库；JSON 导入/导出用于交换副本。关闭面板不取消后台渲染。")
             label.setWordWrap(True)
@@ -565,18 +615,32 @@ class NodeWorkspace(QtWidgets.QWidget):
             definition = self.registry.definitions.get(data['kind'], selected.definition)
             title = QtWidgets.QLabel(definition.title)
             title.setStyleSheet("font-weight:600;")
+            title.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+            title.setWordWrap(True)
             layout.addWidget(title)
             description = QtWidgets.QLabel(definition.description)
+            description.setTextFormat(QtCore.Qt.TextFormat.PlainText)
             description.setWordWrap(True)
             layout.addWidget(description)
             if definition.execution_scope != "any":
                 layout.addWidget(QtWidgets.QLabel("适用模式：" + definition.execution_scope.title()))
-            if any(port.type_group for port in definition.input_ports(data['params']) + definition.output_ports(data['params'])):
+            inputs = definition.input_ports(data['params'])
+            if any(port.type_group for port in inputs + definition.output_ports(data['params'])):
                 dtype = self.scene.port_types.get((data["id"], True, "value")) or "尚未确定，接入数据后自动识别"
                 layout.addWidget(QtWidgets.QLabel("数据类型：" + dtype))
+            from .node_input_bindings import lock_wired_parameter
+            sources = self._inspector_input_sources(data["id"]) if any(getattr(p, 'overrides', ()) for p in inputs) else {}
+            bound = {}
+            for port in inputs:
+                if port.key in sources:
+                    labels = tuple(label + "（按节点模式使用）" if getattr(port, 'override_when', ()) else label
+                                   for label in sources[port.key])
+                    for field in getattr(port, 'overrides', ()):
+                        bound[field] = bound.get(field, ()) + labels
             if definition.inspector_factory is not None:
                 try:
                     content.workflow_services = self.host
+                    content.workflow_parameter_sources = bound
                     editor = definition.inspector_factory(dict(data["params"]),
                         self._inspector_callback(partial(self.set_node_parameters, data)), content)
                     if not isinstance(editor, QtWidgets.QWidget):
@@ -592,6 +656,7 @@ class NodeWorkspace(QtWidgets.QWidget):
                         and self.scene.port_types.get((data["id"], True, "value")) not in {None, "", "video", "render_plan"}):
                     continue
                 layout.addWidget(QtWidgets.QLabel(parameter.title))
+                button = None
                 value = data["params"].get(parameter.key,parameter.default)
                 if parameter.kind == 'object':
                     control = QtWidgets.QLabel('公共结构数据 · 由专用编辑器／接口维护')
@@ -637,6 +702,13 @@ class NodeWorkspace(QtWidgets.QWidget):
                         button.clicked.connect(self._inspector_callback(partial(self.choose_parameter,control,parameter.kind)))
                         row.addWidget(button)
                     layout.addLayout(row)
+                control.setObjectName("node_parameter_" + parameter.key)
+                control.setAccessibleName(parameter.title)
+                if button is not None:
+                    button.setObjectName("node_parameter_picker_" + parameter.key)
+                locked = lock_wired_parameter(bound, parameter.key, *((control,) if button is None else (control, button)))
+                if locked is not None:
+                    layout.addWidget(locked)
             if data["kind"] == "core.import":
                 button = QtWidgets.QPushButton("使用当前所选任务的成品 / 字幕…")
                 button.clicked.connect(self._inspector_callback(partial(self.import_selected_task,data)))
@@ -1113,17 +1185,22 @@ class NodeWorkspace(QtWidgets.QWidget):
             try:
                 payload, resources = prepare_job(self.graph, self.registry, task, self.host,
                                                  global_data=globals_value.at_iteration(task_index + 1))
-                ffmpeg, _ = resolve_tools()
-                payload["ffmpeg"] = ffmpeg
-                output_dir = Path(task.directory) / "节点工作流结果"
-                output_node = next(node for node in self.graph["nodes"] if node["id"] == self.graph["output_node"])
-                if output_node["kind"] == "core.render" or output_node["kind"] == "core.export" and output_node["params"].get("destination") == "file":
-                    output_dir = Path(output_node["params"]["output"]).expanduser().resolve().parent
-                    if not output_dir.is_relative_to(Path(task.directory).resolve()):
-                        raise ValueError("任务工作流成品必须输出到该任务目录内。")
-                resources = tuple(sorted(set(resources) | {directory_resource(output_dir)}))
+                graph = payload["graph"]
+                output_node = next(node for node in graph["nodes"] if node["id"] == graph["output_node"])
+                if output_node["kind"] == "core.py_output":
+                    runner, job_kind = run_data_workflow, "cpu"
+                else:
+                    runner, job_kind = run_task_workflow, "media"
+                    ffmpeg, _ = resolve_tools()
+                    payload["ffmpeg"] = ffmpeg
+                    output_dir = Path(task.directory) / "节点工作流结果"
+                    if output_node["kind"] == "core.render" or output_node["kind"] == "core.export" and output_node["params"].get("destination") == "file":
+                        output_dir = Path(output_node["params"]["output"]).expanduser().resolve().parent
+                        if not output_dir.is_relative_to(Path(task.directory).resolve()):
+                            raise ValueError("任务工作流成品必须输出到该任务目录内。")
+                    resources = tuple(sorted(set(resources) | {directory_resource(output_dir)}))
                 handle = self.host.background_tasks.submit(owner="node_workflow", title="任务工作流 · " + task.label,
-                    runner=partial(run_task_workflow, registry=self.registry), payload=payload, kind="media", resources=resources)
+                    runner=partial(runner, registry=self.registry), payload=payload, kind=job_kind, resources=resources)
                 self.results.rows[handle.task_id] = self.results.rows.pop(key)
                 item.handle = handle
                 self.task_handles[handle.task_id] = handle
@@ -1187,7 +1264,7 @@ class NodeWorkspace(QtWidgets.QWidget):
         if result.get("result_kind") == "data":
             self.progress.setValue(100)
             self.show_preview(result)
-            self.status.setText("数据处理完成 · 已打开结果；没有导出媒体文件。")
+            self.status.setText("数据处理完成 · 已打开结果。")
             return
         self.last_result = result
         self.progress.setValue(100)
@@ -1431,9 +1508,19 @@ class NodeWindowController:
         if self.frame is not None:
             self.frame.set_attached(checked)
 
+    def can_refresh_plugin_nodes(self):
+        panel = self.panel
+        if panel is None:
+            return True
+        return (self.frame.isHidden() and not panel._queued_previews
+                and not panel._preview_queue_timer.isActive()
+                and not any(not dialog.isHidden() for dialog in panel.preview_dialogs)
+                and (panel.node_picker is None or panel.node_picker.isHidden()))
+
     def open_workflow(self, workflow_id='', workflow_type=''):
         """Public GUI entry; plugins never reparent this independent window."""
         self.create()
+        self.panel.refresh_plugin_nodes()
         registry = self.panel.registry
         if workflow_type not in registry.workflow_types:
             raise ValueError('工作流类型不可用，请启用对应插件并重启。')

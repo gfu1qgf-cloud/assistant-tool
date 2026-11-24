@@ -23,6 +23,7 @@ from model.GoogleDriveHelper import (
     upload_routed_changed_files_to_drive_batch,
 )
 from model.GoogleSheetsHelper import write_review_video_links
+from model.ReviewSheetDrafts import review_sheet_auto_write, review_submitter, stage_review_drafts
 from model.ReviewSubmissionHistory import read_review_history
 from model.OdsHelper import normalize_subcategory_path
 from model.TaskResultExporter import export_one_date
@@ -80,7 +81,7 @@ TASK_RESULT_DEFAULTS = {
     "drive_parent_folder_id": "",
     "upload_date_override": "",
     "upload_slot_override": "",
-    "review_sheet_enabled": True,
+    "review_sheet_auto_write": False,
     "review_status_monitor_enabled": True,
     "review_status_monitor_poll_seconds": 300,
     "task_submission_sheet_enabled": True,
@@ -858,7 +859,7 @@ def is_review_upload_record(record: Dict, review_folder_name: str) -> bool:
 
 def pending_review_recovery_records(config: Dict) -> List[Dict]:
     """Recover in-place Drive updates that previously missed the review sheet."""
-    if not config_bool(config, "review_sheet_enabled", True) or not config_str(
+    if review_sheet_auto_write(config) and not config_str(
         config, "review_sheet_url"
     ):
         return []
@@ -902,6 +903,23 @@ def pending_review_recovery_records(config: Dict) -> List[Dict]:
             "review_routed": False,
         })
     return pending
+
+
+def save_review_delivery_rows(config, records, summary):
+    """Default to the local paste queue, even if an old config enabled cloud writes."""
+    if not records:
+        return 0
+    online = review_sheet_auto_write(config) and bool(config_str(config, "review_sheet_url")) and bool(review_submitter(config))
+    if online:
+        count = write_review_video_links(
+            {**config, "review_sheet_enabled": True, "review_sheet_submitter": review_submitter(config)}, records)
+        summary["review_sheet_count"] = count
+    else:
+        count = stage_review_drafts(config, records)
+        summary["review_draft_count"] = count
+        if count:
+            print(f"今日审核表：已在本地保存 {count} 条，未填写云端。")
+    return count
 
 
 def run_task_result_organizer(
@@ -1068,7 +1086,7 @@ def run_task_result_organizer(
             if summary["deferred_file_count"]:
                 summary["message"] = "本轮没有已就绪的新成品；仍在写入或尚未稳定的文件已暂缓，下次整理重试。"
             recovery_records = pending_review_recovery_records(config)
-            if prepare_only and recovery_records:
+            if prepare_only and recovery_records and review_sheet_auto_write(config):
                 from model.TaskDeliveryBackground import snapshot_upload_plan
                 summary["upload_plan"] = snapshot_upload_plan(
                     [], {}, {}, config, summary, base_dir, task_dates, upload_work_dir, True)
@@ -1076,12 +1094,12 @@ def run_task_result_organizer(
                 return summary
             if recovery_records:
                 try:
-                    recovered = write_review_video_links(config, recovery_records)
-                    summary["review_sheet_count"] = recovered
+                    recovered = save_review_delivery_rows(config, recovery_records, summary)
                     if recovered:
-                        summary["message"] += f" 已补填审核表 {recovered} 条。"
+                        summary["message"] += (f" 已补存本地审核表 {recovered} 条。" if "review_draft_count" in summary
+                                               else f" 已补填审核表 {recovered} 条。")
                 except Exception as error:
-                    print(f"补填人工检查表格失败：{type(error).__name__}: {error}")
+                    print(f"保存审核表记录失败：{type(error).__name__}: {error}")
                     summary["review_sheet_error"] = str(error)
             return summary
         if pending_count:
@@ -1394,11 +1412,9 @@ def execute_task_result_upload(plan, context=None, *, postprocessor=None):
         review_sheet_records = uploaded_records + pending_review_recovery_records(config)
         if review_sheet_records:
             try:
-                summary["review_sheet_count"] = write_review_video_links(
-                    config, review_sheet_records
-                )
+                save_review_delivery_rows(config, review_sheet_records, summary)
             except Exception as error:
-                print(f"写入人工检查表格失败：{type(error).__name__}: {error}")
+                print(f"保存审核表记录失败：{type(error).__name__}: {error}")
                 summary["review_sheet_error"] = str(error)
         summary["person_folder_links"] = print_person_folder_links(
             uploaded_records,

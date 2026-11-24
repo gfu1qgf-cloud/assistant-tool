@@ -7,6 +7,10 @@ if len(sys.argv) == 2 and sys.argv[1] == '--node-python-worker':
     from model.node_workflow.code_worker import main as node_code_main
     sys.exit(node_code_main())
 
+if len(sys.argv) >= 2 and sys.argv[1] == '--drive-sync-worker':
+    from model.DriveSyncWorker import main as drive_sync_main
+    sys.exit(drive_sync_main(sys.argv[2:]))
+
 from app_paths import APP_ROOT
 from model.OfflineMode import configure_offline, is_offline, install_qt_network_guard
 

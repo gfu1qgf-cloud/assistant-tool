@@ -34,11 +34,6 @@ class SmartSearchPlugin:
             self.dialog = SmartSearchDialog(self, self.context.parent_widget)
         self.dialog.ensure_tab(tab)
         self.dialog.showNormal(); self.dialog.raise_(); self.dialog.activateWindow()
-        image = self.image.dialog
-        if tab == 0 and image is not None and not image.is_busy():
-            if image.index.count(image.encoder.model_id) and image.encoder.model_is_cached():
-                from qt_compat import QtCore
-                QtCore.QTimer.singleShot(0, image.update_index)
         return self.dialog
 
     def apply_settings(self, config):

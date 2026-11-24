@@ -32,6 +32,7 @@ from model.AppTheme import (
 )
 from model.ConfigHotReload import merge_runtime_changes
 from model.BackgroundTaskSettings import CONFIG_KEY as BACKGROUND_TASKS_CONFIG_KEY
+from model.ExternalResources import CONFIG_KEY as RESOURCE_DIRECTORY_KEY, default_resource_root, validate_resource_root
 from model.OfflineMode import OFFLINE_CONFIG_KEY, is_offline, offline_setting
 from model.ApiKeyHelper import (
     API_KEY_STATUSES_CONFIG_KEY,
@@ -309,6 +310,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
             self.chrome_hotkey_help_label.hide()
         self._build_additional_hotkey_editors()
         self._build_appearance_tab()
+        self._build_resource_storage_tab()
         self._build_background_tasks_tab()
         self._build_google_accounts_tab()
         self._build_network_tab()
@@ -444,6 +446,8 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         self.config_hot_reload_checkbox.setChecked(config.get('config_hot_reload', {}).get('enabled', True))
         self.offline_mode_checkbox.setChecked(offline_setting(config.get(OFFLINE_CONFIG_KEY, False)))
         self.background_task_settings.set_settings(config.get(BACKGROUND_TASKS_CONFIG_KEY))
+        resource_root = config.get(RESOURCE_DIRECTORY_KEY)
+        self.external_resource_edit.setText(resource_root if isinstance(resource_root, str) else "")
         self._config_form_baseline = copy.deepcopy(self.get_config())
         if self.background_task_settings.invalid:
             self._config_form_baseline[BACKGROUND_TASKS_CONFIG_KEY]=copy.deepcopy(config.get(BACKGROUND_TASKS_CONFIG_KEY))
@@ -944,7 +948,8 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         form.addRow('', self.task_result_replace_old_checkbox)
 
         form.addRow(self._section_label('Google 表格', scroll_content))
-        self.task_result_review_sheet_checkbox = QtWidgets.QCheckBox('写入人工检查表格')
+        self.task_result_review_sheet_checkbox = QtWidgets.QCheckBox('自动填写云端审核表（默认关闭）')
+        self.task_result_review_sheet_checkbox.setToolTip('默认保存到任务交付的“今日审核表”，由你复制粘贴。开启后，才自动写云端审核表。')
         self.task_result_review_sheet_url_edit = QtWidgets.QLineEdit()
         self.task_result_review_submitter_edit = QtWidgets.QLineEdit()
         self.task_result_review_monitor_checkbox = QtWidgets.QCheckBox(
@@ -1213,7 +1218,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         self.task_result_replace_old_checkbox.setChecked(
             task_result_config_bool(config, 'video_upload_replace_old_enabled', True)
         )
-        self.task_result_review_sheet_checkbox.setChecked(task_result_config_bool(config, 'review_sheet_enabled', True))
+        self.task_result_review_sheet_checkbox.setChecked(config.get('review_sheet_auto_write') is True)
         self.task_result_review_sheet_url_edit.setText(task_result_config_str(config, 'review_sheet_url'))
         self.task_result_review_submitter_edit.setText(task_result_config_str(config, 'review_sheet_submitter'))
         self.task_result_review_monitor_checkbox.setChecked(
@@ -1272,9 +1277,8 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
             self.task_result_shana_preset_edit,
         ):
             widget.setEnabled(compression_enabled)
-        review_sheet_enabled = upload_enabled and self.task_result_review_sheet_checkbox.isChecked()
-        self.task_result_review_sheet_url_edit.setEnabled(review_sheet_enabled)
-        self.task_result_review_submitter_edit.setEnabled(review_sheet_enabled)
+        self.task_result_review_sheet_url_edit.setEnabled(True)
+        self.task_result_review_submitter_edit.setEnabled(True)
         monitor_available = self.task_result_review_sheet_checkbox.isChecked()
         self.task_result_review_monitor_checkbox.setEnabled(monitor_available)
         self.task_result_review_monitor_minutes_spinbox.setEnabled(
@@ -1324,7 +1328,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
             'video_upload_history_enabled': self.task_result_upload_history_checkbox.isChecked(),
             'video_upload_history_retention_days': self.task_result_upload_history_days_spinbox.value(),
             'video_upload_replace_old_enabled': self.task_result_replace_old_checkbox.isChecked(),
-            'review_sheet_enabled': self.task_result_review_sheet_checkbox.isChecked(),
+            'review_sheet_auto_write': self.task_result_review_sheet_checkbox.isChecked(),
             'review_sheet_url': self.task_result_review_sheet_url_edit.text().strip(),
             'review_sheet_submitter': self.task_result_review_submitter_edit.text().strip(),
             'review_status_monitor_enabled': self.task_result_review_monitor_checkbox.isChecked(),
@@ -1466,6 +1470,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
             'config_hot_reload': {'enabled': self.config_hot_reload_checkbox.isChecked()},
             BACKGROUND_TASKS_CONFIG_KEY: self.background_task_settings.settings(),
             OFFLINE_CONFIG_KEY: self.offline_mode_checkbox.isChecked(),
+            RESOURCE_DIRECTORY_KEY: self.external_resource_edit.text().strip(),
         }
         if self._audio_managed_by_plugin:
             config.pop('audio_settings', None)
@@ -1580,6 +1585,50 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         self.background_task_settings=BackgroundTaskSettingsPage(self.settingTabWidget)
         self.settingTabWidget.addTab(self.background_task_settings,'后台任务与并发')
 
+    def _build_resource_storage_tab(self):
+        self.resource_storage_tab = QtWidgets.QWidget(self.settingTabWidget)
+        layout = QtWidgets.QVBoxLayout(self.resource_storage_tab)
+        form = QtWidgets.QFormLayout()
+        row = QtWidgets.QHBoxLayout()
+        self.external_resource_edit = QtWidgets.QLineEdit(self.resource_storage_tab)
+        self.external_resource_edit.setPlaceholderText(str(default_resource_root()))
+        row.addWidget(self.external_resource_edit, 1)
+        browse = QtWidgets.QPushButton("选择目录…", self.resource_storage_tab)
+        browse.clicked.connect(self._browse_resource_storage)
+        row.addWidget(browse)
+        reset = QtWidgets.QPushButton("使用默认", self.resource_storage_tab)
+        reset.clicked.connect(self.external_resource_edit.clear)
+        row.addWidget(reset)
+        form.addRow("卷外资源目录：", row)
+        layout.addLayout(form)
+        note = QtWidgets.QLabel(
+            "留空使用默认位置：" + str(default_resource_root())
+            + "\n\n只保存可重新下载的公开模型等资源。密钥、项目、素材和抠像结果不随此设置移动。"
+              "\n保存后重启生效；目录不可用时提示，不会写回密盘。", self.resource_storage_tab)
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        layout.addStretch()
+        self.settingTabWidget.addTab(self.resource_storage_tab, "存储与资源")
+
+    def _browse_resource_storage(self):
+        initial = self.external_resource_edit.text().strip() or str(default_resource_root())
+        chosen = QtWidgets.QFileDialog.getExistingDirectory(self, "选择卷外资源目录", initial)
+        if chosen:
+            self.external_resource_edit.setText(chosen)
+
+    def _validate_resource_storage(self):
+        chosen = self.external_resource_edit.text().strip()
+        if chosen == self._config_form_baseline.get(RESOURCE_DIRECTORY_KEY, ""):
+            return True
+        try:
+            validate_resource_root(chosen)
+        except (OSError, ValueError) as error:
+            self.settingTabWidget.setCurrentWidget(self.resource_storage_tab)
+            self.external_resource_edit.setFocus()
+            QMessageBox.warning(self, "卷外资源目录不可用", str(error))
+            return False
+        return True
+
     def _build_google_accounts_tab(self):
         from PYUI.google_accounts_pyui import GoogleAccountsPage
         tasks = getattr(self.plugin_host, 'background_tasks', None)
@@ -1659,6 +1708,8 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
     
     def accept(self):
         """确定按钮点击事件"""
+        if not self._validate_resource_storage():
+            return
         if (
             self.task_result_run_upload_checkbox.isChecked()
             and not self.task_result_drive_folder_edit.text().strip()

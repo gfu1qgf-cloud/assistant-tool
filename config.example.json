@@ -1,5 +1,6 @@
 {
   "offline_mode": false,
+  "external_resource_directory": "",
   "ui_theme": "light",
   "plugin_enabled": {
     "waste_reminder": false,
@@ -24,7 +25,7 @@
   "video_detection_negative_keywords": [],
   "video_detection_ambiguous_keywords": [],
   "video_detection_report_name": "视频检测报告.json",
-  "review_sheet_enabled": false,
+  "review_sheet_auto_write": false,
   "review_sheet_url": "",
   "review_status_monitor_enabled": true,
   "review_status_monitor_poll_seconds": 300,

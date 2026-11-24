@@ -1,5 +1,6 @@
 """Original-look thumbnails rendered from the exact same RGB functions as LUTs."""
 from qt_compat import QtCore, QtGui, QtWidgets
+from .node_input_bindings import lock_wired_parameter
 from model.node_workflow.visual_nodes import LOOKS, look_rgb
 
 
@@ -30,6 +31,11 @@ class LutEditor(QtWidgets.QWidget):
         choose = QtWidgets.QToolButton(); choose.setText('…'); row.addWidget(choose); root.addRow('.cube文件', row)
         self.strength = QtWidgets.QDoubleSpinBox(); self.strength.setRange(0, 1); self.strength.setDecimals(3); self.strength.setSingleStep(.05); self.strength.setValue(params['strength'])
         root.addRow('强度 · 0为原画面', self.strength)
+        sources = getattr(parent, 'workflow_parameter_sources', {})
+        for locked in (lock_wired_parameter(sources, 'file', self.path, choose),
+                       lock_wired_parameter(sources, 'strength', self.strength)):
+            if locked is not None:
+                root.addRow(locked)
         self.space = QtWidgets.QComboBox(); self.space.addItem('必须有SDR元数据', 'strict'); self.space.addItem('我确认源为SDR/Rec.709', 'assume_sdr')
         self.space.setCurrentIndex(max(0, self.space.findData(params['input_space']))); root.addRow('色彩空间', self.space)
         self.interpolation = QtWidgets.QComboBox()

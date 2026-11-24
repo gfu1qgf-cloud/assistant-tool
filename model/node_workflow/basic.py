@@ -3,10 +3,37 @@ import math
 import os
 from pathlib import Path
 import re
+import reprlib
 
-from .contracts import NodeDefinition, NodeParameter, NodePort, RenderPlan, FileList
+from .contracts import ColorValue, DirectoryRef, NodeDefinition, NodeParameter, NodePort, RenderPlan, FileList, ResourceRef
 from .operations import bind_operations
 
+
+def print_value(inputs, params, context):
+    """Report one bounded line and pass the same typed value downstream."""
+    from .python_values import PythonValue
+    value = inputs["value"]
+    count = getattr(context, "_workflow_print_count", 0)
+    context._workflow_print_count = count + 1
+    if count >= 200:
+        if count == 200:
+            context.report("[Print] 本次任务已记录 200 条；为避免刷屏，后续只传递原值。", None)
+        return {"value": value}
+    display = value.value if isinstance(value, PythonValue) else value
+    if isinstance(display, (DirectoryRef, ResourceRef)):
+        display = display.path
+    elif isinstance(display, ColorValue):
+        display = display.hex_rgb + f" / Alpha {display.alpha:.3g}"
+    elif type(display) not in (str, int, float, bool, list, dict, type(None)):
+        display = f"<{type(display).__name__}>"
+    formatter = reprlib.Repr()
+    formatter.maxlevel, formatter.maxlist, formatter.maxdict, formatter.maxstring = 2, 8, 8, 240
+    short = formatter.repr(display)
+    def single_line(text):
+        return ''.join(char if char.isprintable() else ' ' for char in text)
+    label = single_line(params["label"].strip()[:60])
+    context.report("[Print]" + (f" {label}：" if label else " ") + single_line(short[:320]), None)
+    return {"value": value}
 
 def finite_number(value):
     if type(value) not in (int, float) or abs(value) > 1e100 or not math.isfinite(value):
@@ -166,20 +193,27 @@ def register_basic(registry):
         **{kind: "字符串" for kind in ("text_join", "text_replace")},
         "arithmetic": "数学", "switch": "流程控制/条件分支",
     }
-    def add(kind, title, inputs=(), outputs=(), parameters=(), build=None, description="", terminal_result=None, select_input=None):
+    def add(kind, title, inputs=(), outputs=(), parameters=(), build=None, description="", terminal_result=None,
+            select_input=None, keywords=()):
         registry.register("core", NodeDefinition("core." + kind, title, inputs=inputs, outputs=outputs,
             parameters=parameters, build=build, description=description, terminal_result=terminal_result,
             category="Python 原生/" + categories[kind] if kind in categories else "",
-            select_input=select_input))
+            select_input=select_input, keywords=keywords))
     number = (NodePort("number", "数值", "number"),)
     boolean = (NodePort("boolean", "真／假", "boolean"),)
     pair = (NodePort("a", "A", "number"), NodePort("b", "B", "number"))
     add("number", "数值", outputs=number,
         parameters=(NodeParameter("value", "数值", "number", 0, -1e12, 1e12),),
-        build=lambda _i, p, _c: {"number": finite_number(p["value"])})
+        build=lambda _i, p, _c: {"number": finite_number(p["value"])}, keywords=("常量", "固定数字"))
     add("boolean", "布尔值 · 真／假", outputs=boolean,
         parameters=(NodeParameter("value", "值", "choice", "true", choices=(("true", "真"), ("false", "假"))),),
-        build=lambda _i, p, _c: {"boolean": p["value"] == "true"})
+        build=lambda _i, p, _c: {"boolean": p["value"] == "true"}, keywords=("常量", "固定布尔值"))
+    registry.register("core", NodeDefinition("core.print", "Print · 打印到任务日志",
+        inputs=(NodePort("value", "要打印的值", "any", type_group="value"),),
+        outputs=(NodePort("value", "原值 · 继续传递", "any", type_group="value"),),
+        parameters=(NodeParameter("label", "日志标签", required=False),),
+        build=print_value, category="Python 原生/调试", keywords=("打印", "日志", "调试", "log"),
+        description="串在原有连线上；执行到这里时把值的简短摘要写入任务日志，原值和类型照常传给下游。不要接入密钥。"))
     add("arithmetic", "数学运算", inputs=pair, outputs=number,
         parameters=(NodeParameter("operation", "运算", "choice", "add", choices=(
             ("add", "加 A+B"), ("subtract", "减 A−B"), ("multiply", "乘 A×B"), ("divide", "除 A÷B"),
@@ -226,7 +260,7 @@ def register_basic(registry):
             choices=(("union", "并集 A∪B · 去重"), ("intersection", "交集 A∩B"), ("difference", "差集 A−B"), ("xor", "对称差集"))),),
         build=file_sets, description="两个列表来自同一目录／任务；按路径去重并保留顺序。不移动、删除或复制原文件。")
     add("list_video", "文件列表取视频", inputs=(NodePort("files", "文件列表", "files"),
-        NodePort("index", "序号（可覆盖参数）", "number", required=False)), outputs=(NodePort("video", "视频", "video"),),
+        NodePort.bound("index", "序号（可覆盖参数）", "number")), outputs=(NodePort("video", "视频", "video"),),
         parameters=(NodeParameter("index", "序号 · 从 1 开始", "integer", 1, 1, 100000),), build=list_video,
         description="从列表中选取一个视频引用，不复制素材。可用数值节点提供动态序号。")
     add("switch", "条件选择", inputs=(NodePort("condition", "1 · 条件", "boolean"),
@@ -246,7 +280,7 @@ def register_basic(registry):
         outputs=(NodePort("plan", "视频计划", "render_plan"), NodePort('video', '视频流', 'video')), build=settle,
         description="视频只接这里；可直接连接多个操作节点，按接线顺序应用（右键连线可调整）。检查字幕与视频的时长／任务归属，不编码、不创建中间视频。接预览查看画面，接导出生成成品。")
     add("export", "导出成品", inputs=(NodePort("plan", "视频计划", "render_plan"),
-        NodePort('output', '输出路径 · 可覆盖参数', 'text', required=False)),
+        NodePort.bound('output', '输出路径 · 可覆盖参数', 'text')),
         terminal_result=NodePort("result", "内部导出计划", "render_plan"), parameters=(
             NodeParameter("destination", "导出位置", "choice", "task", choices=(("task", "当前任务目录 · 自动命名"), ("file", "指定路径"))),
             NodeParameter("output", "指定路径（仅指定路径模式）", "output_file", required=False),

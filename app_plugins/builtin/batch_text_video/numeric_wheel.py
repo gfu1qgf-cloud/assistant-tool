@@ -8,7 +8,8 @@ _SCOPE = '_batch_text_video_numeric_wheel_scope'
 def _protected(widget):
     while widget is not None:
         module = type(widget).__module__
-        if widget.property(_SCOPE) or module == _PREFIX or module.startswith(_PREFIX+'.'):
+        if (widget.property(_SCOPE) or module == _PREFIX or
+                module.startswith((_PREFIX + '.', _PREFIX + '_dev_reload_'))):
             return True
         widget = widget.parentWidget()
     return False

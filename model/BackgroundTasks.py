@@ -353,6 +353,12 @@ class BackgroundTaskManager(QtCore.QObject):
         """Also wait for result callbacks that may submit follow-up work."""
         return not self.is_busy() and not self._notifying
 
+    def is_owner_settled(self, owner):
+        """Plugin-scoped drain check, without blocking on unrelated jobs."""
+        self._assert_main_thread()
+        return not any(self._records[key]["owner"] == owner
+                       for key in (*self._queue, *self._workers, *self._notifying))
+
     def completion_states(self):
         """Lightweight main-thread status view, without copied logs/payloads."""
         self._assert_main_thread()

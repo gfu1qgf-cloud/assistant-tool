@@ -332,6 +332,8 @@ def _run_operation(store, payload, context):
     if action == 'create':
         job = store.create(payload['spec'], payload['credential'], identifier=payload['id'])
         identifiers = [job['id']]
+    elif action == 'create_many':
+        identifiers = payload['ids']
     elif action == 'complete':
         targets = payload.get('targets')
         if not isinstance(targets, list) or not targets:
@@ -361,7 +363,7 @@ def _run_operation(store, payload, context):
                 messages.append(identifier[:8] + '：状态已变化或原请求尚未核对，跳过补全，未重新生成。')
                 continue
         except (ValueError, OSError) as error:
-            if action != 'complete':
+            if action not in ('create_many', 'complete'):
                 raise
             messages.append(identifier[:8] + '：' + redact_sensitive_text(error)[:800])
             continue

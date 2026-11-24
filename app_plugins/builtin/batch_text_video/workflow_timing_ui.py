@@ -1,5 +1,6 @@
 """GUI-only, compact two-ended window editor. Rendering remains headless."""
 from qt_compat import QtCore, QtWidgets
+from PYUI.node_input_bindings import lock_wired_parameter
 from .component_ui import Spin, Combo
 from .overlay_timing import DEFAULTS, ENTER_CHOICES, EXIT_CHOICES, normalize_timing
 
@@ -19,6 +20,11 @@ class TimingNodeEditor(QtWidgets.QWidget):
         self.number(form, "start", "开始", 86400, " 秒")
         self.number(form, "end", "结束", 86400, " 秒")
         self.controls["end"].setSpecialValueText("直到视频末尾")
+        self.sources = getattr(parent, 'workflow_parameter_sources', {}) if mode == 'node' else {}
+        for key in ('start', 'end'):
+            locked = lock_wired_parameter(self.sources, key, self.controls[key])
+            if locked is not None:
+                form.addRow(locked)
         self.note(form, "开始前隐藏；结束是退场完成时刻。" + (
             "\n连接时间输入端时，端口数值优先。" if mode == 'node' else ''))
         if mode == 'layer':
@@ -106,7 +112,7 @@ class TimingNodeEditor(QtWidgets.QWidget):
                   for key, control in self.controls.items()}
         self.update_controls()
         try:
-            normalize_timing(values)
+            normalize_timing({**values, **{key: DEFAULTS[key] for key in self.sources if key in {'start', 'end'}}})
             self.error.clear()
         except Exception as error:
             self.error.setText(str(error))

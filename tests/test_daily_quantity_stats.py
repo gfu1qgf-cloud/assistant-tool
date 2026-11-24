@@ -8,6 +8,7 @@ from model.DailyQuantityStats import (
     _daily_count_rows,
     _find_cell,
     _external_assignments,
+    _scope_key,
     _category_options,
     collect_assignments,
     external_video_records,
@@ -140,16 +141,52 @@ class DailyQuantityTests(unittest.TestCase):
         video = {"id": "new-id", "name": "same.mp4", "mimeType": "video/mp4",
                  "relative_parts": ("02", "Alice", "same.mp4")}
         with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            path.write_text(json.dumps({_scope_key(config, directory): {"external_videos": [{
+                "id": "existing", "drive_file_id": "new-id", "batch_date": "2026-09-25", "included": True,
+            }]}}), encoding="utf-8")
             with patch("model.MaterialDriveSync._folder_children", side_effect=children), patch(
                 "model.MaterialDriveSync._collect_remote_files", return_value=[video]
             ), patch("model.DailyQuantityStats.collect_assignments", return_value=(prior, [])):
                 result = scan_daily_drive_date(
                     config, directory, "2026-09-25", service=MagicMock(),
-                    state_path=Path(directory) / "state.json", records=[]
+                    state_path=path, records=[]
                 )
+            self.assertFalse(external_video_records(config, directory, path)[0]["included"])
         self.assertEqual(result["possible_revisions"], 1)
         self.assertFalse(result["records"][0]["included"])
         self.assertEqual(result["records"][0]["category"], "短口播")
+
+    def test_later_shortcut_to_same_drive_id_keeps_the_old_delivery_row(self):
+        old_day, day = "2026-09-24", "2026-09-25"
+        config = {"daily_quantity_sheet_url": "fake-id", "drive_parent_folder_id": "parentFolderId12345",
+                  "task_submission_creator": "本人"}
+        def children(_service, folder_id):
+            return [{"id": "dateFolderId123456", "name": "0925", "mimeType": "application/vnd.google-apps.folder"}] \
+                if folder_id == "parentFolderId12345" else [
+                    {"id": "slotFolderId123456", "name": "02", "mimeType": "application/vnd.google-apps.folder"}]
+
+        original = {"id": "original", "drive_file_id": "same-id", "batch_date": old_day,
+                    "daily_scan_date": old_day, "batch_slot": "02", "included": True,
+                    "sheet": "统计", "category": "短口播", "file_name": "original.mp4"}
+        shortcut_target = {"id": "same-id", "name": "another-name.mp4", "mimeType": "video/mp4",
+                           "relative_parts": ("02", "another-name.mp4")}
+        with tempfile.TemporaryDirectory() as root, \
+                patch("model.MaterialDriveSync._folder_children", side_effect=children), \
+                patch("model.MaterialDriveSync._collect_remote_files", return_value=[shortcut_target]), \
+                patch("model.DailyQuantityStats.read_review_history", return_value={"items": {}}):
+            path = Path(root) / "state.json"
+            path.write_text(json.dumps({_scope_key(config, root): {
+                "external_videos": [original], "daily_scans": {old_day: {}},
+            }}), encoding="utf-8")
+            result = scan_daily_drive_date(config, root, day, service=MagicMock(), state_path=path, records=[])
+            self.assertTrue(result["records"][0]["possible_revision"])
+            self.assertFalse(result["records"][0]["included"])
+            counts = reconcile_daily_quantity(config, root, records=[], state_path=path,
+                                              only_dates=[old_day, day], write_cloud=False)
+            self.assertEqual(counts["counted"], 1)
+            self.assertEqual(counts["daily_counts"][0]["date"], old_day)
+            self.assertEqual({row["batch_date"] for row in external_video_records(config, root, path)}, {old_day, day})
 
     def test_date_scan_refuses_ambiguous_mmdd_folder(self):
         config = {"daily_quantity_sheet_url": "fake-id",
@@ -592,6 +629,12 @@ class DailyQuantityTests(unittest.TestCase):
                 )
                 self.assertEqual(sum(map(len, groups.values())), 1)
                 self.assertEqual(next(iter(groups))[1:3], ("2026-09-25", "01"))
+                self.assertFalse(warnings)
+                groups, warnings = collect_assignments(
+                    {"task_submission_creator": "本人", "task_table_file_name": "tasks.ods"},
+                    root, records, allowed_dates={"2026-09-26"},
+                )
+                self.assertFalse(groups)
                 self.assertFalse(warnings)
                 review_record = dict(base, drive_file_id="review-id",
                                      relative_path="review/same.mp4",

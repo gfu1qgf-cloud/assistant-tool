@@ -372,7 +372,7 @@ class LoopBlockTests(unittest.TestCase):
         self.wire(begin, "index", end, "result")
         count = self.source("number", None)
         self.wire(count, "value", end, "count")
-        with self.assertRaisesRegex(GraphError, "未改用默认次数"):
+        with self.assertRaisesRegex(GraphError, "次数.*已接线，但上游没有提供值"):
             self.result(end)
         self.graph["connections"].remove([count["id"], "value", end["id"], "count"])
         stop = self.source("boolean", None)

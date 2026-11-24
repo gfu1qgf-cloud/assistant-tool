@@ -565,6 +565,8 @@ class TaskAudioSubtitlePlugin:
     def register(self, context):
         self.context = context
         self._load_config(context.load_config())
+        from app_plugins.builtin.speech_workflow import register_speech_node
+        register_speech_node(context)
         commands = (
             ("audio_only", "生成任务音频【不带字幕】", "show_audio_only", self._audio_only),
             ("audio_with_subtitle", "生成任务音频【带字幕】", "show_audio_with_subtitle", self._audio_with_subtitle),

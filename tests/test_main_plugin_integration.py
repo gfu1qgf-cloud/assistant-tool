@@ -146,9 +146,14 @@ class MainPluginIntegrationTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     [action.text() for action in delivery_action.menu().actions()],
-                    ["整理任务结果", "查看每日链接", "审核提醒", "交付待办…", "简易上传…", "每日数量统计…"],
+                    ["整理任务结果", "查看每日链接", "审核提醒", "今日审核表…", "交付待办…", "简易上传…", "每日数量统计…"],
                 )
                 self.assertIsNotNone(window.task_delivery_plugin.quick_actions)
+                window.task_delivery_plugin.quick_actions.review_drafts_button.click()
+                draft_dialog = window.task_delivery_plugin.review_draft_dialog
+                self.assertTrue(draft_dialog.isVisible())
+                self.assertEqual(draft_dialog.table.columnCount(), 3)
+                draft_dialog.close()
                 self.assertIsNotNone(window.task_audio_subtitle_plugin.quick_actions)
                 self.assertIsNotNone(window.chrome_plugin.quick_actions)
                 self.assertIsNotNone(window.music_ducker_plugin.quick_actions)

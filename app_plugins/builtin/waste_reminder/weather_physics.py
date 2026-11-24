@@ -4,6 +4,11 @@ import math
 import random
 
 
+def charge_fraction(held_seconds):
+    # A normal click is still a drop; full power takes 1.2 seconds.
+    return max(0.0, min(1.0, (held_seconds - .12) / (1.2 - .12)))
+
+
 @dataclass
 class Ball:
     x: float
@@ -37,14 +42,18 @@ class BallWorld:
     def active(self):
         return bool(self.balls or self.sparks)
 
-    def spawn(self, x, y, bounds):
+    def spawn(self, x, y, bounds, *, held_seconds=0.0):
         if len(self.balls) >= 8:
             return False
         left, top, right, bottom = bounds
         if right - left < 16 or bottom - top < 16:
             return False
+        power = charge_fraction(held_seconds)
+        # Launch inward and down so a charge near the edge isn't wasted.
+        direction = 1 if x <= (left + right) / 2 else -1
         self.balls.append(Ball(max(left + 8, min(right - 8, x)),
-                               max(top + 8, min(bottom - 8, y))))
+                               max(top + 8, min(bottom - 8, y)),
+                               vx=direction * 420 * power, vy=260 * power))
         return True
 
     @staticmethod

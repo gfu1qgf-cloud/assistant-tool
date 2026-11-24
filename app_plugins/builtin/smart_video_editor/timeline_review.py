@@ -1,6 +1,7 @@
 import html
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.playback_controls import PlaybackControls
 
 from .engine import (
     _combined_detection_error,
@@ -11,6 +12,7 @@ from .engine import (
     apply_manual_breath_overrides,
     breath_cut_plan,
     combine_breath_gap_ranges,
+    describe_breath_detection_mode,
     find_pause_removals,
     kept_ranges,
     refine_trim_boundaries,
@@ -69,7 +71,6 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self.duration = 0.0
         self.output_position = 0.0
         self.current_segment = None
-        self._loading_slider = False
         self._resume_after_seek = False
         self._preview_removed_once = False
         self._breath_reanalysis_running = False
@@ -166,6 +167,15 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self.breath_panel = breath_panel
         breath_layout = QtWidgets.QGridLayout(breath_panel)
         breath_layout.setContentsMargins(8, 5, 8, 5)
+        from .breath_preset_ui import BreathPresetPicker
+        self.breath_preset_picker = BreathPresetPicker(breath_panel)
+        self.breath_preset_picker.presetApplied.connect(self._apply_breath_preset)
+        self.lead_padding_spinbox = QtWidgets.QSpinBox(breath_panel)
+        self.tail_padding_spinbox = QtWidgets.QSpinBox(breath_panel)
+        for control in (self.lead_padding_spinbox, self.tail_padding_spinbox):
+            control.setRange(0, 3000)
+            control.setSingleStep(50)
+            control.setSuffix(" ms")
         self.breath_detection_mode_combo = QtWidgets.QComboBox(breath_panel)
         self.breath_detection_mode_combo.addItem("仅分贝（旧版）", "db_only")
         self.breath_detection_mode_combo.addItem("仅人声", "voice_only")
@@ -177,6 +187,9 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self.breath_detection_mode_combo.setToolTip(
             "并集：任一检测认为是气口就删除；交集：两种检测都确认才删除。"
         )
+        self.breath_mode_hint = QtWidgets.QLabel(breath_panel)
+        self.breath_mode_hint.setWordWrap(True)
+        self.breath_mode_hint.setStyleSheet("color:#616B7E;")
         self.silence_detection_checkbox = QtWidgets.QCheckBox(
             "启用分贝检测", breath_panel
         )
@@ -305,6 +318,10 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         breath_layout.addWidget(self.restore_removed_button, 4, 2, 1, 2)
         breath_layout.addWidget(self.clear_manual_button, 4, 4, 1, 2)
         breath_layout.addWidget(self.breath_status_label, 5, 0, 1, 8)
+        breath_layout.addWidget(self.breath_preset_picker, 6, 0, 1, 8)
+        breath_layout.addWidget(self.lead_padding_spinbox, 7, 0)
+        breath_layout.addWidget(self.tail_padding_spinbox, 7, 1)
+        breath_layout.addWidget(self.breath_mode_hint, 8, 0, 1, 8)
         # Only the empty tail column may absorb spare window width.  Giving
         # stretch to a parameter column makes its spin box look like an
         # oversized text field and merely moves the original layout problem.
@@ -341,22 +358,24 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self.player.setMinimumSize(120, 90)
         preview_layout.addWidget(self.player, 1)
 
+        self.playback_controls = PlaybackControls(preview_column)
+        for label in (self.playback_controls.position_label,
+                      self.playback_controls.duration_label):
+            label.setSizePolicy(QtWidgets.QSizePolicy.Policy.Minimum,
+                                QtWidgets.QSizePolicy.Policy.Fixed)
+        self.playback_controls.setMinimumWidth(self.playback_controls.sizeHint().width())
+        preview_column.setMinimumWidth(self.playback_controls.minimumWidth() + 5)
+        # Preserve callers' access to the transport, without a second old bar.
+        self.play_button = self.playback_controls.play_button
+        self.seek_slider = self.playback_controls.seek_bar
+        preview_layout.addWidget(self.playback_controls)
         playback_buttons = QtWidgets.QHBoxLayout()
-        self.play_button = QtWidgets.QPushButton("▶ 播放", preview_column)
         self.previous_issue_button = QtWidgets.QPushButton(
             "◀ 上一问题", preview_column
         )
         self.next_issue_button = QtWidgets.QPushButton(
             "下一问题 ▶", preview_column
         )
-        self.seek_slider = QtWidgets.QSlider(
-            QtCore.Qt.Horizontal, preview_column
-        )
-        self.seek_slider.setRange(0, 1)
-        self.time_label = QtWidgets.QLabel(
-            "00:00.00 / 00:00.00", preview_column
-        )
-        self.time_label.setAlignment(QtCore.Qt.AlignCenter)
         self.remaining_duration_label = QtWidgets.QLabel(
             "裁剪后：00:00.00", preview_column
         )
@@ -364,12 +383,9 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self.remaining_duration_label.setStyleSheet(
             "color:#3D526A;font-weight:600;"
         )
-        playback_buttons.addWidget(self.play_button)
         playback_buttons.addWidget(self.previous_issue_button)
         playback_buttons.addWidget(self.next_issue_button)
         preview_layout.addLayout(playback_buttons)
-        preview_layout.addWidget(self.seek_slider)
-        preview_layout.addWidget(self.time_label)
         preview_layout.addWidget(self.remaining_duration_label)
         self.open_video_location_button = QtWidgets.QPushButton("打开文件位置", preview_column)
         self.open_video_location_button.setAutoDefault(False)
@@ -439,6 +455,9 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self.subtitle_gap_spinbox.setRange(-1, 5000)
         self.subtitle_gap_spinbox.setSpecialValueText("保留")
         self.subtitle_gap_spinbox.setSuffix(" ms")
+        self.subtitle_gap_spinbox.setToolTip(
+            "保留（-1）：按原识别时间结束。0 ms：任务字幕延长至下一块，可能覆盖中间静音；"
+            "正数：设置固定块间隔。模型原始时间轨始终保留识别时间，不受此项影响。")
         self.subtitle_line_break_checkbox = QtWidgets.QCheckBox(
             "字幕块内允许换行", self.subtitle_settings_panel
         )
@@ -602,6 +621,8 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             "请选择最终使用的一个版本：", self.duplicate_group_panel
         )
         self.duplicate_group_hint.setStyleSheet("color:#616B7E;")
+        self.duplicate_group_hint.setWordWrap(True)
+        self.duplicate_group_hint.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.duplicate_group_layout.addWidget(self.duplicate_group_hint)
         self.duplicate_choices_widget = QtWidgets.QWidget(
             self.duplicate_group_panel
@@ -614,7 +635,11 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self.duplicate_group_layout.addWidget(self.duplicate_choices_widget)
         self.duplicate_button_group = QtWidgets.QButtonGroup(self)
         self.duplicate_button_group.setExclusive(True)
-        self.duplicate_group_panel.setMaximumHeight(180)
+        # The inspector already scrolls; let larger groups retain full row height.
+        self.duplicate_group_panel.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Preferred,
+            QtWidgets.QSizePolicy.Policy.Minimum,
+        )
         self.duplicate_group_panel.hide()
         right_layout.addWidget(self.duplicate_group_panel)
         task_decision = QtWidgets.QGroupBox("当前任务生成决定", right)
@@ -662,7 +687,12 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             self._apply_preview_aspect
         )
 
-        self.play_button.clicked.connect(self.toggle_playback)
+        self.playback_controls.playRequested.connect(self.toggle_playback)
+        self.playback_controls.pauseRequested.connect(lambda: self.player.pause())
+        self.playback_controls.seekRequested.connect(self._transport_seek)
+        self.playback_controls.volumeChanged.connect(self._apply_preview_audio)
+        self.playback_controls.mutedChanged.connect(self._apply_preview_audio)
+        self._apply_preview_audio()
         self.previous_issue_button.clicked.connect(lambda: self.jump_issue(-1))
         self.next_issue_button.clicked.connect(lambda: self.jump_issue(1))
         self.task_filter_combo.currentIndexChanged.connect(
@@ -689,8 +719,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             lambda: self._request_task_decision("")
         )
         self.seek_slider.sliderPressed.connect(self._slider_pressed)
-        self.seek_slider.sliderMoved.connect(self._slider_moved)
-        self.seek_slider.sliderReleased.connect(self._slider_released)
+        self.seek_slider.scrubCancelled.connect(self._slider_cancelled)
         self.zoom_out_button.clicked.connect(
             lambda: self.timeline.set_zoom(self.timeline.zoom / 1.5)
         )
@@ -750,8 +779,13 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self.compress_pauses_checkbox.toggled.connect(
             self._update_breath_control_state
         )
-        self._space_shortcut = QtWidgets.QShortcut(QtGui.QKeySequence("Space"), self)
-        self._space_shortcut.activated.connect(self.toggle_playback)
+        # Reuse the component's Space action at review-window scope. A second
+        # window shortcut would clash whenever focus is inside the transport.
+        self._space_shortcut = next(
+            shortcut for shortcut in self.playback_controls.findChildren(QtGui.QShortcut)
+            if shortcut.key() == QtGui.QKeySequence("Space")
+        )
+        self._space_shortcut.setContext(QtCore.Qt.ShortcutContext.WindowShortcut)
         ffmpeg_path = self.bundle.get("settings", {}).get("ffmpeg_path", "")
         self.waveform_loader = WaveformLoader(ffmpeg_path, self)
         self.waveform_loader.waveformReady.connect(self.timeline.set_waveform)
@@ -914,8 +948,20 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             if saved else "color:#B3261E;font-weight:600;"
         )
 
+    def _apply_breath_preset(self, preset_id):
+        if self._breath_reanalysis_running or self._task_refresh_running:
+            return
+        from .breath_preset_ui import apply_preset_to_controls
+        from .breath_presets import get_preset
+        apply_preset_to_controls(self, preset_id)
+        self._update_breath_control_state()
+        self.breath_status_label.setText(
+            f"已载入“{get_preset(preset_id).name}”；点击“检测并应用”更新当前剪辑，或保存气口默认。")
+
     def _load_breath_controls(self):
         settings = self.bundle.get("settings", {})
+        self.lead_padding_spinbox.setValue(int(settings.get("lead_padding_ms", 120)))
+        self.tail_padding_spinbox.setValue(int(settings.get("tail_padding_ms", 220)))
         mode_index = self.breath_detection_mode_combo.findData(
             settings.get("breath_detection_mode", "voice_refined")
         )
@@ -962,9 +1008,13 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
 
     def _update_breath_control_state(self):
         busy = self._breath_reanalysis_running or self._task_refresh_running
+        self.breath_preset_picker.setEnabled(not busy)
+        self.lead_padding_spinbox.setEnabled(not busy)
+        self.tail_padding_spinbox.setEnabled(not busy)
         self.task_refresh_button.setEnabled(self._task_refresh_available and not self._breath_reanalysis_running
             and not self._task_refresh_canceling and self.task_combo.currentIndex() >= 0)
         mode = str(self.breath_detection_mode_combo.currentData() or "voice_refined")
+        self.breath_mode_hint.setText(describe_breath_detection_mode(mode, script_guard=not self.breath_only))
         needs_db = mode in {"db_only", "union", "intersection", "voice_refined"}
         needs_voice = mode in {
             "voice_only", "union", "intersection", "voice_refined"
@@ -1047,6 +1097,8 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
 
     def _breath_settings_from_controls(self):
         return {
+            "lead_padding_ms": self.lead_padding_spinbox.value(),
+            "tail_padding_ms": self.tail_padding_spinbox.value(),
             "breath_detection_mode": self.breath_detection_mode_combo.currentData(),
             "silence_detection_enabled": self.silence_detection_checkbox.isChecked(),
             "silence_threshold_db": self.silence_db_spinbox.value(),
@@ -1751,10 +1803,10 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         if mode == "auto":
             mode = self._detected_preview_aspect
         if mode == "landscape":
-            self.preview_column.setMinimumWidth(390)
+            self.preview_column.setMinimumWidth(max(390, self.playback_controls.minimumWidth() + 5))
             self.body_splitter.setSizes([480, 650, 360])
         else:
-            self.preview_column.setMinimumWidth(230)
+            self.preview_column.setMinimumWidth(max(230, self.playback_controls.minimumWidth() + 5))
             self.body_splitter.setSizes([310, 740, 390])
 
     def _update_duration_summary(self, task):
@@ -1859,6 +1911,8 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
 
     def _load_task(self, index, target_time=0.0):
         self._manual_delete_anchor = None
+        self._resume_after_seek = False
+        self.seek_slider.cancel_scrub()
         task_index = self.task_combo.itemData(index) if index >= 0 else None
         try:
             task_index = int(task_index)
@@ -1874,6 +1928,8 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             self.segments = []
             self.markers = []
             self.duration = 0.0
+            self.output_position = 0.0
+            self.playback_controls.reset()
             self.remaining_duration_label.setText("裁剪后：00:00.00")
             self.timeline.set_data([], [], 0.01)
             self.issue_tree.clear()
@@ -1970,7 +2026,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
                 else None
             ),
         )
-        self.seek_slider.setRange(0, max(1, int(round(self.duration * 1000))))
+        self.playback_controls.set_media(int(round(self.duration * 1000)))
         self.duplicate_group_panel.hide()
         self._fill_issue_tree()
         self._update_task_decision_controls(task)
@@ -2159,13 +2215,15 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         return open_file_location(clips[clip_index].get("source"), self)
 
     def _clear_duplicate_choices(self):
-        for button in self.duplicate_button_group.buttons():
-            self.duplicate_button_group.removeButton(button)
-            button.deleteLater()
         while self.duplicate_choices_layout.count():
             item = self.duplicate_choices_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                # takeAt() only removes layout ownership. Until deleteLater()
+                # runs, a visible old button still paints over its replacement.
+                widget.hide()
+                widget.blockSignals(True)
+                self.duplicate_button_group.removeButton(widget)
                 widget.deleteLater()
 
     def _update_duplicate_group_controls(self, clip_index):
@@ -2211,6 +2269,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             button = QtWidgets.QRadioButton(
                 label, self.duplicate_choices_widget
             )
+            button.setMinimumHeight(button.minimumSizeHint().height())
             button.setToolTip(
                 str(candidate.get("recognized_text") or "没有识别文本")
             )
@@ -2291,16 +2350,15 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self._update_position_ui()
 
     def _player_state_changed(self, playing):
-        self.play_button.setText("❚❚ 暂停" if playing else "▶ 播放")
+        self.playback_controls.set_playing(playing)
+
+    def _apply_preview_audio(self, _value=None):
+        controls = self.playback_controls
+        self.player.set_monitor_audio(controls.volume_percent / 100.0, controls.muted)
 
     def _update_position_ui(self):
-        self._loading_slider = True
-        self.seek_slider.setValue(int(round(self.output_position * 1000)))
-        self._loading_slider = False
+        self.playback_controls.set_position(int(round(self.output_position * 1000)))
         self.timeline.set_playhead(self.output_position)
-        self.time_label.setText(
-            f"{format_time(self.output_position)} / {format_time(self.duration)}"
-        )
         playhead_x = self.timeline._x_for_time(self.output_position)
         bar = self.timeline_scroll.horizontalScrollBar()
         viewport = self.timeline_scroll.viewport().width()
@@ -2313,6 +2371,9 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             return
         if not self.segments:
             return
+        if self.output_position >= self.duration - 0.001:
+            self.output_position = 0.0
+            self._preview_removed_once = False
         self._review_suspended=False
         location = source_location_for_output(self.segments, self.output_position)
         if location is None:
@@ -2454,6 +2515,8 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         """Modal review must not race queued seeks or automatic range changes."""
         self._review_suspended=True
         self._media_generation+=1
+        self._resume_after_seek = False
+        self.seek_slider.cancel_scrub()
         self.player.pause()
         self.player.clear_queue()
 
@@ -2482,13 +2545,25 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self._resume_after_seek = self.player.is_playing()
         self.player.pause()
 
-    def _slider_moved(self, value):
-        self._seek_output(float(value) / 1000.0, autoplay=False)
-
-    def _slider_released(self):
-        if self._resume_after_seek:
-            self.toggle_playback()
+    def _transport_seek(self, value):
+        # Component times are milliseconds; the review uses seconds across the
+        # full source timeline (including grey ranges that can be auditioned).
+        resume = self._resume_after_seek or self.player.is_playing()
         self._resume_after_seek = False
+        self._media_generation += 1
+        if resume:
+            self._review_suspended = False
+        self._seek_output(float(value) / 1000.0, autoplay=resume)
+
+    def _slider_moved(self, value):
+        # Legacy direct entry; mouse scrubbing uses seekRequested on commit.
+        self._transport_seek(value)
+
+    def _slider_cancelled(self):
+        resume = self._resume_after_seek
+        self._resume_after_seek = False
+        if resume and not self._review_suspended:
+            self.player.play()
 
     def _issue_selection_changed(self, current, _previous):
         marker = current.data(0, QtCore.Qt.UserRole) if current else None

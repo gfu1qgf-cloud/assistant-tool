@@ -65,6 +65,35 @@ class RemixTests(unittest.TestCase):
     def tearDown(self): self.temp.cleanup()
     def create(self, **values): return self.store.create(spec(self.root, **values), 'fingerprint')
 
+    def test_create_many_rolls_back_all_rows_if_save_fails(self):
+        specs = [spec(self.root, prompt='山间小屋'), spec(self.root, prompt='海边日落')]
+        save = self.store._save_job
+
+        def fail_second(db, job):
+            if job['spec']['prompt'] == '海边日落':
+                raise OSError('disk full')
+            save(db, job)
+
+        with patch.object(self.store, '_save_job', side_effect=fail_second):
+            with self.assertRaisesRegex(OSError, 'disk full'):
+                self.store.create_many(specs, 'fingerprint')
+        self.assertEqual(self.store.all(), [])
+        self.assertEqual(list(self.root.glob('图片翻版_*')), [])
+
+    def test_create_many_worker_continues_when_one_row_fails(self):
+        specs = [spec(self.root, prompt='山间小屋'), spec(self.root, prompt='海边日落')]
+        jobs = self.store.create_many(specs, 'fingerprint')
+        client = FakeClient()
+        payload = {'action': 'create_many', 'root': str(self.store.root), 'ids': [job['id'] for job in jobs]}
+        with patch('app_plugins.builtin.image_remix.service.credential_config', return_value={}), \
+             patch('app_plugins.builtin.image_remix.service.read_provider_key', return_value='test-key'), \
+             patch('app_plugins.builtin.image_remix.service.BatchClient', side_effect=[OSError('offline'), client]):
+            result = run_operation(payload, Mock())
+        self.assertEqual(len(result['messages']), 1)
+        self.assertEqual(self.store.get(jobs[0]['id'])['network_failures'], 1)
+        self.assertEqual(self.store.get(jobs[1]['id'])['status'], 'running')
+        self.assertEqual(client.creates[0][1]['remix_job'], jobs[1]['id'])
+
     def submitted(self, **values):
         job = self.create(**values); self.service.advance(job); return job
 
@@ -407,6 +436,42 @@ class UIPluginTests(unittest.TestCase):
             with self.assertRaises(RuntimeError): self.plugin.submit(spec(self.root))
         jobs = Store(self.root / 'private').all()
         self.assertEqual(len(jobs), 1); self.assertEqual(jobs[0]['status'], 'planning')
+
+    def test_prompt_table_validates_all_rows_before_one_paid_confirmation(self):
+        from qt_compat import QtWidgets
+        from app_plugins.builtin.image_remix.ui import RemixDialog
+        dialog = RemixDialog(self.plugin, self.parent)
+        self.plugin.dialog = dialog
+        dialog.inputs.setCurrentIndex(1)
+        dialog.output.setText(str(self.root))
+        dialog.count.setValue(2)
+        dialog.prompt.setPlainText('保留的单条提示词')
+        clipboard = QtWidgets.QApplication.clipboard()
+        clipboard.setText('"山间小屋\n清晨"\t3\r\n海边日落\t\r\n')
+        dialog.paste_prompt_rows()
+        dialog.prompt_table.setItem(2, 1, QtWidgets.QTableWidgetItem('1'))
+        with patch.object(QtWidgets.QMessageBox, 'question') as question:
+            dialog.generate_clicked()
+            question.assert_not_called()
+        self.assertIn('第 3 行', dialog.status.text())
+        dialog.prompt_table.takeItem(2, 1)
+
+        self.context.submit_background_task.side_effect = RuntimeError('queue stopped')
+        with patch('app_plugins.builtin.image_remix.plugin.credential_identity', return_value='identity'), \
+             patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.StandardButton.Yes) as question:
+            dialog.generate_clicked()
+            question.assert_called_once()
+            self.assertIn('提交 2 条提示词，共生成 5 张', question.call_args.args[2])
+
+        jobs = sorted(Store(self.root / 'private').all(), key=lambda job: job['created'])
+        self.assertEqual([(job['spec']['prompt'], len(job['items'])) for job in jobs], [('山间小屋\n清晨', 3), ('海边日落', 2)])
+        payload = self.context.submit_background_task.call_args.kwargs['payload']
+        self.context.submit_background_task.assert_called_once()
+        self.assertEqual(payload['ids'], [job['id'] for job in jobs])
+        self.assertEqual(payload['action'], 'create_many')
+        self.assertIn('已保存 2 条待处理任务', dialog.status.text())
+        self.assertEqual(dialog.prompt_row(0), ('', ''))
+        self.assertEqual(dialog.prompt.toPlainText(), '保留的单条提示词')
 
     def test_settings_share_host_key_pool_and_preserve_other_providers(self):
         from app_plugins.builtin.image_remix.settings import RemixSettingsPage

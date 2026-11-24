@@ -13,6 +13,19 @@ Ball, BallWorld = module.Ball, module.BallWorld
 
 
 class WeatherBallPhysicsTests(unittest.TestCase):
+    def test_charge_increases_initial_speed_to_a_cap_and_points_inward(self):
+        world = BallWorld()
+        bounds = (0, 0, 300, 180)
+        for held in (.05, .5, 1.2, 5):
+            self.assertTrue(world.spawn(25, 50, bounds, held_seconds=held))
+        tap, partial, full, over = world.balls
+        self.assertEqual((tap.vx, tap.vy), (0, 0))
+        self.assertTrue(0 < partial.vx < full.vx)
+        self.assertTrue(0 < partial.vy < full.vy)
+        self.assertEqual((full.vx, full.vy), (over.vx, over.vy))
+        self.assertTrue(world.spawn(275, 50, bounds, held_seconds=1.2))
+        self.assertEqual((world.balls[-1].vx, world.balls[-1].vy), (-full.vx, full.vy))
+
     def test_downhill_velocity_increases_after_settling(self):
         world = BallWorld(seed=5)
         bounds = (0, 0, 400, 220)

@@ -271,8 +271,8 @@ def register_python_nodes(registry):
         (choice("pretty", "易读缩进", "yes", (("yes", "开启"), ("no", "紧凑"))),))
     add("data", "Python 数据 · 包装值", lambda value: PythonValue.capture(unpack(value)), any_value, data,
         description="把普通值包装成通用 Python 数据；取列表项／字典值后用 str/int/float/bool/list/dict 显式转换。")
-    add("output", "数据输出 · 查看结果", lambda value: value, data, data, scope="detail",
-        description="Detail 数据流程的终点；执行后显示数据结果，不渲染视频、不写文件。普通值先用 Python 数据包装节点连接。")
+    add("output", "数据输出 · 查看结果", lambda value: value, data, data,
+        description="数据流程的终点；Detail 显示一次结果，Line 在结果列表逐行显示。不渲染视频。普通值先用 Python 数据包装节点连接。")
     for kind, name, result in (("text", "str", txt), ("integer", "int", num), ("number", "float", num),
                               ("boolean", "bool", boolean), ("list", "list", lists), ("dict", "dict", dictionaries)):
         def conversion(value, kind=kind):

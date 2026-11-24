@@ -14,6 +14,30 @@ class DailyQuantityDialogTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
+    def test_revision_stays_visible_but_bulk_checkbox_and_overview_exclude_it(self):
+        dialog = DailyQuantityDialog()
+        day = "2026-11-14"
+        base = {"batch_date": day, "batch_slot": "03", "included": True,
+                "sheet": "统计", "category": "甲"}
+        try:
+            dialog.folder_day.setDate(QtCore.QDate.fromString(day, "yyyy-MM-dd"))
+            dialog.show_category_options({"统计": ["甲"]})
+            dialog.show_external_records([
+                dict(base, id="a", drive_file_id="a", file_name="a.mp4", possible_revision=True),
+                dict(base, id="b", drive_file_id="b", file_name="b.mp4", included=False),
+            ], day=day)
+            checkbox = dialog.external_table.item(0, 0)
+            self.assertFalse(checkbox.flags() & QtCore.Qt.ItemFlag.ItemIsUserCheckable)
+            self.assertIn("疑似旧任务修订版，不计数", dialog.external_table.item(0, 7).text())
+            dialog._set_external_inclusion([0, 1], "check")
+            self.assertEqual(checkbox.checkState(), QtCore.Qt.CheckState.Unchecked)
+            self.assertFalse(dialog.external_edits()[0]["included"])
+            self.assertTrue(dialog.external_edits()[1]["included"])
+            self.assertEqual(dialog.metric_values["total"].text(), "1")
+            self.assertIn("旧任务修订 1", dialog.summary_heading.text())
+        finally:
+            dialog.close()
+
     def test_review_status_refresh_keeps_unsaved_classification(self):
         dialog = DailyQuantityDialog()
         try:
@@ -48,6 +72,47 @@ class DailyQuantityDialogTests(unittest.TestCase):
             self.assertEqual(dialog.tabs.currentIndex(), dialog.review_tab_index)
             dialog.review_check_button.click()
             self.assertEqual(requests, [True])
+        finally:
+            dialog.close()
+
+    def test_manual_review_bulk_actions_and_passed_remains_reversible(self):
+        dialog = DailyQuantityDialog()
+        try:
+            requests = []
+            dialog.manual_review_requested.connect(lambda ids, state: requests.append((ids, state)))
+            dialog.show_pending_reviews([
+                {"drive_file_id": "a", "file_name": "a.mp4", "status": "pending"},
+                {"drive_file_id": "b", "file_name": "b.mp4", "status": "passed",
+                 "manual_review_status": "passed"},
+            ])
+            self.assertEqual(dialog.tabs.tabText(dialog.review_tab_index), "待审核 · 1")
+            self.assertEqual(dialog.review_queue.item(1, 2).text(), "已通过（人工）")
+            dialog.review_queue.selectAll()
+            self.assertTrue(dialog.manual_review_button.isEnabled())
+            menu = dialog._manual_review_menu(QtWidgets.QMenu(dialog), dialog._selected_review_ids())
+            menu.actions()[0].trigger()
+            menu.actions()[-1].trigger()
+            self.assertEqual([(set(ids), status) for ids, status in requests],
+                             [({"a", "b"}, "passed"), ({"a", "b"}, None)])
+        finally:
+            dialog.close()
+
+    def test_cloud_refresh_does_not_override_visible_manual_review(self):
+        dialog = DailyQuantityDialog()
+        try:
+            dialog.show_external_records([{
+                "id": "review-1", "drive_file_id": "x", "file_name": "a.mp4",
+                "batch_date": "2026-09-26", "batch_slot": "02", "review_path": True,
+                "review_status": "needs_changes", "manual_review_status": "needs_changes",
+            }])
+            state = dialog.external_table.item(0, 7)
+            with patch("app_plugins.builtin.task_delivery_daily_quantity.read_review_history",
+                       return_value={"items": {"google:x": {"status": "passed"}}}):
+                dialog.refresh_review_statuses()
+                self.assertIn("人工审核：需修改", state.text())
+                dialog.refresh_review_statuses(ids={"x"}, manual_status=None)
+                self.assertIn("已通过", state.text())
+                self.assertNotIn("人工", state.text())
         finally:
             dialog.close()
 

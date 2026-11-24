@@ -7,6 +7,8 @@ import subprocess
 import threading
 import time
 import traceback
+from functools import partial
+from weakref import WeakMethod
 from model.BackgroundTasks import BackgroundTaskHandle
 from .background import batch_resources, execute_batch, run_batch_video_job
 
@@ -1708,12 +1710,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
                 self.render_queue_panel.timing.begin(profile_id, ids)
                 self._render_progress[profile_id] = dict.fromkeys(ids, 0)
                 self._render_stages[profile_id] = dict.fromkeys(ids, '排队中')
-                handle.itemProgress.connect(lambda job_id, value, p=profile_id: self._host_item_progress(p, job_id, value))
-                handle.itemStage.connect(lambda job_id, stage, p=profile_id: self._host_item_stage(p, job_id, stage))
-                handle.progressChanged.connect(lambda message, value, p=profile_id: self._host_batch_progress(p, message, value))
-                handle.completed.connect(lambda result, h=handle, p=profile_id: self._host_batch_result(h, p, result))
-                handle.failed.connect(lambda message, p=profile_id, h=handle: self._host_batch_failed(p, message, handle=h))
-                handle.finished.connect(lambda p=profile_id, h=handle, q=plan: self._host_render_finished(p, h, q))
+                self._connect_host_render(handle, profile_id, plan)
             except Exception as error:
                 if 'handle' in locals():
                     handle.requestInterruption()
@@ -1824,6 +1821,25 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             if value is not None:
                 self.progress_bar.setValue(value)
 
+    def _connect_host_render(self, handle, profile_id, plan):
+        # History retains terminal handles after the editor has been replaced.
+        # No task signal should keep the old editor alive.
+        def connect(signal, method, *prefix, **kwargs):
+            reference = WeakMethod(method)
+
+            def notify(*args):
+                if callback := reference():
+                    callback(*prefix, *args, **kwargs)
+
+            signal.connect(notify)
+
+        connect(handle.itemProgress, self._host_item_progress, profile_id)
+        connect(handle.itemStage, self._host_item_stage, profile_id)
+        connect(handle.progressChanged, self._host_batch_progress, profile_id)
+        connect(handle.completed, self._host_batch_result, handle, profile_id)
+        connect(handle.failed, self._host_batch_failed, profile_id, handle=handle)
+        connect(handle.finished, self._host_render_finished, profile_id, handle, plan)
+
     def _host_batch_result(self, handle, profile_id, result):
         self.render_queue_panel.timing.finish(profile_id, result)
         if profile_id == self.state['active_profile']:
@@ -1838,9 +1854,10 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         if result.get('failed') or result.get('error'):
             from .export_results_ui import show_export_warning
             name=next((p['name'] for p in self.state['profiles'] if p['id']==profile_id),profile_id)
-            handle.set_result_handler(lambda:show_export_warning(self,result,profile=name),pending=True)
+            handle.set_result_handler(partial(show_export_warning, self.parentWidget(), result, profile=name),
+                                      pending=True)
             return
-        handle.set_result_handler(lambda: QtWidgets.QMessageBox.information(self, "文案视频导出结果",
+        handle.set_result_handler(partial(QtWidgets.QMessageBox.information, self.parentWidget(), "文案视频导出结果",
             f"完成 {result['completed']} 个，需处理 {result['failed']} 个。\n" +
             "\n".join(result.get("failures", []) + result.get("paths", []))),
             pending=bool(result.get("failed") or result.get("error")))
@@ -1856,7 +1873,8 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         show_action_error(self,'后台渲染失败',message,profile=name if profile_id!=self.state['active_profile'] else '')
         if handle is not None:
             handle._batch_failure_notified=True
-            handle.set_result_handler(lambda:show_action_error(self,'后台渲染失败',message,profile=name),pending=True)
+            handle.set_result_handler(partial(show_action_error, self.parentWidget(), '后台渲染失败', message, profile=name),
+                                      pending=True)
 
     def _host_render_finished(self, profile_id, handle, plan):
         self.render_queue_panel.timing.finish(profile_id)
@@ -1934,6 +1952,20 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
                     self.preview_worker, self.overlay_worker, self.playback_worker))
                 or isinstance(self._batch_after_preview, dict)
                 or self.text_import_dialog is not None and self.text_import_dialog.worker is not None)
+
+    def reload_status(self):
+        # Unlike is_batch_busy(), inspect every profile, not just the one on
+        # screen. Never call a method that stops, hides or saves work here.
+        if self._host_plans or self.worker is not None or self.has_local_work():
+            return False, "文案视频仍在渲染、载入素材或收尾，请等结束后再重载。没有取消任务。"
+        if getattr(self, "_close_save_failed", False):
+            return False, "文案视频的修改尚未成功保存，请先重新保存并关闭窗口。"
+        if not self.isHidden() or any(not window.isHidden() for window in self.findChildren(QtWidgets.QDialog)):
+            return False, "请先正常关闭文案视频窗口及其子窗口，再重载插件。"
+        if any(timer.isActive() for timer in (self.edit_timer, self.render_settings_timer,
+                                              self.geometry_preview_timer, self.animation_preview_timer)):
+            return False, "正在保存文案视频设置或收尾，请等结束后再重载。"
+        return True, ""
 
     def _set_work_controls(self, busy):
         was_read_only = self.jobs.read_only

@@ -109,12 +109,14 @@ class InventoryMergeTests(unittest.TestCase):
                 dialog = self.plugin.dialog
                 menu = dialog.layout().menuBar().actions()[0].menu()
                 self.assertEqual(menu.title(), "素材工具")
-                self.assertEqual([action.text() for action in menu.actions()], ["素材整理…", "图片/视频素材分类…"])
+                self.assertEqual([action.text() for action in menu.actions()],
+                                 ["素材整理…", "图片/视频素材分类…", "图片转换与黑字审核…"])
                 for action in menu.actions():
                     action.trigger()
                 self.app.processEvents()
                 self.assertTrue(tools.organizer.dialog.isVisible())
                 self.assertTrue(tools.classifier.dialog.isVisible())
+                self.assertTrue(tools.images.isVisible())
                 self.assertIsNone(tools.organizer.dialog.worker)
                 self.assertIsNone(tools.classifier.dialog.worker)
                 tools.organizer.dialog.hide()

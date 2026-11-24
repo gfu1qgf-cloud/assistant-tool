@@ -1,17 +1,18 @@
 """GUI-owned local video search; heavyweight indexing uses host jobs."""
 import logging
+import os
 from pathlib import Path
 import time
 from qt_compat import QtCore, QtGui, QtWidgets
 from model.BackgroundTasks import directory_resource
-from model.InventoryManager import InventoryStore
-from model.MediaPlayback import FfplayReviewSurface
+from model.MediaPlayback import QtMediaReviewSurface
 from model.QtThreadLifecycle import connect_thread_finished
 from model.image_retrieval.encoder import ChineseImageEncoder, MODEL_SPECS, combine_search_vectors
-from model.video_retrieval.frames import resolve_tools
-from model.video_retrieval.index import VideoSearchIndex
+from PYUI.playback_controls import PlaybackControls
+from model.AppDataStorage import application_storage
+from model.video_retrieval.index import DELETED_VIDEOS_FOLDER, VideoSearchIndex
 from .settings import VideoSettingsPage, normalize_video_settings
-from .video_jobs import run_video_index_job
+from .video_jobs import run_video_delete_job, run_video_index_job
 
 log = logging.getLogger(__name__)
 
@@ -97,9 +98,14 @@ class VideoSearchPanel(QtWidgets.QWidget):
         self.context = context; self.settings = normalize_video_settings(settings)
         self.encoder = encoder or ChineseImageEncoder(self.settings['model'])
         self.index = index or VideoSearchIndex(model_key=self.settings['model'])
-        self.store = store or InventoryStore()
+        # Accept the old constructor argument without creating or reading an
+        # inventory store. Only manually configured video roots are scanned.
         self.worker = None; self._shutting_down = False; self._pending_settings = None
-        self._rows = []; self._shown = 0; self._errors = []; self._preview_duration = 0
+        self._delete_reported = False
+        self._rows = []; self._shown = 0; self._errors = []
+        self._preview_path = None
+        self._preview_duration = 0
+        self._preview_at_end = False
         layout = QtWidgets.QVBoxLayout(self)
         note = QtWidgets.QLabel('中文描述或参考图片搜索视频画面，命中帧可直接预览。首次建立索引后，搜索不重新扫描视频。原文件只读。')
         note.setWordWrap(True); layout.addWidget(note)
@@ -131,26 +137,39 @@ class VideoSearchPanel(QtWidgets.QWidget):
         self.results = Results(); self.results.itemDoubleClicked.connect(lambda _item: self.preview_selected())
         self.results.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.results.customContextMenuRequested.connect(self.context_menu); self.splitter.addWidget(self.results)
+        self.delete_shortcut = QtGui.QShortcut(QtGui.QKeySequence('Delete'), self.results)
+        self.delete_shortcut.setContext(QtCore.Qt.ShortcutContext.WidgetShortcut)
+        self.delete_shortcut.activated.connect(self.delete_selected)
         preview = QtWidgets.QWidget(); preview_layout = QtWidgets.QVBoxLayout(preview)
-        self.player = FfplayReviewSurface(parent=preview); preview_layout.addWidget(self.player, 1)
-        if hasattr(self.player.backend, 'placeholder'):
-            self.player.backend.placeholder.setText('双击结果，从命中位置预览视频')
-        self.preview_info = QtWidgets.QLabel('双击结果：从命中位置播放'); self.preview_info.setWordWrap(True)
-        preview_layout.addWidget(self.preview_info)
-        self.seek = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal); self.seek.setRange(0, 1000)
-        self.seek.setEnabled(False); self.seek.sliderReleased.connect(self.seek_preview); preview_layout.addWidget(self.seek)
+        self.player = QtMediaReviewSurface(parent=preview, preload_enabled=False)
+        preview_layout.addWidget(self.player, 1)
+        self.player.backend.placeholder.setText('双击结果，从命中位置预览视频')
+        self.playback_controls = PlaybackControls(preview)
+        self.playback_controls.playRequested.connect(self._play_preview)
+        self.playback_controls.pauseRequested.connect(self.player.pause)
+        self.playback_controls.seekRequested.connect(self.seek_preview)
+        self.playback_controls.volumeChanged.connect(self._apply_preview_audio)
+        self.playback_controls.mutedChanged.connect(self._apply_preview_audio)
         self.player.positionChanged.connect(self._position_changed)
+        self.player.playingChanged.connect(self.playback_controls.set_playing)
+        preview_layout.addWidget(self.playback_controls)
         self.status = QtWidgets.QLabel('请先设置视频库，再建立索引。可多选拖入达芬奇，不移动原视频。')
         self.player.errorOccurred.connect(lambda message: self.status.setText('预览：' + message))
-        row = QtWidgets.QHBoxLayout()
-        for title, callback in (('播放', self.player.play), ('暂停', lambda: self.player.pause()), ('停止', self.stop_preview)):
-            button = QtWidgets.QPushButton(title); button.clicked.connect(callback); row.addWidget(button)
-        preview_layout.addLayout(row); self.splitter.addWidget(preview)
+        self.splitter.addWidget(preview)
         self.splitter.setSizes([740, 340]); layout.addWidget(self.splitter, 1)
         row = QtWidgets.QHBoxLayout()
         self.more = QtWidgets.QPushButton('加载更多'); self.more.clicked.connect(self.append_page); self.more.hide(); row.addWidget(self.more)
-        self.details_button = QtWidgets.QPushButton('查看索引失败详情'); self.details_button.clicked.connect(self.show_errors)
-        self.details_button.hide(); row.addWidget(self.details_button); row.addStretch(); layout.addLayout(row)
+        self.details_button = QtWidgets.QPushButton('查看失败详情'); self.details_button.clicked.connect(self.show_errors)
+        self.details_button.hide(); row.addWidget(self.details_button); row.addStretch()
+        self.delete_button = QtWidgets.QPushButton('删除选中视频…')
+        self.delete_button.clicked.connect(self.delete_selected)
+        self.results.itemSelectionChanged.connect(self._update_delete_button)
+        self._update_delete_button()
+        row.addWidget(self.delete_button)
+        self.deleted_folder_button = QtWidgets.QPushButton('打开已删除文件夹')
+        self.deleted_folder_button.clicked.connect(self.open_deleted_folder)
+        row.addWidget(self.deleted_folder_button)
+        layout.addLayout(row)
         self.status.setWordWrap(True); layout.addWidget(self.status); self.refresh_count()
 
     def refresh_count(self):
@@ -159,12 +178,15 @@ class VideoSearchPanel(QtWidgets.QWidget):
     def update_settings(self, settings):
         settings = normalize_video_settings(settings)
         if self.is_busy(): self._pending_settings = settings; return
-        if settings['model'] != self.settings['model']:
+        roots_changed = settings['library_roots'] != self.settings['library_roots']
+        model_changed = settings['model'] != self.settings['model']
+        if model_changed:
             self.encoder.release(); self.index.release()
             self.encoder = ChineseImageEncoder(settings['model']); self.index = VideoSearchIndex(model_key=settings['model'])
-            self.show_results([])
         self.settings = settings; blocker = QtCore.QSignalBlocker(self.model)
         self.model.setCurrentIndex(self.model.findData(settings['model'])); del blocker
+        if model_changed or roots_changed:
+            self.show_results([])
         self.refresh_count()
 
     def _model_changed(self):
@@ -191,20 +213,15 @@ class VideoSearchPanel(QtWidgets.QWidget):
             f"需要下载 {spec['label']}（{spec['download']}）。与搜图共用缓存，不会上传素材。继续吗？") == QtWidgets.QMessageBox.StandardButton.Yes
 
     def _roots(self):
-        roots = list(self.settings['library_roots'])
-        if self.settings['include_inventory']:
-            state = self.store.load()
-            roots += [str(item['path']) for item in state.get('materials', []) if item.get('path')]
-            for item in state.get('people', []):
-                path = item.get('material_path') or (str(Path(item['path']) / '素材') if item.get('path') else '')
-                if path: roots.append(str(path))
-        return list(dict.fromkeys(roots))
+        return list(self.settings['library_roots'])
 
     def update_index(self):
         if self.is_busy() or self._shutting_down: return
         try:
             roots = self._roots()
-            if not roots: raise ValueError('没有视频库。请点击“视频库 / 索引设置…”添加目录，或在库存中添加素材。')
+            if not roots:
+                self.status.setText('尚未添加视频目录。请点击“视频库 / 索引设置…”添加要扫描的文件夹。')
+                return
             if not self._confirm_model(): return
             payload = {'roots': roots, 'settings': dict(self.settings), 'index_root': str(self.index.root)}
             self.worker = self.context.submit_background_task(title='智能搜索 · 更新视频索引', runner=run_video_index_job,
@@ -236,6 +253,10 @@ class VideoSearchPanel(QtWidgets.QWidget):
     def search(self):
         if self.is_busy() or self._shutting_down: return
         query, reference = self.query.text().strip(), self.reference.text().strip()
+        roots = self._roots()
+        if not roots:
+            self.status.setText('请在“视频库 / 索引设置…”中添加要搜索的文件夹。')
+            return
         try:
             if not query and not reference: raise ValueError('请输入描述，或拖入参考图片。')
             if not self.index.count()[0]: raise ValueError('当前模型尚无视频索引，请先建立 / 更新索引。')
@@ -244,7 +265,7 @@ class VideoSearchPanel(QtWidgets.QWidget):
             def task():
                 started = time.monotonic(); text_vector = encoder.text(query) if query else None
                 vector = combine_search_vectors(encoder.image(reference), text_vector, .35) if reference else text_vector
-                return index.search(vector, encoder.model_id), time.monotonic() - started
+                return index.search(vector, encoder.model_id, allowed_roots=roots), time.monotonic() - started
             self.worker = QueryWorker(task, self)
             self.worker.completed.connect(self._searched); self.worker.failed.connect(self.failed)
             connect_thread_finished(self.worker, self, 'worker', self._finished, pass_thread=True)
@@ -273,37 +294,171 @@ class VideoSearchPanel(QtWidgets.QWidget):
         return item.data(QtCore.Qt.ItemDataRole.UserRole) if item is not None else None
 
     def preview_selected(self, seconds=None):
+        if self.is_busy():
+            return
         # QAction.triggered supplies a bool, not a timestamp.
         if isinstance(seconds, bool): seconds = None
         row = self.selected()
         if not row: return
         try:
             if not Path(row['path']).is_file(): raise FileNotFoundError('原视频已移走，请更新索引。')
-            self._preview_duration = row['duration']; self._preview_path = row['path']
-            ffmpeg, _ = resolve_tools(self.settings['ffmpeg_path']); self.player.configure_ffplay(ffmpeg)
-            self.player.prepare(row['path'], 0, row['duration'], row['seconds'] if seconds is None else seconds)
-            self.player.play(); self.seek.setEnabled(True)
+            self._preview_duration = row['duration']
+            self._preview_path = row['path']
+            self._preview_at_end = False
+            position = row['seconds'] if seconds is None else seconds
+            self.playback_controls.set_media(round(self._preview_duration * 1000), round(position * 1000))
+            self._apply_preview_audio()
+            self.player.prepare(self._preview_path, 0, self._preview_duration, position)
+            self.player.play()
         except Exception as error:
             log.exception('视频结果预览失败'); self.failed(str(error))
 
     def _position_changed(self, seconds):
-        if self._preview_duration:
-            if not self.seek.isSliderDown(): self.seek.setValue(int(seconds / self._preview_duration * 1000))
-            self.preview_info.setText(f'{time_label(seconds)} / {time_label(self._preview_duration)}')
+        position = self._preview_duration if self._preview_at_end else seconds
+        self.playback_controls.set_position(round(position * 1000))
 
-    def seek_preview(self):
-        if self._preview_duration:
-            self.player.prepare(self._preview_path, 0, self._preview_duration, self.seek.value() / 1000 * self._preview_duration)
+    def _apply_preview_audio(self, *_):
+        controls = self.playback_controls
+        self.player.set_monitor_audio(controls.volume_percent / 100, controls.muted)
+
+    def _play_preview(self):
+        if self._preview_at_end:
+            self.seek_preview(0)
+        self.player.play()
+
+    def seek_preview(self, position_ms):
+        if not self._preview_path:
+            return
+        was_playing = self.player.is_playing()
+        self._preview_at_end = position_ms >= round(self._preview_duration * 1000)
+        position = position_ms / 1000
+        if self._preview_at_end:
+            # Decode just inside the clip while displaying its logical end.
+            self.player.pause()
+            position = max(0, self._preview_duration - .04)
+        self.player.prepare(self._preview_path, 0, self._preview_duration, position)
+        if was_playing and not self._preview_at_end:
             self.player.play()
 
     def stop_preview(self):
-        self.player.stop()
+        self._preview_path = None
+        self._preview_duration = 0
+        self._preview_at_end = False
+        self.player.reset_source()
+        self.player.backend.placeholder.setText('双击结果，从命中位置预览视频')
+        self.playback_controls.reset()
+
+    def _update_delete_button(self):
+        self.delete_button.setEnabled(not self.is_busy() and bool(self.results.selectedItems()))
+
+    def delete_selected(self):
+        if self.is_busy() or self._shutting_down:
+            return
+        files = {}
+        for item in self.results.selectedItems():
+            result = item.data(QtCore.Qt.ItemDataRole.UserRole)
+            files[result['path']] = (result['size'], result['mtime_ns'])
+        if not files:
+            return
+        roots = self._roots()
+        if not roots:
+            self.status.setText('请在“视频库 / 索引设置…”中添加视频文件夹。')
+            return
+        buttons = QtWidgets.QMessageBox.StandardButton
+        confirm = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Warning, '确认删除原视频',
+            f'删除选中的 {len(files)} 个原视频？', buttons.Yes | buttons.Cancel, self)
+        confirm.setInformativeText(
+            f'可恢复删除会移入原视频库下的“{DELETED_VIDEOS_FOLDER}”。\n'
+            '永久删除会删除原文件，无法撤销。')
+        confirm.setDetailedText('\n'.join(files))
+        confirm.button(buttons.Yes).setText('移入保留文件夹（可恢复）')
+        confirm.button(buttons.Cancel).setText('取消')
+        permanent_button = confirm.addButton('永久删除（不可恢复）', QtWidgets.QMessageBox.ButtonRole.DestructiveRole)
+        confirm.setDefaultButton(buttons.Cancel)
+        confirm.setEscapeButton(buttons.Cancel)
+        confirm.exec()
+        clicked = confirm.clickedButton()
+        permanent = clicked is permanent_button
+        if not permanent and clicked is not confirm.button(buttons.Yes):
+            return
+        if self.is_busy() or self._shutting_down or roots != self._roots():
+            return
+        if self._preview_path in files:
+            self.stop_preview()
+        try:
+            self._delete_reported = False
+            self.worker = self.context.submit_background_task(title='智能搜索 · 删除选中视频',
+                runner=run_video_delete_job, kind='io', execution='parallel',
+                resources=(directory_resource(self.index.root),), retryable=False,
+                payload={'files': files, 'roots': roots, 'index_root': str(self.index.root),
+                         'permanent': permanent})
+            self.worker.progressChanged.connect(self._progress)
+            self.worker.completed.connect(self._deleted)
+            self.worker.failed.connect(self._delete_failed)
+            self.worker.finished.connect(self._finished)
+            self.set_busy(True)
+            self.status.setText('正在处理选中的视频…')
+        except Exception as error:
+            log.exception('视频删除任务提交失败')
+            self.failed(str(error))
+
+    def _deleted(self, result):
+        self._delete_reported = True
+        deleted = {os.path.normcase(path) for path in result['deleted']}
+        if deleted:
+            self.index.release()
+            self.show_results([row for row in self._rows if os.path.normcase(row['path']) not in deleted])
+            self.refresh_count()
+        if result['permanent']:
+            message = f'已永久删除 {len(deleted)} 个视频。'
+        else:
+            message = f'已将 {len(deleted)} 个视频移入保留文件夹。'
+        if result['cancelled']:
+            message += ' 已停止处理。'
+        if result['failure_reasons']:
+            message += f" {len(result['failure_reasons'])} 个失败：{result['failure_reasons'][0]}"
+        if result.get('index_error'):
+            message += ' 部分索引更新失败，请手动更新索引。'
+        self._errors = result['failures']
+        self.details_button.setVisible(bool(self._errors))
+        self.status.setText(message)
+
+    def _delete_failed(self, message):
+        # A canceled host job can still deliver a result for processed files.
+        if not self._delete_reported:
+            self.failed(message)
+
+    def open_deleted_folder(self):
+        storage = application_storage()
+        folders = {}
+        for raw in self._roots():
+            try:
+                root = storage.check(Path(raw).expanduser()).resolve()
+                folder = storage.check(root / DELETED_VIDEOS_FOLDER)
+                if folder.is_dir() and folder.resolve() == folder:
+                    folders[folder] = str(root)
+            except (OSError, RuntimeError, ValueError):
+                continue
+        if not folders:
+            self.status.setText('当前视频库尚无可打开的已删除视频文件夹。')
+            return
+        if len(folders) == 1:
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(next(iter(folders)))))
+            return
+        menu = QtWidgets.QMenu(self)
+        for folder, root in folders.items():
+            menu.addAction(root, lambda _checked=False, path=folder:
+                QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(path))))
+        button = self.deleted_folder_button
+        menu.exec(button.mapToGlobal(QtCore.QPoint(0, button.height())))
 
     def context_menu(self, position):
         item = self.results.itemAt(position)
         if item is None: return
         self.results.setCurrentItem(item, QtCore.QItemSelectionModel.SelectionFlag.NoUpdate)
-        if not item.isSelected(): item.setSelected(True)
+        if not item.isSelected():
+            self.results.clearSelection()
+            item.setSelected(True)
         row = item.data(QtCore.Qt.ItemDataRole.UserRole); menu = QtWidgets.QMenu(self)
         menu.addAction('从命中处预览', self.preview_selected); hits = menu.addMenu('其他命中位置')
         for hit in row['hits']:
@@ -313,10 +468,12 @@ class VideoSearchPanel(QtWidgets.QWidget):
         menu.addAction('复制文件名', lambda: QtWidgets.QApplication.clipboard().setText(Path(row['path']).name))
         menu.addAction('复制文件路径', lambda: QtWidgets.QApplication.clipboard().setText(row['path']))
         menu.addSeparator(); menu.addAction('全选', self.results.selectAll); menu.addAction('取消选择', self.results.clearSelection)
+        menu.addSeparator()
+        menu.addAction('删除选中视频…', self.delete_selected).setEnabled(not self.is_busy())
         menu.exec(self.results.viewport().mapToGlobal(position))
 
     def show_errors(self):
-        dialog = QtWidgets.QDialog(self); dialog.setWindowTitle('视频索引失败详情'); dialog.resize(740, 420)
+        dialog = QtWidgets.QDialog(self); dialog.setWindowTitle('视频搜索操作失败详情'); dialog.resize(740, 420)
         layout = QtWidgets.QVBoxLayout(dialog); text = QtWidgets.QPlainTextEdit(); text.setReadOnly(True)
         text.setPlainText('\n\n'.join(self._errors)); layout.addWidget(text); dialog.exec()
 
@@ -327,11 +484,13 @@ class VideoSearchPanel(QtWidgets.QWidget):
 
     def cancel_work(self):
         if self.worker is not None:
-            self.worker.requestInterruption(); self.status.setText('正在取消；已完成的视频索引保留。')
+            self.status.setText('正在停止，已完成的操作会保留。')
+            self.worker.requestInterruption()
 
     def set_busy(self, busy):
         for widget in (self.model, self.settings_button, self.index_button, self.search_button, self.more): widget.setEnabled(not busy)
         self.cancel_button.setEnabled(busy); self.progress.setVisible(busy)
+        self._update_delete_button()
         if busy: self.progress.setRange(0, 0)
 
     def _finished(self, worker=None):

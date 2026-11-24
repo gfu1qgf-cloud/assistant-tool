@@ -1,6 +1,13 @@
 """Graph-wide type unification, not unchecked wildcard connections."""
 
 
+def concrete_types(choices):
+    # An abstract number accepts either concrete numeric kind, not both.
+    if choices <= {"number", "integer", "float"} and len(choices - {"number"}) <= 1:
+        return choices - {"number"} or choices
+    return choices
+
+
 def resolve_port_types(graph, registry):
     """Return effective types and conflicts for (node id, output?, port key)."""
     parents, declared, groups = {}, {}, {}
@@ -54,11 +61,7 @@ def resolve_port_types(graph, registry):
             concrete.setdefault(find(key), set()).add(dtype)
     effective, conflicts = {}, {}
     for key in parents:
-        choices = concrete.get(find(key), set())
-        # Existing generic number ports accept either concrete numeric kind.
-        # Integer and float remain distinct: conversion between them is explicit.
-        if choices <= {"number", "integer", "float"} and len(choices - {"number"}) <= 1:
-            choices = choices - {"number"} or choices
+        choices = concrete_types(concrete.get(find(key), set()))
         effective[key] = next(iter(choices)) if len(choices) == 1 else ""
         if len(choices) > 1:
             conflicts[key] = tuple(sorted(choices))

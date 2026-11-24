@@ -6,12 +6,16 @@ from qt_compat import QtCore, QtGui, QtWidgets
 
 from model.ClipboardHelper import set_internal_clipboard_text
 from model.DailyQuantityStats import (
+    MANUAL_REVIEW_STATES,
+    _review_index,
+    apply_quantity_review,
     effective_batch_slot,
     inspect_daily_quantity,
     preview_external_day,
     reconcile_daily_quantity,
     scan_daily_drive_date,
     scan_external_video_folder,
+    set_daily_quantity_manual_review,
 )
 from model.TaskResultOrganizer import get_upload_batch
 from model.DailyQuantityCopy import auto_write_enabled
@@ -42,16 +46,21 @@ class DailyQuantityThread(QtCore.QThread):
     completed = QtCore.pyqtSignal(object)
     failed = QtCore.pyqtSignal(str)
 
-    def __init__(self, config, root, parent=None, *, manual=False, only_dates=None, cache_only=False):
+    def __init__(self, config, root, parent=None, *, manual=False, only_dates=None, cache_only=False,
+                 review_edit=None):
         super().__init__(parent)
         self.config = dict(config)
         self.root = str(root)
         self.manual = bool(manual)
         self.only_dates = None if only_dates is None else tuple(only_dates)
         self.cache_only = cache_only
+        self.review_edit = review_edit
 
     def run(self):
         try:
+            if self.review_edit is not None:
+                self.completed.emit(set_daily_quantity_manual_review(self.config, self.root, *self.review_edit))
+                return
             if self.cache_only:
                 from model.DailyQuantityStats import cached_daily_quantity_preview
                 self.completed.emit(cached_daily_quantity_preview(self.config,self.root,self.only_dates[0]));return
@@ -124,6 +133,7 @@ class DailyQuantityDialog(QtWidgets.QDialog):
     refresh_requested = QtCore.pyqtSignal()
     refresh_dates_requested = QtCore.pyqtSignal(object)
     review_requirement_requested = QtCore.pyqtSignal(object, object)
+    manual_review_requested = QtCore.pyqtSignal(object, object)
     scan_requested = QtCore.pyqtSignal(str, str, str)
     scan_date_requested = QtCore.pyqtSignal(str)
     view_date_requested = QtCore.pyqtSignal(str)
@@ -147,6 +157,7 @@ class DailyQuantityDialog(QtWidgets.QDialog):
         self._preview_day = ""
         self._show_preview = False
         self._visible_records = []
+        self._pending_review_count = 0
         self._populating_records = False
         self._sync_progress = {}
         self._progress_refresh_failed = False
@@ -181,7 +192,7 @@ class DailyQuantityDialog(QtWidgets.QDialog):
         toolbar.addWidget(self.refresh_button)
         layout.addLayout(toolbar)
         self.auto_write=QtWidgets.QCheckBox('自动填写云端每日数量表（默认关闭）')
-        self.auto_write.setToolTip('关闭后只统计并保存本地填写表；开启后，从下一次统计开始按原规则填写云端数字格。')
+        self.auto_write.setToolTip('关闭后只用本机记录统计和保存，不连接 Google；开启后，从下一次统计开始按原规则填写云端数字格。')
         self.auto_write.toggled.connect(self.auto_write_requested.emit)
         layout.addWidget(self.auto_write)
 
@@ -332,7 +343,7 @@ class DailyQuantityDialog(QtWidgets.QDialog):
             "在清单中核对时段和分类；勾选表示允许计数，审核视频仍须通过审核。"
         )
         source_note.setToolTip(
-            "扫描日期目录只读取清单，不下载。已保存的分类会保留；疑似旧任务修订版默认不计数。"
+            "扫描日期目录只读取清单，不下载。已保存的分类会保留；疑似旧任务修订版不计入当天数量。"
             "右键可批量调整勾选和时段。跨年复用月日目录时，请留意旧视频。"
         )
         source_layout.addWidget(source_note)
@@ -361,9 +372,12 @@ class DailyQuantityDialog(QtWidgets.QDialog):
         self.review_tab_index = self.tabs.addTab(reviews, "待审核")
         review_header = QtWidgets.QHBoxLayout()
         review_header.addWidget(QtWidgets.QLabel(
-            "待审核、需修改和缺少审核记录的视频暂不计数；通过后自动补计到原交付日期。"
+            "待审核、需修改的视频暂不计数。人工标记只更新本地统计，可批量操作或撤销。"
         ), 1)
-        self.review_check_button = QtWidgets.QPushButton("立即检查审核状态")
+        self.manual_review_button = QtWidgets.QPushButton("人工标记")
+        self.manual_review_button.clicked.connect(self._show_manual_review_actions)
+        review_header.addWidget(self.manual_review_button)
+        self.review_check_button = QtWidgets.QPushButton("联网检查审核状态")
         self.review_check_button.clicked.connect(self.review_check_requested.emit)
         review_header.addWidget(self.review_check_button)
         review_layout.addLayout(review_header)
@@ -371,12 +385,17 @@ class DailyQuantityDialog(QtWidgets.QDialog):
         self.review_queue.setHorizontalHeaderLabels(["交付日期/时段", "视频", "审核状态"])
         self.review_queue.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.review_queue.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        self.review_queue.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
         self.review_queue.setAlternatingRowColors(True)
         self.review_queue.verticalHeader().setVisible(False)
         self.review_queue.horizontalHeader().setStretchLastSection(True)
         self.review_queue.setColumnWidth(0, 135)
         self.review_queue.setColumnWidth(1, 450)
-        self.review_queue.setToolTip("双击视频可打开网盘链接；通过审核后会自动补计到原交付日期。")
+        self.review_queue.setToolTip("右键可人工标记；双击视频可打开网盘链接。")
+        self.review_queue.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+        self.review_queue.customContextMenuRequested.connect(self._show_review_context_menu)
+        self.manual_review_button.setEnabled(False)
+        self.review_queue.itemSelectionChanged.connect(self._update_manual_review_button)
         self.review_queue.cellDoubleClicked.connect(self._open_pending_review)
         review_layout.addWidget(self.review_queue, 1)
 
@@ -554,36 +573,76 @@ class DailyQuantityDialog(QtWidgets.QDialog):
         self.sheet_url.setText(url)
 
     def show_pending_reviews(self, records):
-        labels = {"pending": "待审核", "needs_changes": "需修改",
+        labels = {**MANUAL_REVIEW_STATES,
                   "untracked": "未找到审核记录"}
+        pending = sum(record.get("status") != "passed" for record in records)
+        self._pending_review_count = pending
+        marked = sum(bool(record.get("manual_review_status")) for record in records)
         self.review_queue.setRowCount(0)
         for record in records:
             row = self.review_queue.rowCount()
             self.review_queue.insertRow(row)
             date_text = "{} / {}".format(record.get("batch_date") or "日期待确认",
                                           effective_batch_slot(record.get("batch_slot")))
-            for col, value in enumerate((date_text, record.get("file_name") or "",
-                                         labels.get(record.get("status"), "待审核"))):
+            status = labels.get(record.get("status"), "待审核")
+            if record.get("manual_review_status"):
+                status += "（人工）"
+            for col, value in enumerate((date_text, record.get("file_name") or "", status)):
                 item = QtWidgets.QTableWidgetItem(str(value))
                 item.setToolTip(str(record.get("drive_link") or ""))
                 color = {
                     "needs_changes": "#FFE3DF",
                     "pending": "#FFF1CF",
                     "untracked": "#EEF2F6",
+                    "passed": "#E2F3E6",
                 }.get(record.get("status"))
                 if color:
                     item.setBackground(QtGui.QColor(color))
                     item.setForeground(QtGui.QColor("#202124"))
                 if col == 1:
                     item.setData(QtCore.Qt.UserRole, str(record.get("drive_link") or ""))
+                    item.setData(QtCore.Qt.ItemDataRole.UserRole + 1, record.get("drive_file_id"))
                 self.review_queue.setItem(row, col, item)
-        self.review_queue_toggle.setText(f"待审核未计数：{len(records)}")
-        self.review_queue_toggle.setToolTip("包括待审核、需修改以及尚未写入审核记录的视频。")
-        self.tabs.setTabText(self.review_tab_index, f"待审核 · {len(records)}")
+        self._update_manual_review_button()
+        self.review_queue_toggle.setText(f"待审核未计数：{pending}" + (f"｜人工标记：{marked}" if marked else ""))
+        self.review_queue_toggle.setToolTip("这里也保留人工标记的已通过视频，方便更改或撤销。")
+        self.tabs.setTabText(self.review_tab_index, f"待审核 · {pending}")
         self.review_queue_toggle.setStyleSheet(
-            "background-color:#FFF1CF;color:#202124;font-weight:bold;" if records else ""
+            "background-color:#FFF1CF;color:#202124;font-weight:bold;" if pending else ""
         )
         self._render_sync_progress()
+
+    def _selected_review_ids(self):
+        return [self.review_queue.item(index.row(), 1).data(QtCore.Qt.ItemDataRole.UserRole + 1)
+                for index in self.review_queue.selectionModel().selectedRows()
+                if self.review_queue.item(index.row(), 1) is not None]
+
+    def _update_manual_review_button(self):
+        self.manual_review_button.setEnabled(self.review_queue.isEnabled() and any(self._selected_review_ids()))
+
+    def _manual_review_menu(self, menu, file_ids):
+        ids = list(dict.fromkeys(value for value in file_ids if value))
+        actions = (("标记为已通过", "passed"), ("标记为需修改", "needs_changes"),
+                   ("标记为待审核", "pending"), ("撤销人工标记（恢复自动判断）", None))
+        for label, state in actions:
+            action = menu.addAction(label)
+            action.setEnabled(bool(ids))
+            action.triggered.connect(lambda _checked=False, value=state: self.manual_review_requested.emit(ids, value))
+        return menu
+
+    def _show_manual_review_actions(self):
+        menu = self._manual_review_menu(QtWidgets.QMenu(self), self._selected_review_ids())
+        menu.exec(self.manual_review_button.mapToGlobal(self.manual_review_button.rect().bottomLeft()))
+
+    def _show_review_context_menu(self, position):
+        table = self.review_queue
+        index = table.indexAt(position)
+        if not index.isValid():
+            return
+        if not table.selectionModel().isRowSelected(index.row()):
+            table.selectRow(index.row())
+        menu = self._manual_review_menu(QtWidgets.QMenu(self), self._selected_review_ids())
+        menu.exec(table.viewport().mapToGlobal(position))
 
     def _open_pending_review(self, row, _column):
         item = self.review_queue.item(row, 1)
@@ -660,6 +719,10 @@ class DailyQuantityDialog(QtWidgets.QDialog):
                 include.setCheckState(QtCore.Qt.Unchecked)
                 include.setFlags(include.flags() & ~QtCore.Qt.ItemIsUserCheckable)
                 include.setToolTip("已明确忽略，不参与计数。请使用右键恢复，不能直接勾选。")
+            elif record.get("possible_revision"):
+                include.setCheckState(QtCore.Qt.Unchecked)
+                include.setFlags(include.flags() & ~QtCore.Qt.ItemIsUserCheckable)
+                include.setToolTip("疑似旧任务修订版，只保留清单记录，不计入当天数量。")
             self.external_table.setItem(row, 0, include)
             for col, key in ((1, "folder_name"), (2, "file_name"), (3, "batch_date")):
                 display = record.get("relative_path") if col == 2 else record.get(key)
@@ -730,17 +793,12 @@ class DailyQuantityDialog(QtWidgets.QDialog):
                 state += " · 已移出日期目录，停计"
             if record.get("outside_daily_scan"):
                 state += " · 不在日期目录，停计"
-            if record.get('review_required', record.get("review_path")):
-                state += " · 审核暂存"
-                state += {
-                    "passed": " · 已通过", "needs_changes": " · 需修改",
-                    "pending": " · 待审核", "untracked": " · 未找到审核记录",
-                }.get(record.get("review_status"), " · 待审核")
-                if record.get("review_status") != "passed":
-                    state += " · 暂不计数"
-            if record.get('review_required_override') is False:
+            review = self._review_badges(record)
+            if review:
+                state += " · " + " · ".join(review)
+            if not record.get("manual_review_status") and record.get('review_required_override') is False:
                 state += ' · 人工设为无需审核'
-            elif record.get('review_required_override') is True:
+            elif not record.get("manual_review_status") and record.get('review_required_override') is True:
                 state += ' · 人工设为需要审核'
             if str(record.get("batch_slot") or "").strip() in {"", "00"}:
                 state += " · 默认时段 03"
@@ -749,7 +807,7 @@ class DailyQuantityDialog(QtWidgets.QDialog):
             if record.get("possible_duplicate"):
                 state += " · 疑似重复"
             if record.get("possible_revision"):
-                state += " · 疑似旧任务修订版"
+                state += " · 疑似旧任务修订版，不计数"
             if record.get("classification_issue"):
                 state += " · " + record["classification_issue"]
             if record.get("quantity_ignored"):
@@ -801,7 +859,7 @@ class DailyQuantityDialog(QtWidgets.QDialog):
         record = self._visible_records[row]
         slot = effective_batch_slot(self._combo_value(row, 4))
         blocked = any(record.get(flag) for flag in (
-            "possible_revision", "missing_from_daily", "outside_daily_scan"
+            "possible_revision", "quantity_ignored", "missing_from_daily", "outside_daily_scan"
         ))
         include.setCheckState(
             QtCore.Qt.Checked if slot in {"01", "02", "03"} and not blocked else QtCore.Qt.Unchecked
@@ -823,33 +881,50 @@ class DailyQuantityDialog(QtWidgets.QDialog):
             suffixes.append("默认时段 03")
         item.setText(state + (" · " + " · ".join(suffixes) if suffixes else ""))
 
-    def refresh_review_statuses(self):
+    @staticmethod
+    def _review_badges(record):
+        if not record.get("review_required", record.get("review_path")):
+            return []
+        status = record.get("review_status")
+        label = MANUAL_REVIEW_STATES.get(status, "未找到审核记录" if status == "untracked" else "待审核")
+        if record.get("manual_review_status"):
+            label = "人工审核：" + label
+        labels = ["审核暂存", label] if record.get("review_path") else [label]
+        if status != "passed":
+            labels.append("暂不计数")
+        return labels
+
+    def refresh_review_statuses(self, *, ids=None, manual_status=None):
         """Update visible review states without discarding unsaved classifications."""
-        history = read_review_history().get("items", {})
-        labels = {"passed": "已通过", "needs_changes": "需修改", "pending": "待审核",
-                  "untracked": "未找到审核记录"}
+        statuses = _review_index(read_review_history())
+        labels = {"审核暂存", "暂不计数", "未找到审核记录", "人工设为无需审核", "人工设为需要审核",
+                  *MANUAL_REVIEW_STATES.values()}
         changed = False
         for row, record in enumerate(self._visible_records):
-            if not record.get('review_required', record.get("review_path")):
+            if ids is not None and str(record.get("drive_file_id") or "") not in ids:
                 continue
-            key = "google:" + str(record.get("drive_file_id") or "")
-            status = str(history.get(key, {}).get("status") or "untracked")
-            if status == record.get("review_status"):
+            before = self._review_badges(record)
+            if ids is not None:
+                if manual_status is None:
+                    record.pop("manual_review_status", None)
+                else:
+                    record["manual_review_status"] = manual_status
+            apply_quantity_review(record, statuses)
+            after = self._review_badges(record)
+            if before == after:
                 continue
             changed = True
-            record["review_status"] = status
             item = self.external_table.item(row, 7)
             if item is None:
                 continue
             parts = [part for part in str(item.data(QtCore.Qt.UserRole) or "").split(" · ")
-                     if part and part not in labels.values() and part != "暂不计数"]
-            if status in labels:
-                parts.append(labels[status])
-            if status != "passed":
-                parts.append("暂不计数")
+                     if part and part not in labels and not part.startswith("人工审核：")]
+            parts.extend(after)
+            if not record.get("manual_review_status") and type(record.get("review_required_override")) is bool:
+                parts.append("人工设为需要审核" if record["review_required_override"] else "人工设为无需审核")
             item.setData(QtCore.Qt.UserRole, " · ".join(parts))
             self._update_row_status(row)
-        if changed:
+        if changed and ids is None:
             self._refresh_inventory_preview()
 
     def external_edits(self):
@@ -991,6 +1066,7 @@ class DailyQuantityDialog(QtWidgets.QDialog):
         select_all.setEnabled(bool(self.external_table.rowCount()))
         review_menu = menu.addMenu('是否需要审核（选中视频）')
         selected_ids = [str(self._visible_records[row].get('drive_file_id') or '') for row in rows]
+        self._manual_review_menu(menu.addMenu("人工标记审核结果"), selected_ids)
         for label, required in (('设为无需审核…', False), ('设为需要审核…', True), ('恢复自动判断…', None)):
             action = review_menu.addAction(label)
             action.setEnabled(any(selected_ids))
@@ -1071,12 +1147,15 @@ class DailyQuantityDialog(QtWidgets.QDialog):
             self.folder_status.setText("所选视频没有可复制的文件名或网盘链接。")
 
     def _set_external_inclusion(self, rows, mode):
-        changed = skipped = 0
+        changed = skipped = revisions = 0
         for row in rows:
             item = self.external_table.item(row, 0)
             raw_slot = self._combo_value(row, 4)
             slot = effective_batch_slot(raw_slot)
             if item is None:
+                continue
+            if self._visible_records[row].get("possible_revision"):
+                revisions += 1
                 continue
             if self._visible_records[row].get("quantity_ignored"):
                 skipped += 1
@@ -1095,6 +1174,8 @@ class DailyQuantityDialog(QtWidgets.QDialog):
         message = f"已修改 {changed} 条视频的计数状态。"
         if skipped:
             message += f"另有 {skipped} 条已忽略或时段无效，未勾选；已忽略项请先恢复。"
+        if revisions:
+            message += f"另有 {revisions} 条疑似旧任务修订版，不计数。"
         self.folder_status.setText(message + " 点击“保存分类并刷新数量”后生效。")
 
     def _copy_current_list(self):
@@ -1127,8 +1208,11 @@ class DailyQuantityDialog(QtWidgets.QDialog):
         self.auto_write.setEnabled(not busy)
         self.refresh_button.setEnabled(not busy)
         self.save_external_button.setEnabled(not busy)
+        self.review_queue.setEnabled(not busy)
+        self._update_manual_review_button()
         if busy:
-            self.status.setText("正在读取上传历史、本地任务表和 Google 表格…")
+            self.status.setText("正在读取上传历史、本地任务表和 Google 表格…" if self.auto_write.isChecked()
+                                else "正在读取本地上传记录并刷新数量，不连接 Google…")
 
     def status_message(self,message):self.status.setText(message)
 
@@ -1150,9 +1234,38 @@ class DailyQuantityDialog(QtWidgets.QDialog):
         self._inventory_preview=None;self._show_preview=False;self._preview_day='';self._show_daily_summary()
 
     def show_result(self, result):
+        if result.get("cache_stale"):
+            self.copy_panel.results.pop(result["cache_date"], None)
         self.copy_panel.show_result(result)
+        if result.get("write_mode") == "offline_review":
+            days = result["preview_days"]
+            self._daily_counts = [row for row in self._daily_counts if row.get("date") not in days]
+            self._daily_counts.extend(result["daily_counts"])
+            self._overall_count = sum(row["total"] for row in self._daily_counts)
+            self._has_summary = True
+            self._show_preview = False
+            self._show_daily_summary()
+            self.status.setText(f'已保存 {len(result["review_ids"])} 个视频的人工审核标记，'
+                                f'已重算 {len(days)} 天的本地数量；未联网、未写入云端。')
+            warnings = list(dict.fromkeys([*result["warnings"], *(w for p in days.values() for w in p["warnings"])]))
+            self.details.setPlainText("人工审核只用于本地统计，未修改云端审核表或数量。\n\n" + "\n".join(warnings))
+            return
         if result.get('write_mode')=='cache':
             if result.get('cache_date')==self.folder_day.date().toString('yyyy-MM-dd'):
+                day = result["cache_date"]
+                if result.get("cache_stale"):
+                    message = "这天的旧缓存可能混入旧任务修订；请点「保存并刷新数量」重算后再复制。"
+                    self.status.setText(message)
+                    self.copy_panel.note.setText(message)
+                    return
+                preview = result.get("preview_days", {}).get(day, {})
+                if preview.get("offline") and not self.changed_external_edits():
+                    self._daily_counts = [row for row in self._daily_counts if row.get("date") != day]
+                    self._daily_counts.extend(preview["daily_counts"])
+                    self._overall_count = sum(row["total"] for row in self._daily_counts)
+                    self._has_summary = True
+                    self._show_preview = False
+                    self._show_daily_summary()
                 self.status.setText('该日期暂无缓存，请点击“保存并刷新数量”统计一次。' if result.get('cache_miss')
                                     else '已读取该日期缓存；未重新统计、未联网、未改写云端。')
             return
@@ -1169,8 +1282,10 @@ class DailyQuantityDialog(QtWidgets.QDialog):
             self.show_sync_progress(result["sync_progress"])
         self._show_daily_summary()
         if result.get('write_mode')=='local':
-            self.status.setText(f'本地填写表已更新并缓存；已归类{self._overall_count}个视频，云端自动填写关闭。')
-            self.details.setPlainText('本次只生成本地填写表，未改写云端数字。\n\n'+'\n'.join(warnings))
+            self.status.setText(f'本地统计已保存，已归类 {self._overall_count} 个视频；'
+                                + ('未联网、未改写云端。' if result.get("offline") else '未改写云端。'))
+            self.tabs.setTabText(self.settings_tab_index, "设置与记录 · 待处理" if warnings else "设置与记录")
+            self.details.setPlainText('本次只生成本地统计，未改写云端数字。\n\n'+'\n'.join(warnings))
             self.tabs.setCurrentIndex(self.copy_tab_index)
             return
         self.status.setText(
@@ -1227,11 +1342,13 @@ class DailyQuantityDialog(QtWidgets.QDialog):
                 f"{preview['not_counted']} 个未计数；尚未核对谷歌表格"
             )
             suffix = (f"｜已存清单 {preview['total_files']} 条，未计入 {preview['not_counted']} 条"
-                      f"（缺时段 {preview['missing_slot']}、缺分类 {preview['missing_category']}）"
+                      f"（缺时段 {preview['missing_slot']}、缺分类 {preview['missing_category']}"
+                      + (f"、旧任务修订 {preview['excluded_revisions']}" if preview.get("excluded_revisions") else "")
+                      + "）"
                       "；这是本地预览，尚未核对谷歌表格")
-            self.summary_note.setText(
-                "本地清单预览会随勾选、时段和分类变化；点击“保存分类并刷新数量”后核对并同步谷歌表格。"
-            )
+            self.summary_note.setText("本地清单预览会随勾选、时段和分类变化；点击“保存分类并刷新数量”后"
+                                     + ("会核对并同步 Google 表格。" if self.auto_write.isChecked()
+                                        else "只更新本地统计，不连接 Google。"))
         elif self._has_summary:
             rows = [item for item in self._daily_counts if item.get("date") == day]
             suffix = f"｜全部日期总合计 {self._overall_count} 个（上次刷新）"
@@ -1334,8 +1451,8 @@ class DailyQuantityDialog(QtWidgets.QDialog):
         if self._progress_refresh_failed:
             detail = "本次刷新失败；以上保留的是此前成功同步记录。"
         queue = getattr(self, "review_queue", None)
-        if queue is not None and queue.rowCount():
-            detail += f" 另有 {queue.rowCount()} 条待审核未计数。"
+        if queue is not None and self._pending_review_count:
+            detail += f" 另有 {self._pending_review_count} 条待审核未计数。"
         range_note = f"自动/手动同步记录范围 {p.get('first_date', '')} 至 {p.get('latest_date', '')}（{len(dates)} 个日期）；" if dates else ""
         newer = bool(p.get("updated_at") and p.get("updated_at") != manual.get("updated_at"))
         manual_note = "自动同步已有更新，仍需手动刷新核对；不会推进上方日期。" if newer else "自动同步不算手动核对；上方日期仅来自手动刷新。"
