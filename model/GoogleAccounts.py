@@ -554,7 +554,12 @@ def _load_account_service(key, api_version, *, manager, feature=None, required_s
     try: credentials = _credentials(manager, key, feature, required_scopes=required_scopes)
     finally: refresh_lock.release()
     api, version = api_version
-    return build(api, version, http=AuthorizedHttp(credentials, http=httplib2.Http(timeout=30)), cache_discovery=False)
+    transport = httplib2.Http(timeout=30)
+    if api == 'drive':
+        # Drive uses 308 Resume Incomplete for upload progress, often without Location.
+        # Match googleapiclient.http.build_http and let next_chunk handle it.
+        transport.redirect_codes = transport.redirect_codes - {308}
+    return build(api, version, http=AuthorizedHttp(credentials, http=transport), cache_discovery=False)
 
 
 def _credentials(manager, key, feature=None, *, required_scopes=None):
