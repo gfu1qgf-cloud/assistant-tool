@@ -84,6 +84,25 @@ class PlaybackControlsTests(unittest.TestCase):
         self.assertFalse(slider.isEnabled())
         self.assertEqual(self.controls.duration_label.text(), '/ 00:00')
 
+    def test_monitor_controls_emit_only_user_changes_and_retain_settings(self):
+        self.controls.set_media(10_000)
+        volume, muting = [], []
+        self.controls.volumeChanged.connect(volume.append)
+        self.controls.mutedChanged.connect(muting.append)
+        self.controls.set_volume(45)
+        self.controls.set_muted(True)
+        self.assertEqual((volume, muting), ([], []))
+        self.controls.volume_slider.setFocus()
+        QtTest.QTest.keyClick(self.controls.volume_slider, QtCore.Qt.Key.Key_Left)
+        self.assertEqual(volume, [40])
+        self.assertEqual(self.seeks, [])
+        self.controls.mute_button.click()
+        self.assertEqual(muting, [False])
+        self.assertEqual(self.controls.volume_percent, 40)
+        self.controls.reset()
+        self.controls.set_media(9000)
+        self.assertEqual(self.controls.volume_percent, 40)
+
     def test_time_display_for_long_media_and_screenshot(self):
         self.controls.set_media(3_725_000, 65000)
         self.controls.set_playing(True)
@@ -93,5 +112,6 @@ class PlaybackControlsTests(unittest.TestCase):
         screenshot = os.environ.get('LZX_TRANSPORT_SCREENSHOT')
         if screenshot:
             self.controls.set_media(57_000, 26_000)
+            self.controls.set_volume(65)
             self.app.processEvents()
             self.assertTrue(self.controls.grab().save(screenshot))

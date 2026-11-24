@@ -23,6 +23,10 @@ class FakePlayer(QtWidgets.QFrame):
         super().__init__(parent)
         self.playing, self.released = False, False
         self.preparations = []
+        self.monitor_audio = None
+
+    def set_monitor_audio(self, volume, muted):
+        self.monitor_audio = (volume, muted)
 
     def is_playing(self):
         return self.playing
@@ -248,6 +252,15 @@ class PlaybackBlurTests(unittest.TestCase):
             self.assertTrue(player.is_playing())
             controls = dialog.playback_controls
             self.assertTrue(controls.isVisibleTo(dialog))
+            export_settings = dialog.read_settings()
+            revision = dialog.store.current_revision()
+            prepared_count = len(player.preparations)
+            controls.volume_slider.setValue(25)
+            controls.mute_button.click()
+            self.assertEqual(player.monitor_audio, (.25, True))
+            self.assertEqual(dialog.read_settings(), export_settings)
+            self.assertEqual(dialog.store.current_revision(), revision)
+            self.assertEqual(len(player.preparations), prepared_count)
             dialog.seek_preview(4200)
             self.assertEqual(player.preparations[-1][-1],4.2)
             self.assertTrue(player.is_playing())

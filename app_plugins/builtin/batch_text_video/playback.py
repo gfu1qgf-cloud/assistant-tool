@@ -224,6 +224,8 @@ class PlaybackController:
         self.playback_controls.playRequested.connect(self._resume_preview)
         self.playback_controls.pauseRequested.connect(self._pause_preview)
         self.playback_controls.seekRequested.connect(self.seek_preview)
+        self.playback_controls.volumeChanged.connect(self._apply_preview_audio)
+        self.playback_controls.mutedChanged.connect(self._apply_preview_audio)
         layout.addWidget(self.playback_controls)
         self.playback_controls.hide()
         row = QtWidgets.QHBoxLayout()
@@ -363,6 +365,7 @@ class PlaybackController:
                 self.playback_surface.positionChanged.connect(self._playback_position)
                 self.playback_surface.playingChanged.connect(self._playback_playing)
                 self.playback_surface.errorOccurred.connect(self._playback_error)
+                self._apply_preview_audio()
                 self.preview_stack.addWidget(self.playback_surface)
             self._playback_file, self._playback_duration = result["path"], result["duration"]
             self._preview_at_end = False
@@ -412,6 +415,11 @@ class PlaybackController:
             return
         position = self._playback_duration if self._preview_at_end else value
         self.playback_controls.set_position(round(position*1000))
+
+    def _apply_preview_audio(self, *_):
+        if self.playback_surface is not None:
+            controls = self.playback_controls
+            self.playback_surface.set_monitor_audio(controls.volume_percent/100, controls.muted)
 
     def _resume_preview(self):
         if self.playback_surface is None:

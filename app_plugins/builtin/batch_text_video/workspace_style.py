@@ -31,12 +31,6 @@ def install_style(owner):
         widget.setProperty('workspaceLabel', 'muted')
     for widget in (owner.play_preview_button, owner.render_queue_panel.start_button):
         widget.setProperty('workspaceAction', 'primary')
-    for widget in (owner.quick_preview_button, owner.edit_preview_button, owner.quick_export_button,
-                   owner.render_queue_panel.flat.retry, owner.render_queue_panel.flat.stop,
-                   owner.render_queue_panel.flat.jump, owner.render_queue_panel.flat.check_all,
-                   owner.render_queue_panel.flat.clear_all, owner.render_queue_panel.flat.delete,
-                   owner.render_queue_panel.flat.uncheck):
-        widget.setProperty('workspaceAction', 'secondary')
     for widget in (owner.render_queue_panel.table, owner.render_queue_panel.flat.table, owner.jobs):
         widget.setProperty('workspaceTable', True)
         widget.setShowGrid(False)
@@ -46,15 +40,12 @@ def install_style(owner):
         QMenuBar, QMenu, QAbstractItemView {{ background: {surface}; color: {text}; }}
         QMenuBar::item:selected, QMenu::item:selected {{ background: {selected}; }}
         QLabel, QCheckBox, QGroupBox {{ color: {text}; }}
-        QLineEdit, QPlainTextEdit, QAbstractSpinBox, QComboBox {{
+        QLineEdit, QPlainTextEdit, QAbstractSpinBox {{
             background: {surface}; color: {text}; selection-background-color: {selected};
             selection-color: {text}; border: 1px solid {border};
         }}
-        QLineEdit:disabled, QPlainTextEdit:disabled, QAbstractSpinBox:disabled, QComboBox:disabled {{
+        QLineEdit:disabled, QPlainTextEdit:disabled, QAbstractSpinBox:disabled {{
             color: {muted}; background: {tint};
-        }}
-        QGroupBox#workspaceCopy QPushButton {{
-            color: {text}; background: {tint}; border: 1px solid {border}; padding: 3px 6px;
         }}
         QToolButton#property_section_toggle {{ color: {text}; }}
     """ if dark else ''
@@ -94,20 +85,41 @@ def install_style(owner):
             selection-color: {text}; selection-background-color: {selected};
         }}
         QLineEdit[workspaceField="search"]:focus {{ border-color: {accent}; }}
-        QPushButton[workspaceAction] {{
-            border: 1px solid {border}; border-radius: 5px; padding: 4px 8px;
+        QPushButton, QToolButton, QComboBox {{
+            border: 1px solid {border}; border-radius: 5px; padding: 3px 7px;
             color: {text}; background: {surface}; min-height: 16px;
         }}
+        QComboBox {{ padding-right: 18px; }}
+        QComboBox::drop-down {{
+            subcontrol-origin: padding; subcontrol-position: top right; width: 18px;
+            background: transparent; border: none;
+        }}
+        QComboBox::down-arrow, QToolButton::menu-arrow {{
+            image: url(:/qt-project.org/styles/commonstyle/images/arrow-down-16.png);
+            width: 9px; height: 9px;
+        }}
+        QComboBox QAbstractItemView {{
+            color: {text}; background: {surface}; border: 1px solid {border};
+            selection-color: {text}; selection-background-color: {selected};
+        }}
+        QToolButton[popupMode="1"] {{ padding-right: 16px; }}
+        QToolButton::menu-button {{
+            subcontrol-origin: padding; subcontrol-position: top right; width: 14px;
+            background: transparent; border: none;
+        }}
+        QTabBar QToolButton {{ padding: 0; min-height: 0; border-radius: 2px; }}
+        QPushButton:hover:enabled, QToolButton:hover:enabled, QComboBox:hover:enabled {{
+            background: {selected}; border-color: {accent};
+        }}
+        QPushButton:pressed, QToolButton:pressed, QComboBox:on {{ background: {selected}; }}
+        QPushButton:focus, QToolButton:focus, QComboBox:focus {{ border-color: {accent}; }}
         QPushButton[workspaceAction="primary"] {{
             color: white; background: #2858b4; border-color: #2858b4; font-weight: 600;
         }}
-        QPushButton[workspaceAction="secondary"]:hover:enabled {{
-            background: {selected}; border-color: {accent};
-        }}
         QPushButton[workspaceAction="primary"]:hover:enabled {{ background: #1b458f; }}
-        QPushButton[workspaceAction]:focus {{ border: 2px solid {accent}; padding: 3px 7px; }}
         QPushButton[workspaceAction="primary"]:focus {{ border-color: #81adef; }}
-        QPushButton[workspaceAction]:disabled {{
+        QPushButton:disabled, QToolButton:disabled, QComboBox:disabled,
+        QPushButton[workspaceAction="primary"]:disabled {{
             color: {muted}; background: {tint}; border-color: {border};
         }}
         QTableWidget[workspaceTable="true"] {{

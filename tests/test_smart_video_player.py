@@ -226,6 +226,11 @@ class RealNativePreviewTests(unittest.TestCase):
             backend = surface.backend
             controls.play_button.click()
             self.assertFalse(surface.is_playing())
+            controls.volume_slider.setValue(30)
+            controls.mute_button.click()
+            audio = backend.audio_outputs[0]
+            self.assertAlmostEqual(audio.volume(), .30)
+            self.assertTrue(audio.isMuted())
             slider = controls.seek_bar
             span = slider.width()-2*slider.INSET
             point = QtCore.QPoint(slider.INSET+round(span*.58), slider.height()//2)
@@ -239,6 +244,12 @@ class RealNativePreviewTests(unittest.TestCase):
             self.assertGreater(frame.pixelColor(frame.width()//2, frame.height()//2).blue(), 220)
             self.assertFalse(surface.is_playing())
             self.assertEqual(controls.position_label.text(), '00:06')
+            controls.play_button.click()
+            self.wait(lambda: surface.is_playing() and not backend._seek_pending[0] and backend.position < 1.)
+            self.assertTrue(audio.isMuted())
+            controls.mute_button.click()
+            self.assertFalse(audio.isMuted())
+            self.assertAlmostEqual(audio.volume(), .30)
 
     def test_queued_next_file_and_reset_replace_native_sources(self):
         surface = self.surface(preload=True)

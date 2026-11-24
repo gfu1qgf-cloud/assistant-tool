@@ -132,6 +132,18 @@ def transport_icon(kind):
             for x in (4, 9):
                 painter.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x, 5), QtCore.QPointF(x+4, 9),
                                                       QtCore.QPointF(x, 13)]))
+        elif kind in {'volume', 'muted'}:
+            painter.setPen(QtCore.Qt.PenStyle.NoPen)
+            painter.setBrush(color)
+            painter.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(x, y) for x, y in
+                ((2, 7), (5, 7), (9, 4), (9, 14), (5, 11), (2, 11))]))
+            painter.setPen(QtGui.QPen(color, 1.4, QtCore.Qt.PenStyle.SolidLine, QtCore.Qt.PenCapStyle.RoundCap))
+            if kind == 'muted':
+                painter.drawLine(QtCore.QPointF(12, 7), QtCore.QPointF(16, 11))
+                painter.drawLine(QtCore.QPointF(12, 11), QtCore.QPointF(16, 7))
+            else:
+                painter.drawArc(QtCore.QRectF(5, 5.5, 9, 7), -55*16, 110*16)
+                painter.drawArc(QtCore.QRectF(4, 3, 13, 12), -55*16, 110*16)
         else:
             painter.setPen(QtCore.Qt.PenStyle.NoPen)
             painter.setBrush(color)
@@ -151,6 +163,8 @@ class PlaybackControls(QtWidgets.QFrame):
     playRequested = QtCore.pyqtSignal()
     pauseRequested = QtCore.pyqtSignal()
     seekRequested = QtCore.pyqtSignal(int)
+    volumeChanged = QtCore.pyqtSignal(int)
+    mutedChanged = QtCore.pyqtSignal(bool)
 
     def __init__(self, parent=None, *, jump_ms=5000):
         super().__init__(parent)
@@ -162,15 +176,17 @@ class PlaybackControls(QtWidgets.QFrame):
             QFrame#mediaPlaybackControls { background:#161e2b; border:1px solid #334257; border-radius:7px; }
             QLabel#mediaCurrentTime { color:#f0f5ff; font-weight:600; }
             QLabel#mediaDuration { color:#b5c3d9; }
-            QToolButton#mediaJumpBack, QToolButton#mediaJumpForward, QToolButton#mediaPlayPause {
+            QToolButton#mediaJumpBack, QToolButton#mediaJumpForward, QToolButton#mediaPlayPause, QToolButton#mediaMute {
                 background:transparent; color:#edf4ff; border:1px solid transparent;
                 border-radius:5px; padding:3px 6px;
             }
             QToolButton#mediaPlayPause { background:#2a5cb7; padding:4px 8px; }
-            QToolButton#mediaPlayPause:hover, QToolButton#mediaJumpBack:hover, QToolButton#mediaJumpForward:hover {
+            QToolButton#mediaPlayPause:hover, QToolButton#mediaJumpBack:hover,
+            QToolButton#mediaJumpForward:hover, QToolButton#mediaMute:hover {
                 background:#304969;
             }
-            QToolButton#mediaPlayPause:focus, QToolButton#mediaJumpBack:focus, QToolButton#mediaJumpForward:focus {
+            QToolButton#mediaPlayPause:focus, QToolButton#mediaJumpBack:focus,
+            QToolButton#mediaJumpForward:focus, QToolButton#mediaMute:focus {
                 border-color:#99bdff;
             }
             QToolButton#mediaPlayPause:disabled, QToolButton#mediaJumpBack:disabled, QToolButton#mediaJumpForward:disabled {
@@ -204,13 +220,28 @@ class PlaybackControls(QtWidgets.QFrame):
         for button in (self.back_button, self.play_button, self.forward_button):
             row.addWidget(button)
         row.addStretch(1)
+        self.mute_button = self._button('mediaMute', 'volume')
+        self.mute_button.setCheckable(True)
+        self._volume_icon, self._muted_icon = self.mute_button.icon(), transport_icon('muted')
+        self.mute_button.toggled.connect(self._mute_toggled)
+        self.volume_slider = SeekBar(self, dark=True)
+        self.volume_slider.setAccessibleName('播放器音量')
+        self.volume_slider.setRange(0, 100)
+        self.volume_slider.setFixedWidth(76)
+        self.volume_slider.setSingleStep(5)
+        self.volume_slider.label_for_value = lambda value: f'{value}%'
+        self.volume_slider.valueChanged.connect(self._volume_changed)
+        self.set_volume(100)
+        row.addWidget(self.mute_button)
+        row.addWidget(self.volume_slider)
+        row.addSpacing(6)
         self.position_label = QtWidgets.QLabel(objectName='mediaCurrentTime')
         self.duration_label = QtWidgets.QLabel(objectName='mediaDuration')
         row.addWidget(self.position_label)
         row.addWidget(self.duration_label)
         layout.addLayout(row)
-        for key, callback in (('Space', self._toggle), ('Left', lambda: self._jump(-self.jump_ms)),
-                              ('Right', lambda: self._jump(self.jump_ms))):
+        for key, callback in (('Space', self._toggle), ('Left', lambda: self._navigate(-1)),
+                              ('Right', lambda: self._navigate(1)), ('M', self.mute_button.click)):
             shortcut = QtGui.QShortcut(QtGui.QKeySequence(key), self)
             shortcut.setContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
             shortcut.setAutoRepeat(False)
@@ -228,7 +259,8 @@ class PlaybackControls(QtWidgets.QFrame):
         self.seek_bar.cancel_scrub()
         self.seek_bar.setRange(0, min(2_147_483_647, max(0, int(duration_ms))))
         available = self.seek_bar.maximum() > 0
-        for widget in (self.seek_bar, self.back_button, self.play_button, self.forward_button):
+        for widget in (self.seek_bar, self.back_button, self.play_button, self.forward_button,
+                       self.mute_button, self.volume_slider):
             widget.setEnabled(available)
         self.set_position(position_ms)
         self._update_clock(self._position)
@@ -248,6 +280,45 @@ class PlaybackControls(QtWidgets.QFrame):
         label = '暂停' if self._playing else '播放'
         self.play_button.setAccessibleName(label)
         self.play_button.setToolTip(label+'（空格）')
+
+    @property
+    def volume_percent(self):
+        return self.volume_slider.value()
+
+    @property
+    def muted(self):
+        return self.mute_button.isChecked()
+
+    def set_volume(self, percent):
+        """Reflect a volume setting (0–100) without emitting a user request."""
+        with QtCore.QSignalBlocker(self.volume_slider):
+            self.volume_slider.setValue(int(percent))
+        self._update_audio()
+
+    def set_muted(self, muted):
+        with QtCore.QSignalBlocker(self.mute_button):
+            self.mute_button.setChecked(bool(muted))
+        self._update_audio()
+
+    def _update_audio(self):
+        self.mute_button.setIcon(self._muted_icon if self.muted or not self.volume_percent else self._volume_icon)
+        label = '取消静音' if self.muted else '静音'
+        self.mute_button.setAccessibleName(label)
+        self.mute_button.setToolTip(f'{label}（M） · 播放器音量 {self.volume_percent}%')
+
+    def _volume_changed(self, value):
+        self._update_audio()
+        self.volumeChanged.emit(value)
+
+    def _mute_toggled(self, muted):
+        self._update_audio()
+        self.mutedChanged.emit(muted)
+
+    def _navigate(self, direction):
+        if self.volume_slider.hasFocus():
+            self.volume_slider.setValue(self.volume_percent+5*direction)
+        else:
+            self._jump(direction*self.jump_ms)
 
     def _toggle(self):
         if self.play_button.isEnabled():
