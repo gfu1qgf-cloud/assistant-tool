@@ -473,4 +473,42 @@ class EncoderSessionTests(unittest.TestCase):
                 self.assertEqual(probe.call_count, 3)
 
 
+    def test_hybrid_probes_both_once_and_respects_fallback(self):
+        from model.MediaEncoding import resolve_video_encoders
+
+        with tempfile.TemporaryDirectory() as directory, batch_encoder_session():
+            binary = Path(directory)/'ffmpeg.exe'
+            binary.touch()
+            options = {'video_encoder': 'hybrid'}
+            messages = []
+            with patch('model.MediaEncoding.probe_nvenc', return_value=(True, '')) as nvidia, \
+                 patch('model.MediaEncoding.probe_qsv', return_value=(True, '')) as intel:
+                for _ in range(3):
+                    self.assertEqual(resolve_video_encoders(binary, options, report=messages.append), ('nvenc', 'qsv'))
+                self.assertEqual(nvidia.call_count, 1)
+                self.assertEqual(intel.call_count, 1)
+                self.assertEqual(len(messages), 1)
+            with batch_encoder_session(), \
+                 patch('model.MediaEncoding.probe_nvenc', return_value=(True, '')), \
+                 patch('model.MediaEncoding.probe_qsv', return_value=(False, 'no device')):
+                self.assertEqual(resolve_video_encoders(binary, options), ('nvenc',))
+                with self.assertRaisesRegex(RuntimeError, 'no device'):
+                    resolve_video_encoders(binary, dict(options, encoder_fallback=False))
+
+    def test_hybrid_selection_reuses_available_encoder_and_releases_on_error(self):
+        from model.MediaEncoding import encoder_slot
+
+        pairs = ('nvenc', 'qsv')
+        with encoder_slot(pairs) as first:
+            self.assertEqual(first, 'nvenc')
+            with self.assertRaisesRegex(RuntimeError, 'test'):
+                with encoder_slot(pairs) as second:
+                    self.assertEqual(second, 'qsv')
+                    raise RuntimeError('test')
+            with encoder_slot(pairs) as second:
+                self.assertEqual(second, 'qsv')
+        with encoder_slot(pairs) as next_encoder:
+            self.assertEqual(next_encoder, 'nvenc')
+
+
 if __name__=='__main__':unittest.main()

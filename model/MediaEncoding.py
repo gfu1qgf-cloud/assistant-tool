@@ -8,7 +8,8 @@ import threading
 import time
 
 ENCODERS = (('cpu', 'CPU · H.264（兼容）'), ('nvenc', 'NVIDIA 显卡 · H.264 NVENC'),
-            ('qsv', 'Intel 核显 · H.264 QSV'), ('auto', '自动 · NVIDIA → Intel → CPU'))
+            ('qsv', 'Intel 核显 · H.264 QSV'), ('auto', '自动 · NVIDIA → Intel → CPU'),
+            ('hybrid', '双显卡混合 · NVIDIA NVENC + Intel QSV'))
 EXPORT_QUALITIES = (('high', '高 · 画质优先'), ('medium', '中 · 画质与体积均衡'),
                     ('low', '低 · 体积优先'))
 _QUALITY_VALUES = {'cpu': {'high': 20, 'medium': 23, 'low': 27},
@@ -16,6 +17,8 @@ _QUALITY_VALUES = {'cpu': {'high': 20, 'medium': 23, 'low': 27},
                    'qsv': {'high': 19, 'medium': 23, 'low': 27}}
 _PROBES = {}
 _LOCK = threading.Lock()
+_ENCODER_LOAD_LOCK = threading.Lock()
+_ACTIVE_ENCODERS = {'nvenc': 0, 'qsv': 0, 'cpu': 0}
 _BATCH_ENCODERS = ContextVar("batch_video_encoder_choices", default=None)
 MAX_EXPORT_WORKERS = 64
 
@@ -140,11 +143,28 @@ def batch_encoder_session():
         _BATCH_ENCODERS.reset(token)
 
 
+@contextmanager
+def encoder_slot(encoders):
+    """Assign the next whole export to the least occupied compatible encoder."""
+    with _ENCODER_LOAD_LOCK:
+        encoder = min(encoders, key=_ACTIVE_ENCODERS.__getitem__)
+        _ACTIVE_ENCODERS[encoder] += 1
+    try:
+        yield encoder
+    finally:
+        with _ENCODER_LOAD_LOCK:
+            _ACTIVE_ENCODERS[encoder] -= 1
+
+
 def resolve_video_encoder(ffmpeg, settings, cancel=None, report=None):
+    return resolve_video_encoders(ffmpeg, settings, cancel, report)[0]
+
+
+def resolve_video_encoders(ffmpeg, settings, cancel=None, report=None):
     normalize_export_settings(settings)
     requested = settings['video_encoder']
     if requested == 'cpu':
-        return 'cpu'
+        return ('cpu',)
     if cancel and cancel.is_set():
         raise InterruptedError('已取消硬件编码检测。')
     choices = _BATCH_ENCODERS.get()
@@ -169,22 +189,28 @@ def resolve_video_encoder(ffmpeg, settings, cancel=None, report=None):
 
 
 def _select_hardware_encoder(ffmpeg, requested, fallback, cancel, report):
-    failures = []
-    for encoder in ('nvenc', 'qsv') if requested == 'auto' else (requested,):
+    failures, available_encoders = [], []
+    candidates = ('nvenc', 'qsv') if requested in {'auto', 'hybrid'} else (requested,)
+    for encoder in candidates:
         try:
             available, detail = (probe_nvenc if encoder == 'nvenc' else probe_qsv)(ffmpeg, cancel)
         except (OSError, TimeoutError) as error:
             available, detail = False, str(error)
         if available:
-            if failures and report:
-                report('\n'.join(failures)+'\n本次改用'+encoder_label(encoder)+'，不回退旧版FFmpeg。')
-            return encoder
+            available_encoders.append(encoder)
+            if requested != 'hybrid':
+                break
+            continue
         reason = encoder_label(encoder)+'硬件编码不可用；可能是驱动版本、编码会话或FFmpeg不兼容。'
         if encoder == 'nvenc' and 'required nvenc api version' in detail.lower():
             reason = '当前FFmpeg要求的NVENC API高于显卡驱动支持版本；若要使用NVIDIA需更新驱动，程序不会自动更新驱动。'
         failures.append(reason+'\n'+detail)
-    if requested != 'auto' and not fallback:
+    if failures and requested != 'auto' and not fallback:
         raise HardwareEncoderUnavailable('\n'.join(failures))
-    if report:
-        report('\n'.join(failures)+'\n本次明确回退CPU。')
-    return 'cpu'
+    if report and failures:
+        result = ('本次改用'+encoder_label(available_encoders[0])+'，不回退旧版FFmpeg。'
+                  if available_encoders else '本次明确回退CPU。')
+        report('\n'.join([*failures, result]))
+    if report and len(available_encoders) > 1:
+        report('双显卡已就绪：NVIDIA NVENC 与 Intel QSV 按整条成片分配任务。')
+    return tuple(available_encoders) or ('cpu',)

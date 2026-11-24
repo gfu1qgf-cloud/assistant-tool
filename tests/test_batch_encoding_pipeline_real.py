@@ -154,6 +154,30 @@ class RealEncodingPipelineTests(unittest.TestCase):
                 finally:
                     helper.doCleanups()
 
+    def test_hybrid_uses_both_real_encoders_with_unchanged_quality(self):
+        if os.environ.get('TEST_HYBRID_ENCODERS') != '1':
+            self.skipTest('Hybrid hardware test must be explicitly enabled')
+        from app_plugins.builtin.batch_text_video.prepared_export import PreparedExport
+        store, state = self.state('both-encoders', 2, 'hybrid')
+        barrier = threading.Barrier(2)
+        encoders = []
+        original = PreparedExport._encode
+
+        def encode(item):
+            self.assertEqual(item.quality, 'high')
+            encoders.append(item.encoder)
+            self.assertIn('h264_'+item.encoder, item.args)
+            if len(encoders) <= 2:
+                barrier.wait(timeout=20)
+            return original(item)
+
+        with patch.object(PreparedExport, '_encode', encode):
+            result, _ = self.batch(store, state)
+        self.assertEqual(set(encoders[:2]), {'nvenc', 'qsv'})
+        self.assertEqual(len(encoders), 3)
+        for output in result['paths']:
+            self.assertTrue(engine.probe(output, FFPROBE)['audio'])
+
     def test_nvenc_real_on_explicit_synthetic_only_compatible_test_binary(self):
         compatible=os.environ.get('TEST_COMPAT_NVENC_FFMPEG','')
         if not compatible:self.skipTest('compatible synthetic-only NVENC test binary not provided')

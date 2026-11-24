@@ -426,7 +426,7 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
     settings.pop("_background_trim", None)
     from .voice_effects import active as voice_fx_active, normalized as normalize_voice_fx, PRESETS
     settings.update(normalize_voice_fx(settings))
-    from model.MediaEncoding import normalize_export_settings, resolve_video_encoder, video_encoding_args, filter_thread_args, encoder_label, video_pixel_format, quality_label
+    from model.MediaEncoding import normalize_export_settings, resolve_video_encoders, video_encoding_args, filter_thread_args, encoder_label, video_pixel_format, quality_label
     normalize_export_settings(settings)
     workers = 1 if preview else settings['export_workers']
     if node_effects is not None and not preview:
@@ -455,10 +455,14 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
     ffmpeg, ffprobe = resolve_tools(settings["ffmpeg_path"])
     report("编码器：" + ffmpeg)
     try:
-        encoder = resolve_video_encoder(ffmpeg, settings, cancel, report)
+        encoder_settings = settings
+        if preview and settings['video_encoder'] == 'hybrid':
+            encoder_settings = dict(settings, video_encoder='auto')
+        encoders = resolve_video_encoders(ffmpeg, encoder_settings, cancel, report)
+        encoder = encoders[0]
     except InterruptedError as error:
         raise Cancelled(str(error)) from error
-    report('视频编码：'+encoder_label(encoder)+'；'
+    report('视频编码：'+' + '.join(map(encoder_label, encoders))+'；'
         + ('播放预览采用快速编码；成品质量：' if preview else '导出质量：')
         + quality_label(settings['export_quality']))
     if job.get("path") and not Path(job["path"]).is_file():
@@ -757,7 +761,8 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
             cwd=temporary if effects else None, timings={'prepare_seconds': time.monotonic()-started},
             quality=settings['export_quality'], render_scope='' if preview else file_identity(Path(directory)/'state.json'),
             source_paths=tuple(inputs), requested_output=requested_output, assignment=assignment,
-            caption_memory_bytes=memory_for_directory(temporary), render_config=config, association_updates=discovered['proposal'])
+            caption_memory_bytes=memory_for_directory(temporary), render_config=config,
+            association_updates=discovered['proposal'], encoder_choices=encoders)
 
 
 @contextmanager
