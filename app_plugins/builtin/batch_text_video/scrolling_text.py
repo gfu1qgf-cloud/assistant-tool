@@ -250,9 +250,19 @@ def add_scroll_plane(args, filters, assets, input_index, background, label, dura
     ]
     moving = prefix+"_clip"
     if assets["fade"] > 0:
+        # The gradient belongs to the viewport and does not move with the text.
+        # Evaluate it once, then multiply just the moving alpha in native code.
         fade = assets["fade"]
-        alpha = f"alpha(X,Y)*min(1,max(0,min(Y,{bh-1}-Y)/{fade:.9f}))"
-        filters.append(f"[{moving}]geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='{alpha}'[{prefix}_fade]")
+        factor = f"min(1,max(0,min(Y,{bh-1}-Y)/{fade:.9f}))"
+        filters += [
+            f"nullsrc=s={bw}x{bh}:r={rate},format=gray,trim=end_frame=1,"
+            f"geq=lum='floor(255*{factor}+0.5)'[{prefix}_gradient]",
+            f"[{moving}]format=rgba,split[{prefix}_rgb][{prefix}_extract]",
+            f"[{prefix}_extract]alphaextract[{prefix}_alpha]",
+            f"[{prefix}_alpha][{prefix}_gradient]blend=all_mode=multiply:"
+            f"eof_action=repeat:repeatlast=1[{prefix}_faded_alpha]",
+            f"[{prefix}_rgb][{prefix}_faded_alpha]alphamerge[{prefix}_fade]",
+        ]
         moving = prefix+"_fade"
     filters += [
         f"[{input_index}:v]fps={rate},format=rgba,setpts=PTS-STARTPTS[{prefix}_box]",

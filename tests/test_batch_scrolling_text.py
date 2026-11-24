@@ -248,6 +248,41 @@ class RealScrollTextTests(unittest.TestCase):
                     self.assertLess(self.image_difference(self.frame(output, 2), preview_frame), 3)
                     self.assertEqual(state, original)
 
+    def test_native_fade_matches_previous_gradient_at_odd_viewport_size(self):
+        import numpy as np
+
+        with tempfile.TemporaryDirectory() as root:
+            width, height = 37, 41
+            for name, color in (('strip', (220, 135, 70, 173)), ('background', (35, 75, 110, 80))):
+                image = QtGui.QImage(width, height, QtGui.QImage.Format.Format_RGBA8888)
+                image.fill(QtGui.QColor(*color))
+                self.assertTrue(image.save(str(Path(root) / f'{name}.png')))
+            assets = dict(width=width, height=height, x=3, y=5, timing=(0, .8, 0, -11),
+                          opacity=.8, background=str(Path(root) / 'background.png'),
+                          strip=str(Path(root) / 'strip.png'))
+            for fade in (.4, height*.173, height/2):
+                with self.subTest(fade=fade):
+                    inputs = ['-f', 'lavfi', '-i', 'color=c=0x29384f:s=48x52:r=25:d=0.8,format=rgba']
+                    filters = []
+                    add_scroll_plane(inputs, filters, dict(assets, fade=fade), 1, '0:v', 'out', .8, Fraction(25))
+                    mask = next(index for index, value in enumerate(filters) if 'trim=end_frame=1' in value)
+                    edge = f"alpha(X,Y)*min(1,max(0,min(Y,{height-1}-Y)/{fade:.9f}))"
+                    reference = filters[:mask] + [
+                        f"[out_scroll_clip]geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='{edge}'[out_scroll_fade]",
+                    ] + filters[mask+5:]
+
+                    def render(graph):
+                        raw = self.ffmpeg([*inputs, '-filter_complex', ';'.join(graph), '-map', '[out]',
+                                           '-pix_fmt', 'rgba', '-f', 'rawvideo', '-'])
+                        return np.frombuffer(raw, dtype=np.uint8).reshape(-1, 52, 48, 4)
+
+                    expected, actual = render(reference), render(filters)
+                    self.assertEqual(expected.shape, (20, 52, 48, 4))
+                    self.assertEqual(expected.shape, actual.shape)
+                    self.assertLessEqual(np.abs(expected.astype(int) - actual).max(), 2)
+                    np.testing.assert_array_equal(expected[:, :5], actual[:, :5])
+                    np.testing.assert_array_equal(expected[:, 5], actual[:, 5])
+
     def test_voice_duration_drives_motion_and_time_offsets_hold(self):
         with tempfile.TemporaryDirectory() as root:
             value = layer(text="VOICE", font_max=90, scroll_start_delay=1, scroll_end_early=1,
