@@ -8,7 +8,9 @@ from datetime import datetime
 from pathlib import Path
 from model.BackgroundTasks import BackgroundTaskHandle
 from model.AppVersion import APP_VERSION
-from model.InventoryBackground import inventory_resources, run_material_job, run_material_check_job, run_material_stats_job
+from model.InventoryBackground import (
+    inventory_resources, run_material_job, run_material_check_job, run_material_stats_job, run_people_check_job,
+)
 
 from qt_compat import QtCore, QtGui, QtWidgets
 from PYUI.release_notes_pyui import ReleaseNotesDialog
@@ -1461,6 +1463,7 @@ class InventoryManagerDialog(QtWidgets.QDialog):
         self.person_open_sheet_btn = QtWidgets.QPushButton("打开绑定表格", self.person_tab)
         self.person_copy_sheets_btn = QtWidgets.QPushButton("复制表格链接", self.person_tab)
         self.person_check_btn = QtWidgets.QPushButton("查库", self.person_tab)
+        self.person_check_btn.setToolTip("检查人物记录并清理空文件夹；保留已登记的人物目录及其「素材」根目录。")
         self.person_remove_btn = QtWidgets.QPushButton("移除记录", self.person_tab)
         self.person_remove_btn.setToolTip("只移除人物记录，不删除人物目录和素材文件")
         for button in (
@@ -2412,32 +2415,52 @@ class InventoryManagerDialog(QtWidgets.QDialog):
     def check_people(self):
         if self.material_copy_thread is not None or self.material_background_jobs:
             return
+        submit = getattr(self.context, "submit_background_task", None)
+        if callable(submit):
+            operation = {"kind": "person_check", "name": "人物查库"}
+            try:
+                handle = submit(title="人物素材查库", runner=run_people_check_job,
+                    payload={"state_path": str(self.store.path.resolve()),
+                             "material_root": str(self.store.material_root.resolve())},
+                    kind="cpu", resources=inventory_resources(self.store))
+            except (OSError, ValueError, RuntimeError) as error:
+                self._handle_person_error(error)
+                return
+            self.material_copy_thread = handle
+            self.material_copy_operation = operation
+            self._set_material_copying(True)
+            handle.completed.connect(self._people_check_completed)
+            handle.failed.connect(lambda message, current=handle: self._background_material_failed(current, message, operation))
+            handle.finished.connect(self._material_copy_finished)
+            self.person_status_label.setText("正在后台查库并清理空文件夹。")
+            return
         try:
             result = self.store.check_people()
-            self.refresh_people()
+            message = self._people_check_completed(result)
         except (OSError, ValueError) as error:
             self._handle_person_error(error)
             return
+        QtWidgets.QMessageBox.information(self, "人物查库完成", message)
+
+    def _people_check_completed(self, result):
+        self.refresh_people()
         removed = result.get("removed", [])
         cleared = result.get("cleared_avatars", [])
-        if removed or cleared:
-            details = []
-            if removed:
-                details.append(f"移除 {len(removed)} 条目录失效记录")
-            if cleared:
-                details.append(f"清除 {len(cleared)} 个失效人物图片")
-            QtWidgets.QMessageBox.information(
-                self,
-                "人物查库完成",
-                "；".join(details) + "。磁盘上的其他文件没有被删除。",
-            )
+        cleaned = result.get("empty_folders_removed", 0)
+        skipped = result.get("empty_folders_skipped", 0)
+        details = [f"已检查 {len(result.get('kept', []))} 个人物", f"清理 {cleaned} 个空文件夹"]
+        if removed:
+            details.append(f"移除 {len(removed)} 条目录失效记录")
+        if cleared:
+            details.append(f"清除 {len(cleared)} 个失效人物图片")
+        if skipped:
+            details.append(f"{skipped} 个目录无法访问或清理，已保留")
+        message = "；".join(details) + "。未删除素材文件。"
+        self.person_status_label.setText(message)
+        self.log.emit("人物查库：" + message)
+        if removed or cleared or cleaned:
             self.changed.emit()
-        else:
-            QtWidgets.QMessageBox.information(
-                self,
-                "人物查库完成",
-                f"已检查 {len(result.get('kept', []))} 个人物，记录正常。",
-            )
+        return message
 
     def remove_person_record(self):
         if self.material_copy_thread is not None or self.material_background_jobs:

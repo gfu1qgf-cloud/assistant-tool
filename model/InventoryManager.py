@@ -3,8 +3,10 @@ import json
 import hashlib
 import math
 import os
+import errno
 import re
 import shutil
+import stat
 import threading
 import time
 import uuid
@@ -1555,7 +1557,7 @@ class InventoryStore:
             state["version"] = 4
             self._write(state)
 
-    def check_people(self):
+    def check_people(self, *, check_canceled=None):
         with self.lock:
             state = self.load()
             kept = []
@@ -1563,6 +1565,8 @@ class InventoryStore:
             cleared_avatars = []
             changed = False
             for person in state["people"]:
+                if check_canceled:
+                    check_canceled()
                 if not Path(person["path"]).is_dir():
                     removed.append({**person, "check_reason": "人物素材目录不存在"})
                     changed = True
@@ -1574,13 +1578,23 @@ class InventoryStore:
                     changed = True
                 kept.append(person)
             if changed:
+                if check_canceled:
+                    check_canceled()
                 state["people"] = kept
                 state["version"] = 4
                 self._write(state)
+            # An empty registered person or its managed 素材 directory is
+            # valid (e.g. someone created the profile before importing).
+            protected = [person[key] for person in kept for key in ("path", "material_path")]
+            protected.extend(material["path"] for material in state["materials"])
+            deleted, skipped = _prune_empty_people_folders(
+                self.material_root.resolve() / self.people_root.name, protected, check_canceled)
             return {
                 "kept": kept,
                 "removed": removed,
                 "cleared_avatars": cleared_avatars,
+                "empty_folders_removed": deleted,
+                "empty_folders_skipped": skipped,
             }
 
     def remove_material_record(self, material_id):
@@ -1617,6 +1631,55 @@ class InventoryStore:
                 state["materials"] = kept
                 self._write(state)
             return {"kept": kept, "removed": removed}
+
+
+def _prune_empty_people_folders(root, protected_paths, check_canceled=None):
+    """Remove only verified empty directories, deepest first, under 人物素材."""
+    check = check_canceled or (lambda: None)
+    protected = {root, *(Path(os.path.abspath(path)) for path in protected_paths if path)}
+    deleted = skipped = 0
+    pending = [(root, False)]
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    private = getattr(stat, "FILE_ATTRIBUTE_HIDDEN", 0) | getattr(stat, "FILE_ATTRIBUTE_SYSTEM", 0)
+    while pending:
+        check()
+        path, visited = pending.pop()
+        try:
+            info = path.lstat()
+            flags = getattr(info, "st_file_attributes", 0)
+            if not stat.S_ISDIR(info.st_mode) or flags & reparse or (path != root and flags & private):
+                continue
+            # Reject a junction/symlink in any descendant component, even if
+            # it was changed after the parent directory was enumerated.
+            if path.resolve(strict=True) != path:
+                continue
+            if visited:
+                target = data_directory(path)
+                if target.path == path and root in path.parents:
+                    target.remove()  # rmdir: the OS atomically rejects a nonempty directory
+                    deleted += 1
+                continue
+            children = []
+            has_other_entries = False
+            with os.scandir(path) as entries:
+                for entry in entries:
+                    check()
+                    # Staging/rollback directories can legitimately be empty
+                    # for a while. Hidden entries and all real files block rmdir.
+                    if not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False):
+                        children.append((path / entry.name, False))
+                    else:
+                        has_other_entries = True
+            if path not in protected and not has_other_entries:
+                pending.append((path, True))
+            pending.extend(children)
+        except FileNotFoundError:
+            continue  # Another process already removed it.
+        except OSError as error:
+            if not visited or (error.errno not in {errno.ENOTEMPTY, errno.EEXIST}
+                               and getattr(error, "winerror", None) != 145):
+                skipped += 1
+    return deleted, skipped
 
 
 def material_directory_has_files(path):

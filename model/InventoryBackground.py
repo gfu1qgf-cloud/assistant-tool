@@ -47,6 +47,13 @@ def run_material_check_job(payload, context):
     return {**store.check_materials(), "paths": []}
 
 
+def run_people_check_job(payload, context):
+    context.report("正在检查人物素材目录并清理空文件夹", None)
+    store = InventoryStore(payload["state_path"], payload["material_root"])
+    result = store.check_people(check_canceled=context.check_canceled)
+    return {**result, "paths": []}
+
+
 def run_material_stats_job(payload, context):
     stats = {}
     for index, path in enumerate(payload["directories"]):
