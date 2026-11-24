@@ -42,8 +42,10 @@ require(['vs/editor/editor.main'], function () {
         const action = (name) => {bridge.edited(editor.getValue()); bridge.command(name);};
         bridge.action.connect(action);
         editor.onDidChangeModelContent(() => bridge.edited(editor.getValue()));
-        editor.addCommand(monaco.KeyMod.CtrlCmd|monaco.KeyCode.KeyS,()=>action('save'));
-        editor.addCommand(monaco.KeyCode.F5,()=>action('run'));
+        editor.addAction({id:'lex.save',label:'LEX：保存到节点',keybindings:[monaco.KeyMod.CtrlCmd|monaco.KeyCode.KeyS],
+            run:()=>action('save')});
+        editor.addAction({id:'lex.run',label:'LEX：试跑（只读）',keybindings:[monaco.KeyCode.F5],
+            run:()=>action('run')});
         window.lexEditor=editor;
         bridge.ready();
     });

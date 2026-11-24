@@ -1,6 +1,7 @@
 """Trusted local Python runtime. This process is not a security sandbox."""
 import contextlib
 import json
+import os
 from pathlib import Path
 import sys
 import traceback
@@ -8,6 +9,19 @@ from types import SimpleNamespace
 
 if __package__ in {None, ''}:
     sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
+
+
+def read_only_trial(event, args):
+    # Guard ordinary Python filesystem/process APIs during a trusted script trial.
+    # This is a mistake guard, not a sandbox for hostile code or native extensions.
+    writes=(event=='open' and len(args)>2 and isinstance(args[2],int)
+            and args[2] & (os.O_WRONLY|os.O_RDWR|os.O_CREAT|os.O_TRUNC|os.O_APPEND))
+    if writes or event in {'os.remove','os.rename','os.mkdir','os.rmdir','os.link','os.symlink','os.chmod',
+                           'os.chown','os.utime','os.truncate','os.chdir','os.system','os.exec','os.spawn',
+                           'os.startfile','os.startfile/2','os.posix_spawn','subprocess.Popen','mmap.__new__',
+                           'winreg.SetValue','winreg.CreateKey','winreg.DeleteKey','winreg.DeleteValue',
+                           'winreg.LoadKey','winreg.SaveKey'} or event.startswith('ctypes.'):
+        raise PermissionError('LEX 试跑是只读的：不允许写文件、修改系统或启动外部程序。')
 
 
 def main():
@@ -50,6 +64,8 @@ def main():
             if not hasattr(ctx,group): setattr(ctx,group,SimpleNamespace())
             setattr(getattr(ctx,group),name,method(qualified))
         namespace={'__name__':'__lex__', **public_classes()}
+        if request.get('trial'):
+            sys.addaudithook(read_only_trial)
         with contextlib.redirect_stdout(log),contextlib.redirect_stderr(log):
             exec(compile(request['code'],'<LEX>','exec'),namespace)
             entry=namespace.get('main')

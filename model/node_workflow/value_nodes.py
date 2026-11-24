@@ -105,7 +105,7 @@ def convert_number(inputs, params, _context):
 
 def register_value_nodes(registry):
     def add(kind, title, **kwargs):
-        registry.register('core', NodeDefinition('core.' + kind, title, **kwargs))
+        registry.register('core', NodeDefinition('core.' + kind, title, pure_function=True, **kwargs))
     numeric = lambda key, title: NodePort.bound(key, title + ' · 可覆盖参数', 'number')
     add('integer', '整数', category='Python 原生/数据与转换',
         keywords=('常量', '固定数字'),

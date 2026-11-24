@@ -417,6 +417,51 @@ class RealEffectsTests(NodeEffectsTests):
         self.assertGreater(max(ImageStat.Stat(actual).stddev),5)
         self.assertIsNone(ImageChops.difference(actual,expected).getbbox())
 
+    def test_real_lex_compiles_text_and_timing_into_video(self):
+        from model.node_workflow.code_node import signature
+        from model.node_workflow.lex import KIND
+        self.media()
+        graph=fx.example(self.registry)
+        entry,_,_,output=graph['nodes']
+        node=new_node(self.registry.definitions[KIND],(440,0))
+        node['params'].update(code='def main(inputs, ctx):\n'
+            '    text = ctx.video.text_layer(inputs.title, style={"font_size": 48, "color": "#ffffff"})\n'
+            '    return {"operations": ctx.batch_text_video.display_window([text], start=0.1, end=0.9)}\n',
+            inputs=[dict(id='in_title',name='title',title='标题',type='text',required=True,default=None)],
+            outputs=[dict(id='out_operations',name='operations',title='叠加效果',type='operations',required=True)])
+        node['params']['approved']=signature(node['params'])
+        graph.update(nodes=[entry,node,output],connections=[[entry['id'],'title',node['id'],'in_title'],
+            [node['id'],'out_operations',output['id'],'operations']],
+            simulation={'width':320,'height':568,'duration':1,'color':'#345e70'})
+        payload,_=prepare_job(graph,self.registry,fx.preview_task(graph),None,root_id=node['id'])
+        result=run_preview({**payload,'ffmpeg':FFMPEG,'preview_node':node['id']},context(),registry=self.registry)
+        self.assertTrue(result['png'])
+        state,_,_=self.save(graph)
+        bundle,registry,_=fx.prepare_bundle(state,['job-a'],self.services)
+        final,_=render_static_text(self.job,state,self.root,node_effects=fx.EffectRuntime(bundle,registry))
+        different=ImageChops.difference(self.frame(final),self.frame(self.video)).convert('L')
+        self.assertGreater(sum(different.histogram()[25:]),100)
+
+    def test_lex_local_image_and_gif_generate_original_overlay_plans(self):
+        from model.node_workflow.lex import catalog, dispatch
+        api=catalog(self.registry)
+        c=context()
+        c.node_prepared={}
+        still=self.root/'overlay.png'
+        animation=self.root/'overlay.gif'
+        Image.new('RGB',(24,24),'red').save(still)
+        Image.new('RGB',(24,24),'red').save(animation,save_all=True,
+            append_images=[Image.new('RGB',(24,24),'yellow')],duration=100,loop=0)
+        for method,path,name in (
+                ('image_layer',still,'image_layer'),('animated_layer',animation,'animated_layer'),
+                ('visual_layer',animation,'visual_layer')):
+            with self.subTest(method=method):
+                result=dispatch(api['video.'+method],[str(path)],{'style':{'x':20}},c)
+                self.assertEqual(result[0].name,'batch_text_video.'+name)
+                self.assertEqual(dict(result[0].assets)['source0'].path,str(path))
+        with self.assertRaisesRegex(ValueError,'本地素材'):
+            dispatch(api['video.image_layer'],['https://example.invalid/image.png'],{},c)
+
     def test_real_legacy_srt_relative_asset_and_multiple_operation_order(self):
         self.media(); graph=fx.example(self.registry)
         caption=next(n for n in graph['nodes'] if n['kind']=='batch_text_video.caption')

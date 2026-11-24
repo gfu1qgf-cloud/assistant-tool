@@ -3,7 +3,7 @@
     'use strict';
     const types = {text:'str', integer:'int', float:'float', number:'int | float',
         boolean:'bool', list:'list', mapping:'dict', subtitles:'SubtitleTrack | ResourceRef',
-        operations:'tuple[FilterOperation, ...]', color:'ColorValue'};
+        operations:'tuple[FilterOperation, ...]', color:'ColorValue', any:'object', data:'PythonValue'};
     function type(field) { return field.multiple ? 'list[' + (types[field.type] || field.type) + ']' : (types[field.type] || field.type); }
     function literal(v) { return v === null ? 'None' : v === true ? 'True' : v === false ? 'False' : JSON.stringify(v); }
     function signature(entry) {

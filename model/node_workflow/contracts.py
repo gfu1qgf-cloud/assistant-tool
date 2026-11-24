@@ -118,6 +118,10 @@ class NodeDefinition:
     mutex: str = ""
     # Explicit, trusted LEX exposure. Normal nodes do not become callable by default.
     lex: object = None
+    # Function nodes are declared pure by the decorator, not inferred from "compute".
+    pure_function: bool = False
+    # Also permits audited input/structural nodes in a LEX trial's upstream graph.
+    lex_preview_safe: bool = False
 
     def input_ports(self, params=None):
         if self.input_factory is None:

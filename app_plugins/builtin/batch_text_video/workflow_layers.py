@@ -230,9 +230,39 @@ def compile_layer(operation, directory, context, video_info, *, timing=None):
     return (VideoFilterFragment(operation.video, tuple(groups), tuple(filters)),)
 
 
+def lex_text_layer(content: ('text', '叠加的文字'),
+                   *, style: ('mapping', '文字样式：font、font_size、x、y、width、height、color')=None,
+                   context):
+    style = {} if style is None else style
+    allowed = {'font','font_size','x','y','width','height','color'}
+    if set(style)-allowed:
+        raise ValueError('文字样式只接受：'+ '、'.join(sorted(allowed)))
+    layer = new_layer('text')
+    layer.update({key:value for key,value in style.items() if key!='font_size'})
+    if 'font_size' in style:
+        layer.update(font_min=style['font_size'],font_max=style['font_size'])
+    return build_layer({'content':content},{'layer':layer},context)
+
+
+def lex_visual_layer(media):
+    def overlay(path: ('text','本地素材绝对路径'),
+                *, style: ('mapping','叠加设置：x、y、width、height、opacity')=None,
+                context):
+        if not Path(path).is_absolute() or path.startswith(('\\\\','//')):
+            raise ValueError('请提供本地素材的绝对路径，不接受网址或网络共享路径。')
+        style = {} if style is None else style
+        allowed={'x','y','width','height','opacity'}
+        if set(style)-allowed:
+            raise ValueError('素材叠加设置只接受：'+'、'.join(sorted(allowed)))
+        layer={**new_layer('image'), **style, 'use_saved_matte':False}
+        return build_layer({'content':path},{'layer':layer},context,media=media)
+    return overlay
+
+
 def layer_node(media):
     from .workflow_layer_ui import layer_inspector
     from .workflow_colors import COLOR_PORTS
+    from app_plugins.api import LexExposure
     title = {"text": "添加文字", "image": "添加图片", "animated": "添加GIF／视频", "visual": "添加视觉素材 · 图片／GIF／视频"}[media]
     kind = "text" if media == "text" else "image"
     return NodeDefinition("batch_text_video." + media + "_layer", title,
@@ -248,6 +278,7 @@ def layer_node(media):
                     + ((NodeParameter('skip_empty', '空白文字时跳过', 'boolean', False),) if kind == 'text' else ()),
         build=lambda i, p, c: build_layer(i, p, c, media=media), prepare=prepare_layer,
         inspector_factory=layer_inspector, compile_operation=compile_layer,
+        lex=LexExposure('video.'+media+'_layer',lex_text_layer if media=='text' else lex_visual_layer(media)),
         validate_parameters=lambda p: normalize_layer(p["layer"], kind),
         description="直接复用文案视频的组件设置、自动字号、绘制／抠像与叠加。只输出操作，视频接解算器。"
                     + ("任务正文／标题可从“文案视频输入”直接连接文字输入，不需要来源节点。" if kind == 'text' else '')

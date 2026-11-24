@@ -6,7 +6,7 @@ import re
 
 from qt_compat import QtCore, QtGui, QtWidgets
 from model.node_workflow.code_node import port_specs, signature
-from model.node_workflow.lex import describe, KIND
+from model.node_workflow.lex import describe, describe_nodes, KIND
 from model.node_workflow.graph import execution_mode
 from .node_code_editor import CodeNodeEditor
 
@@ -85,12 +85,13 @@ class LexStudio(QtWidgets.QDialog):
         self.params=copy.deepcopy(node['params'])
         self.saved=copy.deepcopy(self.params)
         self.source=self.params['code']
-        self.api=describe(workspace.registry,execution_mode(self.trial_host.graph))
+        mode=execution_mode(self.trial_host.graph)
+        self.api=describe(workspace.registry,mode)
+        self.nodes_by_kind={n['kind']:n for n in describe_nodes(workspace.registry,mode,self.api)}
         self.bridge=EditorBridge(self)
         self.editor_ready=False
         self.source_valid=True
         self.trial_source=None
-        self.ready_capabilities={e['name']:e for e in self.api}
         root=QtWidgets.QVBoxLayout(self)
         row=QtWidgets.QHBoxLayout()
         root.addLayout(row)
@@ -110,10 +111,15 @@ class LexStudio(QtWidgets.QDialog):
         left=QtWidgets.QWidget()
         left_layout=QtWidgets.QVBoxLayout(left)
         search=QtWidgets.QLineEdit()
-        search.setPlaceholderText('搜索插件能力…')
-        self.capabilities=QtWidgets.QListWidget()
+        search.setPlaceholderText('搜索插件、节点或函数…')
+        self.only_callable=QtWidgets.QCheckBox('只看可调用')
+        self.capabilities=QtWidgets.QTreeWidget()
+        self.capabilities.setHeaderLabels(['节点 / 脚本能力', '使用方式'])
+        self.capabilities.header().setSectionResizeMode(0,QtWidgets.QHeaderView.ResizeMode.Stretch)
+        self.capabilities.header().setSectionResizeMode(1,QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        self.capabilities.setUniformRowHeights(True)
         self.help=QtWidgets.QPlainTextEdit(readOnly=True)
-        for item in (search,self.capabilities,self.help): left_layout.addWidget(item)
+        for item in (search,self.only_callable,self.capabilities,self.help): left_layout.addWidget(item)
         split.addWidget(left)
         self.save_button.setEnabled(False)
         self.run_button.setEnabled(False)
@@ -137,7 +143,7 @@ class LexStudio(QtWidgets.QDialog):
         self.ports.approve.hide()
         side.addTab(self.ports,'端口设置')
         split.addWidget(side)
-        split.setSizes([250,640,290])
+        split.setSizes([320,620,250])
         self.console=QtWidgets.QPlainTextEdit(readOnly=True)
         self.console.setPlaceholderText('运行日志、错误和结果')
         self.console.setMaximumBlockCount(240)
@@ -148,7 +154,8 @@ class LexStudio(QtWidgets.QDialog):
         self.bridge.oversized.connect(self.reject_large_source)
         self.bridge.requested.connect(self.command)
         search.textChanged.connect(self.list_capabilities)
-        self.capabilities.currentTextChanged.connect(self.show_capability)
+        self.only_callable.toggled.connect(lambda _checked:self.list_capabilities(search.text()))
+        self.capabilities.currentItemChanged.connect(self.show_capability)
         self.save_button.clicked.connect(lambda: self.bridge.action.emit('save'))
         self.run_button.clicked.connect(lambda: self.bridge.action.emit('run'))
         self.stop_button.clicked.connect(self.stop_trial)
@@ -205,19 +212,58 @@ class LexStudio(QtWidgets.QDialog):
         return True
 
     def list_capabilities(self, filter_text):
-        self.capabilities.clear()
+        role=QtCore.Qt.ItemDataRole.UserRole
+        prev=self.capabilities.currentItem()
+        selected=prev.data(0,role) if prev else None
+        groups={}
+        owners={}
+        first=current=None
         text=filter_text.casefold()
-        self.capabilities.addItems([name for name,item in self.ready_capabilities.items()
-                                    if text in (name+' '+item['title']+' '+item['description']).casefold()])
-        if self.capabilities.count(): self.capabilities.setCurrentRow(0)
+        plugin=getattr(self.workspace.host,'plugin',None)
+        self.capabilities.clear()
+        for kind,item in self.nodes_by_kind.items():
+            api=item['api']
+            if self.only_callable.isChecked() and not api:
+                continue
+            owner=item['owner']
+            if owner not in owners:
+                owners[owner]='内置节点' if owner=='core' else getattr(plugin(owner) if callable(plugin) else None,'display_name',owner)
+            label=owners[owner]
+            name=api['name'] if api else ''
+            if text not in f"{label} {kind} {name} {item['title']} {item['description']}".casefold():
+                continue
+            if owner not in groups:
+                group=QtWidgets.QTreeWidgetItem(self.capabilities,[label,''])
+                group.setFlags(group.flags() & ~QtCore.Qt.ItemFlag.ItemIsSelectable)
+                groups[owner]=group
+                group.setExpanded(True)
+            row=QtWidgets.QTreeWidgetItem(groups[owner],[item['title'],'可试跑' if api else '工作流'])
+            row.setToolTip(0,name or kind)
+            row.setToolTip(1,item['status'])
+            row.setData(0,role,kind)
+            if first is None: first=row
+            if selected==kind: current=row
+        if current is not None or first is not None:
+            self.capabilities.setCurrentItem(current or first)
 
-    def show_capability(self,name):
-        value=self.ready_capabilities.get(name)
-        if value:
-            params='\n'.join(a['name']+' · '+a['type']+' · '+a['description'] for a in value['args'])
-            self.help.setPlainText(value['title']+'\n\n'+value['description']+'\n\n'+params)
-        else:
+    def show_capability(self,row,_previous=None):
+        value=self.nodes_by_kind.get(row.data(0,QtCore.Qt.ItemDataRole.UserRole)) if row else None
+        if not value:
             self.help.clear()
+            return
+        api=value['api']
+        sections=[value['title'],value['status']]
+        sections.append('ctx.'+api['name'] if api else value['kind'])
+        if value['description']:
+            sections.append(value['description'])
+        groups=(('调用参数',api['args']),('返回值',api['outputs'])) if api else (
+            ('节点输入',value['inputs']),('节点参数',value['parameters']),('节点输出',value['outputs']))
+        for label,items in groups:
+            if items:
+                sections.append(label+'\n'+'\n'.join(a['name']+' · '+a['type']+' · '+a['description'] for a in items))
+        if value['dynamic'] and not api:
+            sections.append('此节点的端口随参数变化，这里显示默认配置。')
+        self.help.setPlainText('\n\n'.join(sections))
 
     def show_io(self, values=None):
         self.io.clear()

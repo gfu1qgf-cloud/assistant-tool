@@ -59,7 +59,9 @@ def execute(params, values, api, context):
         job=ProcessJob(proc,params.get('memory',512))
         workers=[Thread(target=tx,daemon=True),Thread(target=rx,daemon=True)]
         for worker in workers: worker.start()
-        send({'code':params['code'],'inputs':encode(values),'api':list(api),'offline':is_offline()})
+        trial=getattr(context,'lex_trial',False)
+        send({'code':params['code'],'inputs':encode(values),'api':list(api),
+              'offline':is_offline() or trial,'trial':trial})
         call_count=0
         while True:
             check()

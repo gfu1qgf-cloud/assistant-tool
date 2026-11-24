@@ -252,6 +252,17 @@ def frame_preview(plan, at, context, directory, max_edge=1080):
 
 
 def run_preview(payload, context, *, registry):
+    from .lex import validate_trial
+    trial = validate_trial(payload['graph'], registry, payload['preview_node'])
+    previous = getattr(context,'lex_trial',False)
+    context.lex_trial = trial
+    try:
+        return _run_workflow_preview(payload,context,registry=registry)
+    finally:
+        context.lex_trial = previous
+
+
+def _run_workflow_preview(payload, context, *, registry):
     from .workflow_types import selected_type
     value = selected_type(payload['graph'], registry)
     if value is None:

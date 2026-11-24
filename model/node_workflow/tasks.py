@@ -59,6 +59,9 @@ def prepare_job(graph, registry, task, services, *, root_id=None, global_data=No
     if not isinstance(globals_value, WorkflowGlobals) or globals_value.mode != mode:
         raise ValueError("全局数据与工作流的执行模式不一致。")
     _, order, _ = validate(frozen, registry, root_id=root_id)
+    if root_id:
+        from .lex import validate_trial
+        validate_trial(frozen, registry, root_id, order)
     prepared, resources = {}, set()
     directories = {Path(task.directory).resolve()} if task is not None else set()
     directories.update(Path(node["params"]["path"]).expanduser().resolve() for node in frozen["nodes"]

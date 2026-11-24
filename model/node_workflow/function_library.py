@@ -46,7 +46,8 @@ No context, Qt widget, filesystem handle or hidden plugin state is injected.
 
         function.__node_definition__ = NodeDefinition(kind, title, tuple(inputs), tuple(outputs),
             tuple(parameters), build, version, description=description or inspect.getdoc(function) or "",
-            execution="compute", execution_scope=execution_scope, category=category, keywords=tuple(keywords), mutex=mutex)
+            execution="compute", execution_scope=execution_scope, category=category, keywords=tuple(keywords),
+            mutex=mutex, pure_function=True)
         return function
     return decorate
 
