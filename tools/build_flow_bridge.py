@@ -72,6 +72,7 @@ def build(root=ROOT, *, destination=None):
     (destination / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
     for name in ('LICENSE', 'LICENSE.LIST'):
         shutil.copy2(source.parent / name, destination / ('UPSTREAM_' + name))
+    shutil.copy2(source.parent / 'GPL-3.0.txt', destination / 'GPL-3.0.txt')
     (destination / 'SOURCE.json').write_text(json.dumps({
         'repository': 'https://github.com/dedeyuyu/FlowCue', 'commit': PIN,
         'upstream_version': UPSTREAM_VERSION, 'bridge_version': BRIDGE_VERSION, 'protocol': 1,

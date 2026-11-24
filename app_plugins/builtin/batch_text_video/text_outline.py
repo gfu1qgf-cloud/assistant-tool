@@ -49,7 +49,7 @@ def paint_path_outline(painter, path, width, brush):
         local.drawPath(path)
     finally:local.end()
     alpha = mask.convertToFormat(QtGui.QImage.Format.Format_Alpha8)
-    ink = np.frombuffer(alpha.constBits().asstring(alpha.sizeInBytes()),np.uint8).reshape(
+    ink = np.frombuffer(bytes(alpha.constBits()),np.uint8).reshape(
         alpha.height(),alpha.bytesPerLine())[:,:alpha.width()]
     if not np.any(ink):return
     distance = cv2.distanceTransform(np.where(ink>=128,0,255).astype(np.uint8),cv2.DIST_L2,5)
@@ -179,7 +179,7 @@ def draw_outside(painter, groups, layer, x, y, scale, *, brush=None):
             layout.draw(local, QtCore.QPointF(x,y+offset))
     finally: local.end()
     alpha = surface.convertToFormat(QtGui.QImage.Format.Format_Alpha8)
-    ink = np.frombuffer(alpha.constBits().asstring(alpha.sizeInBytes()), np.uint8).reshape(
+    ink = np.frombuffer(bytes(alpha.constBits()), np.uint8).reshape(
         alpha.height(),alpha.bytesPerLine())[:,:alpha.width()]
     if not np.any(ink): return
     distance = cv2.distanceTransform(np.where(ink >= 128,0,255).astype(np.uint8),cv2.DIST_L2,5)

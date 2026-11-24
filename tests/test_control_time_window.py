@@ -134,7 +134,7 @@ class ControlTimeWindowTests(unittest.TestCase):
 
     def rgba(self, image):
         image = image.convertToFormat(QtGui.QImage.Format.Format_RGBA8888)
-        return np.frombuffer(image.constBits().asstring(image.sizeInBytes()),np.uint8).reshape(
+        return np.frombuffer(bytes(image.constBits()),np.uint8).reshape(
             image.height(), image.bytesPerLine())[:,:image.width()*4].reshape(image.height(),image.width(),4).copy()
 
     def encode(self, root, state, job=None, runtime=None):

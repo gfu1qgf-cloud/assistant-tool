@@ -43,9 +43,7 @@ SOURCE_FILES = (
     'browser_extensions/flow_adapter/visual.js',
     'tools/build_flow_bridge.py', 'tools/flow_bridge_patches.py',
     'tools/flow_transfer_guard_patches.py', 'tools/flow_credit_pack_patches.py',
-    'tools/flow_security_patches.py', 'packaging/flow_bridge_resources.py',
-    'packaging/package_flow_extension.py',
-    'app_plugins/builtin/flow_assistant/setup_support.py',
+    'tools/flow_security_patches.py',
 )
 
 

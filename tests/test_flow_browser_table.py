@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from qt_compat import QtCore, QtTest, QtWidgets
+from qt_test_support import mock_menu_exec
 import test_flow_setup as fixtures
 from app_plugins.builtin.flow_assistant.browser_table import Column as C, HEADERS
 
@@ -164,7 +165,7 @@ class BrowserTableTests(unittest.TestCase):
         def choose(menu, *_args):
             menu.actions()[0].trigger()
         point = dialog.browsers.visualItemRect(dialog.browsers.item(self.row(dialog, 'Profile 4'), C.PROFILE)).center()
-        with patch.object(QtWidgets.QMenu, 'exec', choose):
+        with mock_menu_exec(choose):
             dialog.browser_menu(point)
         self.assertEqual(commands[-1]['keys'], ['profile:Profile 4'])
 

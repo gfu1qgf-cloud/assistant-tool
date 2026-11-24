@@ -82,7 +82,7 @@ def detect(image, cancel=None):
     check(cancel)
     if image.isNull(): raise ValueError('人脸定位需要有效的首帧图像。')
     image = image.convertToFormat(QtGui.QImage.Format.Format_RGBA8888)
-    data = np.frombuffer(image.constBits().asstring(image.sizeInBytes()), np.uint8).reshape(
+    data = np.frombuffer(bytes(image.constBits()), np.uint8).reshape(
         image.height(), image.bytesPerLine())[:, :image.width()*4].reshape(image.height(), image.width(), 4)
     alpha = data[:, :, 3:4].astype(np.float32)/255
     rgb = np.rint(data[:, :, :3]*alpha+128*(1-alpha)).astype(np.uint8)

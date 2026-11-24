@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from qt_compat import QtCore, QtWidgets
-from PyQt6 import QtTest
+from qt_compat import QtTest
 
 import test_flow_credit_cooldown as fixtures
 from flow_reference_fixtures import upload_receipt

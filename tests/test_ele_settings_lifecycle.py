@@ -107,11 +107,11 @@ class SettingsLifecycleTests(unittest.TestCase):
                 os.chdir(previous)
 
     def test_late_probe_after_qt_signal_destruction_drops_result_and_releases_owned_worker(self):
-        from PyQt6 import sip
+        from qt_compat import delete_qobject
         from PYUI.elevenlabs_key_probe import _Probe,_ACTIVE
         worker=_Probe([('synthetic-key',0)])
         _ACTIVE[worker.identifier]=worker
-        sip.delete(worker.signals)
+        delete_qobject(worker.signals)
         with patch('model.ElevenLabsPermissions.inspect_key',return_value={'permission_probe_status':'partial'}):
             worker.run()
         self.assertNotIn(worker.identifier,_ACTIVE)

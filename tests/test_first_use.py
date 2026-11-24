@@ -188,7 +188,7 @@ class FirstUseUiTests(unittest.TestCase):
         app, storage = object(), MagicMock()
         with patch.object(ui, 'show_whisper_startup_failure') as show, \
              patch('model.AppLogger.shutdown_application_logging') as logging_stop, \
-             patch('PyQt6.sip.delete') as delete:
+             patch('qt_compat.delete_qobject') as delete:
             self.assertEqual(ui.exit_after_whisper_failure(RuntimeError('failed'), app=app, storage=storage,
                 config_path='config.json'), 3)
         show.assert_called_once()

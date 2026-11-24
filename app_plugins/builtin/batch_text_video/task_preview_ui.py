@@ -56,7 +56,7 @@ class TaskPreviewDialog(QtWidgets.QDialog):
             self.rerender.setText('按当前配置渲染')
             self.change.setToolTip('尚无固定分配记录，不能保证只换这一项；请先完成一次正式导出。')
             self.pool.setToolTip(self.change.toolTip())
-        if autostart:QtCore.QTimer.singleShot(0,self.refresh)
+        if autostart:QtCore.QTimer.singleShot(0, self, self.refresh)
 
     def populate(self):
         self.entries=media(self.job,self.state)
@@ -125,8 +125,8 @@ class TaskPreviewDialog(QtWidgets.QDialog):
     def finished_worker(self,attribute):
         setattr(self,attribute,None)
         if self.workers():return
-        if self.closing:QtCore.QTimer.singleShot(0,self.close)
-        elif self.pending:self.pending=False;QtCore.QTimer.singleShot(0,self.refresh)
+        if self.closing:QtCore.QTimer.singleShot(0, self, self.close)
+        elif self.pending:self.pending=False;QtCore.QTimer.singleShot(0, self, self.refresh)
         self.play.setText('暂停' if self.surface and self.surface.is_playing() else '播放预览')
 
     def refresh(self):

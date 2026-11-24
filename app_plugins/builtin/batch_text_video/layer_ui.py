@@ -56,7 +56,7 @@ class LayerPanel(QtWidgets.QWidget):
             menu.addSeparator()
             text = '编辑节点工作流…' if layer['kind'] == 'node_effect' else '转换为节点效果…'
             action = menu.addAction(text)
-            action.setEnabled(self.receivers(self.convertRequested) > 0)
+            action.setEnabled(self.receivers(QtCore.SIGNAL("convertRequested(QString)")) > 0)
             action.triggered.connect(lambda: self.convertRequested.emit(layer['id']))
         menu.exec(self.list.viewport().mapToGlobal(position))
 

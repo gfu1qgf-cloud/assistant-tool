@@ -1,5 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 import sys
+import os
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules
@@ -12,7 +13,9 @@ sys.setrecursionlimit(max(sys.getrecursionlimit(), 5000))
 project_root = Path(SPECPATH).parent
 datas = []
 binaries = []
-hiddenimports = ["PyQt6.QtMultimedia", "PyQt6.QtMultimediaWidgets"]
+hiddenimports = ["PySide6.QtMultimedia", "PySide6.QtMultimediaWidgets", "PySide6.QtWebSockets"]
+local_media_probe = os.environ.get("ASSISTANTTOOL_LOCAL_MEDIA_SMOKE") == "1"
+runtime_hooks = [str(project_root / "packaging/local_media_smoke.py")] if local_media_probe else []
 
 # Offline first-frame face positioning uses the classifiers already in OpenCV.
 from importlib.util import find_spec
@@ -142,12 +145,13 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
+    runtime_hooks=runtime_hooks,
     excludes=[
         "IPython",
         "PyQt5",
         "PyQt5_sip",
-        "PySide6",
+        "PyQt6",
+        "PyQt6_sip",
         "jupyter",
         "jupyter_client",
         "jupyter_core",
@@ -161,6 +165,15 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+
+# Qt's GUI hook discovers all platform input contexts. This app uses the
+# native Windows input context and does not use GPL-only Qt Virtual Keyboard.
+def is_virtual_keyboard(entry):
+    return "virtualkeyboard" in Path(entry[0]).name.casefold()
+
+
+a.binaries = [entry for entry in a.binaries if not is_virtual_keyboard(entry)]
+a.datas = [entry for entry in a.datas if not is_virtual_keyboard(entry)]
 
 pyz = PYZ(a.pure)
 
@@ -199,3 +212,6 @@ coll = COLLECT(
 from runpy import run_path
 stage_flow_bridge = run_path(str(project_root / 'packaging/flow_bridge_resources.py'))['stage_flow_bridge']
 stage_flow_bridge(project_root, Path(DISTPATH) / 'AssistantTool')
+if local_media_probe:
+    (Path(DISTPATH) / 'AssistantTool' / 'LOCAL-TEST-ONLY.txt').write_text(
+        'Internal PySide6 migration verification build. Do not distribute.\n', encoding='utf-8')

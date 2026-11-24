@@ -169,7 +169,7 @@ class FlowTests(unittest.TestCase):
         with self.assertRaises(ValueError): archive_download(row, downloads, verify=lambda path: None)
 
     def test_websocket_requires_extension_origin_and_pair_token(self):
-        from PyQt6.QtWebSockets import QWebSocket
+        from PySide6.QtWebSockets import QWebSocket
         from qt_compat import QtTest
         service = self.service()
         good = QWebSocket(f'chrome-extension://{EXTENSION_ID}')
@@ -257,7 +257,7 @@ class FlowTests(unittest.TestCase):
         import os
         import shutil
         import subprocess
-        from PyQt6.QtWebSockets import QWebSocket
+        from PySide6.QtWebSockets import QWebSocket
         from qt_compat import QtTest
         actual = Path(os.environ.get('LZX_TEST_BASE_ROOT') or Path(__file__).parents[1])
         ffmpeg, ffprobe = actual / 'runtime/ffmpeg/ffmpeg.exe', actual / 'runtime/ffmpeg/ffprobe.exe'

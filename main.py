@@ -98,7 +98,7 @@ def main():
     exit_code = app.exec()
     shutdown_requested = bool(getattr(getattr(Dialog, 'completion_shutdown', None), 'requested', False))
     # Keep QApplication alive until the window and installed event filter have
-    # been destroyed. Otherwise SIP may finalize their wrappers in the opposite
+    # been destroyed. Otherwise the Python binding may finalize wrappers in the opposite
     # order during interpreter shutdown, after the Qt application is gone.
     app.removeEventFilter(app.combo_box_wheel_guard)
     if not Dialog.isVisible():
@@ -112,8 +112,8 @@ def main():
     gc.collect()
     # Explicitly tear down Qt while Python and logging are still usable,
     # rather than leaving QApplication to interpreter/module destruction.
-    from PyQt6 import sip
-    sip.delete(app)
+    from qt_compat import delete_qobject
+    delete_qobject(app)
     remove_qt_message_logging()
     shutdown_application_logging(close=bool(storage))
     if storage: storage.close()

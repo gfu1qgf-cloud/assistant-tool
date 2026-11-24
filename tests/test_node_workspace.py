@@ -12,7 +12,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 from qt_compat import QtCore, QtGui, QtWidgets
-from PyQt6.QtTest import QTest
+from PySide6.QtTest import QTest
 from app_plugins.host import PluginHost
 from app_plugins.api import NodeDefinition, NodePort
 from PYUI.main_pyui import MainDialog

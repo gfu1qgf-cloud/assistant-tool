@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 import unittest
 from qt_compat import QtCore,QtWidgets
-from PyQt6 import QtTest
+from qt_compat import QtTest
 from app_plugins.builtin.flow_assistant.editor_width import EditorWidthLock
 
 

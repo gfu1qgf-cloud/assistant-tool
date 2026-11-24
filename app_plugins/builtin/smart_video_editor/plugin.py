@@ -635,7 +635,7 @@ class SmartVideoEditorPlugin:
 
     def _reanalyze_review_task(self, dialog, task_index):
         """GUI side only: select fresh sources, submit plain data, deliver on GUI signals."""
-        from PyQt6 import sip
+        from qt_compat import is_qobject_deleted
         from .review_reanalysis import refresh_job
         if not self.context.background_tasks.is_accepting():
             raise RuntimeError("程序正在退出，不能刷新分析。")
@@ -656,7 +656,7 @@ class SmartVideoEditorPlugin:
         reference, generation = weakref.ref(dialog), dialog._task_refresh_generation
         def receive(result):
             view = reference()
-            if view is None or sip.isdeleted(view):
+            if view is None or is_qobject_deleted(view):
                 return False
             return view.apply_task_reanalysis(task_index, result, generation)
         return self._start_worker("analyze", settings, jobs=selected, model_loader=loader, analysis_receiver=receive)

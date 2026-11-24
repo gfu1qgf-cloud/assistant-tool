@@ -227,8 +227,7 @@ class CompletionShutdownTests(unittest.TestCase):
         close = next(n.lineno for n in calls if isinstance(n.func,ast.Attribute) and isinstance(n.func.value,ast.Name)
                      and n.func.value.id=='storage' and n.func.attr=='close')
         logs = next(n.lineno for n in calls if isinstance(n.func,ast.Name) and n.func.id=='shutdown_application_logging')
-        qt = next(n.lineno for n in calls if isinstance(n.func,ast.Attribute) and isinstance(n.func.value,ast.Name)
-                  and n.func.value.id=='sip' and n.func.attr=='delete')
+        qt = next(n.lineno for n in calls if isinstance(n.func,ast.Name) and n.func.id=='delete_qobject')
         self.assertGreater(request, close); self.assertGreater(request,logs); self.assertGreater(request,qt)
 
     def test_main_exit_quits_only_if_normal_close_was_accepted(self):

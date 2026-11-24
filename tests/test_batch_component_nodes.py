@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from qt_compat import QtWidgets, QtGui, QtCore
+from qt_test_support import mock_menu_exec
 from model.BackgroundTasks import TaskRunContext
 from model.node_workflow.contracts import ColorValue, ResourceRef
 from model.node_workflow.graph import validate, evaluate_graph, new_node
@@ -423,7 +424,7 @@ class ComponentNodeUiTests(ComponentNodeTests):
                 actions=menu.actions(); found.extend(a.text() for a in actions)
                 self.assertTrue(actions[0].isEnabled())
             rect=dialog.layer_panel.list.visualItemRect(dialog.layer_panel.list.currentItem())
-            with patch.object(QtWidgets.QMenu,'exec',menu_exec):
+            with mock_menu_exec(menu_exec):
                 dialog.layer_panel._component_menu(rect.center())
             self.assertIn('转换为节点效果…',found)
 

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from qt_compat import QtCore, QtGui, QtWidgets
-from PyQt6.QtTest import QTest
+from PySide6.QtTest import QTest
 from app_plugins.builtin.batch_text_video.polygon_wrap import normalize_polygons, polygon_exclusions, MAX_VERTICES
 from app_plugins.builtin.batch_text_video.polygon_editor import PolygonCanvas, PolygonDialog
 from app_plugins.builtin.batch_text_video.text_wrap import intervals, bind_exclusions, exclusions

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from qt_compat import QtCore, QtWidgets
-from PyQt6 import QtTest
+from qt_compat import QtTest
 from PYUI.first_run_pyui import FirstRunDialog
 from PYUI.startup_guide_pyui import StartupGuideDialog
 from PYUI.protected_storage_pyui import StorageChooser

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 from qt_compat import QtCore, QtGui, QtWidgets
-from PyQt6.QtTest import QTest
+from PySide6.QtTest import QTest
 from app_plugins.builtin.batch_text_video import fonts
 from app_plugins.builtin.batch_text_video.layout import ensure_fonts, render_overlay, render_preview_overlay
 from app_plugins.builtin.batch_text_video.layers import componentize_layers

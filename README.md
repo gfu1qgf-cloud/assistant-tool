@@ -53,10 +53,14 @@ Google 服务需要用户自行创建 OAuth 桌面客户端，并把相应凭据
 从源码运行：
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe main.py
+py -3.14 -m venv .venv-py314
+.\.venv-py314\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv-py314\Scripts\python.exe packaging/install_source_media.py
+.\.venv-py314\Scripts\python.exe packaging/fetch_ffmpeg.py
+.\启动程序.cmd
 ```
+
+媒体准备只改此源码环境。字幕解码使用独立的 LGPL FFmpeg DLL；渲染使用 `runtime/ffmpeg` 中单独执行的 FFmpeg，保留原有 H.264/H.265 编码。已准备好的工作树只需运行 `启动程序.cmd`，不必重复安装或打包。源码首次启动使用该工作树自己的配置；不要把另一份正在运行的程序的私有数据目录直接接到这里。
 
 ## 离线安全模式
 
@@ -82,7 +86,7 @@ python -m venv .venv
 
 下载后解压整个目录，运行 `AssistantTool.exe` 并完成首次使用向导。保留 `config.example.json` 作为初始化模板；不要只移动 EXE，旁边的 `_internal` 目录是运行所需依赖。
 
-视频预览使用 PyQt6 自带的 Qt Multimedia，等比显示完整画面，不再嵌入 mpv／FFplay 外部窗口。
+视频预览使用 PySide6 自带的 Qt Multimedia，等比显示完整画面，不再嵌入 mpv／FFplay 外部窗口。
 发布包包含 Qt6 媒体模块与解码插件，完整性检查会验证这些文件，不再下载或打包 mpv。
 剪辑导出、字幕渲染和媒体探测继续使用随包提供的标准 FFmpeg 工具。
 

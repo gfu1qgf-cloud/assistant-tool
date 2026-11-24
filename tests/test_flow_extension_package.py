@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 from runpy import run_path
+import subprocess
+import sys
 import tempfile
 import unittest
 from zipfile import ZipFile
@@ -25,7 +27,7 @@ class FlowExtensionPackageTests(unittest.TestCase):
             with ZipFile(first / f"FlowBridge-{result['bridge_version']}.zip") as archive:
                 self.assertIn('INSTALL.txt', archive.namelist())
                 self.assertIn('GPL-3.0.txt', archive.namelist())
-                self.assertEqual(len([n for n in archive.namelist() if n.startswith('FlowBridge/')]), 15)
+                self.assertIn('FlowBridge/GPL-3.0.txt', archive.namelist())
             with ZipFile(first / f"FlowBridge-{result['bridge_version']}-source.zip") as archive:
                 self.assertIn('tools/flow_security_patches.py', archive.namelist())
                 self.assertIn('browser_extensions/flow_adapter/page_boundary.js', archive.namelist())
@@ -33,6 +35,15 @@ class FlowExtensionPackageTests(unittest.TestCase):
                 self.assertNotIn('browser_extensions/flow_bridge/manifest.json', archive.namelist())
                 expected = set(self.api['SOURCE_FILES']) | {'REBUILD.txt', 'REVIEW.txt'}
                 self.assertEqual(set(archive.namelist()), expected)
+                self.assertFalse(any(name.startswith('app_plugins/') for name in archive.namelist()))
+                rebuilt = Path(temporary) / 'unpacked'
+                archive.extractall(rebuilt)
+            subprocess.run([sys.executable, str(rebuilt / 'tools/build_flow_bridge.py')],
+                           cwd=rebuilt, capture_output=True, check=True, timeout=30)
+            with ZipFile(first / f"FlowBridge-{result['bridge_version']}.zip") as archive:
+                for name in result['files']:
+                    self.assertEqual((rebuilt / 'browser_extensions/flow_bridge' / name).read_bytes(),
+                                     archive.read('FlowBridge/' + name))
 
     def test_existing_output_is_never_overwritten(self):
         with tempfile.TemporaryDirectory() as directory:

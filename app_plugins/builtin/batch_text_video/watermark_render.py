@@ -9,7 +9,7 @@ def alpha_bounds(image):
     image = image.convertToFormat(QtGui.QImage.Format.Format_ARGB32_Premultiplied)
     if image.isNull():
         return QtCore.QRect()
-    data = np.frombuffer(image.constBits().asstring(image.sizeInBytes()), dtype=np.uint8)
+    data = np.frombuffer(bytes(image.constBits()), dtype=np.uint8)
     rows = data.reshape(image.height(), image.bytesPerLine())
     pixels = rows[:, :image.width() * 4].reshape(image.height(), image.width(), 4)
     alpha = pixels[:, :, 3 if sys.byteorder == "little" else 0]

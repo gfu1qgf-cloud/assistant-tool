@@ -118,7 +118,7 @@ def keyed_image(image, layer):
     # poster only; continuous preview/final use FFmpeg, not Python frame loops.
     import numpy as np
     rgba = image.convertToFormat(QtGui.QImage.Format.Format_RGBA8888)
-    data = np.frombuffer(rgba.constBits().asstring(rgba.sizeInBytes()), dtype=np.uint8).reshape(
+    data = np.frombuffer(bytes(rgba.constBits()), dtype=np.uint8).reshape(
         rgba.height(), rgba.bytesPerLine())[:, :rgba.width()*4].reshape(rgba.height(), rgba.width(), 4).copy()
     key = np.array(key_color(layer), dtype=np.float32)
     if layer.get("key_cleanup", False):
@@ -146,7 +146,7 @@ def keyed_image(image, layer):
             mask = read_image(mask_path, rgba.size()).scaled(rgba.size(),
                 QtCore.Qt.AspectRatioMode.IgnoreAspectRatio, QtCore.Qt.TransformationMode.SmoothTransformation)
             mask = mask.convertToFormat(QtGui.QImage.Format.Format_RGBA8888)
-            trimap = np.frombuffer(mask.constBits().asstring(mask.sizeInBytes()), dtype=np.uint8).reshape(
+            trimap = np.frombuffer(bytes(mask.constBits()), dtype=np.uint8).reshape(
                 mask.height(), mask.bytesPerLine())[:, :mask.width()*4].reshape(mask.height(), mask.width(), 4)
         alpha, protection = enhanced_alpha(alpha, layer, trimap)
     else:

@@ -136,7 +136,7 @@ class LayerDragDropTests(unittest.TestCase):
             mime = QtCore.QMimeData(); mime.setUrls([QtCore.QUrl.fromLocalFile(str(path))])
             events = self.drop(panel.list.viewport(), mime)
             self.assertTrue(events[-1].isAccepted())
-            from PyQt6.QtTest import QTest
+            from PySide6.QtTest import QTest
             for _ in range(1000):
                 if panel.worker is None: break
                 QTest.qWait(10)

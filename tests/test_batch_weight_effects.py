@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from qt_compat import QtCore, QtGui, QtWidgets
-from PyQt6.QtTest import QTest
+from PySide6.QtTest import QTest
 from app_plugins.builtin.batch_text_video.component_ui import TextBoxProperties
 from app_plugins.builtin.batch_text_video.layer_ui import LayerPanel
 from app_plugins.builtin.batch_text_video.layers import componentize_layers, normalize_layers

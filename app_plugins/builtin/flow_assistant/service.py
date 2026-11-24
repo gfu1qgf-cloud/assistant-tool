@@ -13,8 +13,8 @@ import uuid
 import weakref
 
 from qt_compat import QtCore, QtNetwork
-from PyQt6 import sip
-from PyQt6.QtWebSockets import QWebSocketServer
+from qt_compat import is_qobject_deleted
+from PySide6.QtWebSockets import QWebSocketServer
 
 from .archive import archive_download
 from .credit_packs import active_count
@@ -57,7 +57,7 @@ def compose_receipts(rows):
 
 
 def socket_alive(socket):
-    return socket is not None and (not isinstance(socket, QtCore.QObject) or not sip.isdeleted(socket))
+    return socket is not None and (not isinstance(socket, QtCore.QObject) or not is_qobject_deleted(socket))
 
 
 def temporary_database_lock(error):

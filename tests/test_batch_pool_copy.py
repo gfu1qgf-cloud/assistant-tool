@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from qt_compat import QtCore, QtGui, QtWidgets
-from PyQt6.QtTest import QTest
+from PySide6.QtTest import QTest
 from app_plugins.builtin.batch_text_video import pool_copy as pc
 from app_plugins.builtin.batch_text_video import pool_copy_ui as ui
 from app_plugins.builtin.batch_text_video.custom_pools import create_pool, get_pool

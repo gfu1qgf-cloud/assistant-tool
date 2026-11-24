@@ -1,7 +1,7 @@
 """Magnetic independent windows never occupy or resize the host layout."""
 import unittest
 from qt_compat import QtCore, QtWidgets
-from PyQt6.QtTest import QTest
+from PySide6.QtTest import QTest
 from PYUI.node_window import NodeWindow
 
 

@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch, Mock
 
 from qt_compat import QtCore, QtGui, QtWidgets
-from PyQt6.QtTest import QTest
+from PySide6.QtTest import QTest
 from app_plugins.builtin.batch_text_video.store import Store, fresh_state
 from app_plugins.builtin.batch_text_video.pools import (
     migrate_pools, merge_copies, add_videos, new_copy, pairing_plan, apply_pairs, bind_pool_layers)

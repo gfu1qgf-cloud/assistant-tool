@@ -4,7 +4,7 @@ from functools import wraps
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets
-from PyQt6 import sip
+from qt_compat import is_qobject_deleted
 from model.FileLocations import open_file_location
 from .rules import DEFAULT_RULES, ROLES, normalize_rules, paragraph_roles, summary
 from .background import run_document_job
@@ -15,7 +15,7 @@ from .google_docs import document_target
 def guarded(method):
     @wraps(method)
     def action(self, *args, **kwargs):
-        if sip.isdeleted(self) or self.stopping: return
+        if is_qobject_deleted(self) or self.stopping: return
         try: return method(self, *args, **kwargs)
         except Exception as error:
             if not self.stopping:

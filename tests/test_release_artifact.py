@@ -19,11 +19,16 @@ REQUIRED = (
     "app_icon.ico",
     "_internal/任务登记表格.ods",
     "config.example.json",
-    "_internal/PyQt6/Qt6/bin/Qt6Multimedia.dll",
-    "_internal/PyQt6/Qt6/plugins/multimedia/ffmpegmediaplugin.dll",
+    "_internal/PySide6/Qt6Core.dll",
+    "_internal/PySide6/Qt6Multimedia.dll",
+    "_internal/PySide6/plugins/multimedia/ffmpegmediaplugin.dll",
+    "_internal/shiboken6/Shiboken.pyd",
     "_internal/runtime/ffmpeg/ffmpeg.exe",
     "_internal/runtime/ffmpeg/ffprobe.exe",
+    "_internal/runtime/ffmpeg/ffplay.exe",
     "_internal/runtime/ffmpeg/LICENSE",
+    "_internal/runtime/ffmpeg/README.txt",
+    "_internal/runtime/ffmpeg/BUILD_INFO.txt",
 ) + tuple("browser_extensions/flow_bridge/" + name
           for name in sorted(release_guard["REQUIRED_FLOW_BRIDGE_FILES"]))
 
@@ -41,6 +46,21 @@ class ReleaseArtifactTests(unittest.TestCase):
     def test_clean_package_passes(self):
         archive = self.make_archive(REQUIRED)
         self.assertEqual(validate_release_archive(archive), len(REQUIRED))
+
+    def test_pyqt_cannot_leak_into_pyside_bundle(self):
+        archive = self.make_archive((*REQUIRED, '_internal/PyQt6/QtCore.pyd'))
+        with self.assertRaisesRegex(ValueError, 'PyQt6/QtCore'):
+            validate_release_archive(archive)
+
+    def test_known_license_gaps_block_public_release_not_local_validation(self):
+        archive = self.make_archive((*REQUIRED,
+            '_internal/av.libs/libx264-165-abcdef.dll',
+            '_internal/PySide6/Qt6GraphsWidgets.dll'))
+        self.assertEqual(validate_release_archive(archive), len(REQUIRED) + 2)
+        with self.assertRaises(ValueError) as error:
+            validate_release_archive(archive, public=True)
+        for text in ('此包仅供本机测试', 'x264/x265', 'qt6graphswidgets.dll', '对应源码'):
+            self.assertIn(text, str(error.exception))
 
     def test_private_runtime_config_fails(self):
         archive = self.make_archive((*REQUIRED, "config.json"))

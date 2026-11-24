@@ -386,7 +386,7 @@ class PlaybackController:
         self.playback_worker = None
         self._refresh_playback_buttons()
         if self._batch_after_preview is not None:
-            QtCore.QTimer.singleShot(0,self._start_pending_batch)
+            QtCore.QTimer.singleShot(0, self, self._start_pending_batch)
 
     def _start_pending_batch(self):
         selected, self._batch_after_preview = self._batch_after_preview, None

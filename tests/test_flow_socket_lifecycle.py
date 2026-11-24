@@ -6,8 +6,8 @@ import unittest
 import weakref
 from unittest.mock import MagicMock, patch
 
-from PyQt6 import sip
-from PyQt6.QtWebSockets import QWebSocket
+from qt_compat import delete_qobject
+from PySide6.QtWebSockets import QWebSocket
 import test_flow_assistant as fixtures
 from app_plugins.builtin.flow_assistant.service import EXTENSION_ID, PROTOCOL, FlowService
 
@@ -25,7 +25,7 @@ class SocketLifecycleTests(unittest.TestCase):
             'authorized': True, 'connected': time.time(), 'account': 'fixture@example.test',
             'credits': 70, 'credits_local': True, 'page_ready': True, 'page_at': time.time()}
         service.clients[socket] = client
-        sip.delete(socket)
+        delete_qobject(socket)
         return socket, client
 
     def test_deleted_old_wrapper_does_not_interrupt_replacement_handshake(self):
@@ -76,7 +76,7 @@ class SocketLifecycleTests(unittest.TestCase):
             service._accept()
         self.assertIs(socket.parent(), service)
         self.assertIn(socket, service.clients)
-        sip.delete(socket)
+        delete_qobject(socket)
         self.assertNotIn(socket, service.clients)
         service._disconnected(socket)
         service.execute({'action': 'stop'})
@@ -94,7 +94,7 @@ class SocketLifecycleTests(unittest.TestCase):
         self.assertIsNone(owner(), 'socket handlers must not keep a retired coordinator alive')
         socket.textMessageReceived.emit('{}')
         socket.disconnected.emit()
-        sip.delete(socket)
+        delete_qobject(socket)
 
 
 if __name__ == '__main__':

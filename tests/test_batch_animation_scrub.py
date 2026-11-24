@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from qt_compat import QtCore, QtGui, QtWidgets
-from PyQt6.QtTest import QTest
+from PySide6.QtTest import QTest
 from app_plugins.builtin.batch_text_video.preview_timeline import AnimationTimeline, editor_duration
 from app_plugins.builtin.batch_text_video.scrolling_text import new_scrolling_component, render_scroll_preview
 from app_plugins.builtin.batch_text_video.layers import normalize_layers, DEFAULT_LAYERS, ImageCache

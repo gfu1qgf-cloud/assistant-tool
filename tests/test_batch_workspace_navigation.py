@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from qt_test_support import mock_menu_exec
 from app_plugins.builtin.batch_text_video.ui import BatchTextVideoDialog
 from app_plugins.builtin.batch_text_video.store import Store
 from app_plugins.builtin.batch_text_video.custom_pools import create_pool, add_pool_paths
@@ -107,7 +108,7 @@ class WorkspaceNavigationTests(unittest.TestCase):
             use_menu.actions()[0].trigger()
             return use_menu.actions()[0]
 
-        with patch.object(QtWidgets.QMenu, 'exec', new=choose_use_action), \
+        with mock_menu_exec(choose_use_action), \
              patch.object(dialog, 'use_pool_images') as use:
             dialog.pool_tab_menu(bar.tabRect(tab).center())
             use.assert_called_once_with(False, key)
@@ -138,7 +139,7 @@ class WorkspaceNavigationTests(unittest.TestCase):
         def choose_delete(menu, position):
             return next(action for action in menu.actions() if action.text() == '删除此资源池…')
 
-        with patch.object(QtWidgets.QMenu, 'exec', new=choose_delete), \
+        with mock_menu_exec(choose_delete), \
              patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.StandardButton.Yes):
             dialog.pool_tab_menu(bar.tabRect(index).center())
         self.assertEqual(dialog.resources.currentIndex(), 0)

@@ -49,7 +49,7 @@ class ChromaColorParityTests(unittest.TestCase):
     def compare(self, image, layer):
         normalize_visual(layer)
         poster = keyed_image(image, layer).convertToFormat(QtGui.QImage.Format.Format_RGBA8888)
-        expected = np.frombuffer(poster.constBits().asstring(poster.sizeInBytes()), np.uint8).reshape(
+        expected = np.frombuffer(bytes(poster.constBits()), np.uint8).reshape(
             poster.height(), poster.bytesPerLine())[:, :poster.width() * 4].reshape(poster.height(), poster.width(), 4)
         actual = self.native(image, layer)
         # Ignore fully transparent RGB. Alpha-zero pixels do not reach the video.

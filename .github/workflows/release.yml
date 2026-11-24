@@ -73,7 +73,7 @@ jobs:
           Compress-Archive -Path dist\AssistantTool\* -DestinationPath dist_final\AssistantTool-Windows.zip
 
       - name: Check release privacy and completeness
-        run: python packaging/check_release_artifact.py dist_final/AssistantTool-Windows.zip
+        run: python packaging/check_release_artifact.py --public dist_final/AssistantTool-Windows.zip
 
       - name: Package matching Flow extension and corresponding sources
         run: python packaging/package_flow_extension.py --application dist/AssistantTool --output dist_final/flow --commit "$env:GITHUB_SHA"

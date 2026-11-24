@@ -14,7 +14,7 @@ import tempfile
 BRIDGE_FILES = frozenset({
     'background.js', 'content-isolated.js', 'lzx-background.js', 'lzx-content.js',
     'lzx-options.js', 'lzx-page.js', 'lzx-reference.js', 'manifest.json',
-    'options.html', 'SOURCE.json', 'UPSTREAM_LICENSE', 'UPSTREAM_LICENSE.LIST',
+    'options.html', 'SOURCE.json', 'UPSTREAM_LICENSE', 'UPSTREAM_LICENSE.LIST', 'GPL-3.0.txt',
     'injects/flow-proxy.js', 'injects/ui.css', 'injects/ui.js',
 })
 

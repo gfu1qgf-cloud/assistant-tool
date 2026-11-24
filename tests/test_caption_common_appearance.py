@@ -219,7 +219,7 @@ class CaptionCommonTests(unittest.TestCase):
             return sum(predicate(image.pixelColor(x,y)) for y in range(image.height()) for x in range(image.width()))
         def foreground_channel(image):
             image=image.convertToFormat(QtGui.QImage.Format.Format_RGBA8888_Premultiplied)
-            return image.constBits().asstring(image.sizeInBytes())[1::4]
+            return bytes(image.constBits())[1::4]
         hard_green,soft_green=foreground_channel(hard),foreground_channel(soft)
         self.assertLessEqual(max(abs(a-b) for a,b in zip(hard_green,soft_green)),2)
         blue=lambda p:p.alpha()>0 and p.red()<20 and p.green()<20 and p.blue()>100

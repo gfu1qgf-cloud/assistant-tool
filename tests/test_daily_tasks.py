@@ -15,6 +15,7 @@ if str(_WORKSPACE_ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from qt_compat import QtCore, QtWidgets
+from qt_test_support import mock_menu_exec
 
 from app_plugins.api import MAIN_MENU
 from app_plugins.builtin.daily_tasks import (
@@ -801,14 +802,14 @@ class TestDailyTasksUIAndIntegration(unittest.TestCase):
 
             # Right click on row 1
             rect = dialog.task_table.visualRect(dialog.task_table.model().index(1, 0))
-            with patch.object(QtWidgets.QMenu, "exec"):
+            with mock_menu_exec():
                 dialog._show_task_context_menu(rect.center())
 
             self.assertEqual(dialog.task_table.currentRow(), 1)
             self.assertEqual(dialog._selected_task_id(), self.store.get_tasks()[1]["id"])
 
             # Right click on empty space below rows
-            with patch.object(QtWidgets.QMenu, "exec"):
+            with mock_menu_exec():
                 dialog._show_task_context_menu(QtCore.QPoint(50, 900))
             self.assertEqual(dialog.task_table.currentRow(), -1)
             self.assertIsNone(dialog._selected_task_id())

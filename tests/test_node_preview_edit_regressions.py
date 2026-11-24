@@ -5,7 +5,7 @@ from unittest import mock
 
 import test_node_workspace as fixture
 from qt_compat import QtCore, QtWidgets
-from PyQt6.QtTest import QTest
+from PySide6.QtTest import QTest
 from model.node_workflow.graph import empty_graph, new_node
 
 

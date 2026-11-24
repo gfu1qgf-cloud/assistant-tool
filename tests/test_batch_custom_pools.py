@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch, Mock
 
 from qt_compat import QtCore, QtGui, QtWidgets
-from PyQt6.QtTest import QTest
+from PySide6.QtTest import QTest
 from app_paths import APP_ROOT
 from app_plugins.builtin.batch_text_video.custom_pools import (
     POOL_TYPES, create_pool, get_pool, add_pool_paths, normalize_pools, music_source, assign_voices)

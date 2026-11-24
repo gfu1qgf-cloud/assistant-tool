@@ -16,7 +16,7 @@ from app_plugins.builtin.batch_text_video.text_components import render_text_box
 
 def pixels(image):
     rgba = image.convertToFormat(QtGui.QImage.Format.Format_RGBA8888)
-    return np.frombuffer(rgba.constBits().asstring(rgba.sizeInBytes()), np.uint8).reshape(rgba.height(), rgba.width(), 4)
+    return np.frombuffer(bytes(rgba.constBits()), np.uint8).reshape(rgba.height(), rgba.width(), 4)
 
 
 class AdvancedFontPresets(unittest.TestCase):
@@ -50,7 +50,7 @@ class AdvancedFontPresets(unittest.TestCase):
             raw = QtGui.QRawFont.fromFont(font)
             self.assertEqual(raw.familyName(), name)
             for ch in 'Žáôľñí':
-                self.assertTrue(raw.supportsCharacter(ch), (name, ch))
+                self.assertTrue(raw.supportsCharacter(ord(ch)), (name, ch))
 
     def test_both_gradient_channels_reach_real_pixels_and_can_be_edited(self):
         layer = self.layer(text='IIII IIII', font='Poppins', font_min=100, font_max=100, height=86,

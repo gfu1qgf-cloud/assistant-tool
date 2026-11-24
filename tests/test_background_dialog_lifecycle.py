@@ -24,7 +24,7 @@ class BackgroundDialogLifecycleTests(unittest.TestCase):
             import app_paths
             app_paths.APP_ROOT=app_paths.DATA_ROOT=Path(temporary.name)
             from qt_compat import QtCore,QtWidgets
-            from PyQt6 import sip
+            from qt_compat import is_qobject_deleted
             from model.BackgroundTasks import BackgroundTaskManager
             spec=importlib.util.spec_from_file_location('native_view',source)
             module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
@@ -67,8 +67,8 @@ class BackgroundDialogLifecycleTests(unittest.TestCase):
                 view.refresh()
                 QtCore.QCoreApplication.sendPostedEvents(None,QtCore.QEvent.Type.DeferredDelete)
                 app.processEvents()
-                assert sip.isdeleted(card)
-                assert all(not sip.isdeleted(message) for message in messages)
+                assert is_qobject_deleted(card)
+                assert all(not is_qobject_deleted(message) for message in messages)
                 # Half the time dismiss dialogs, half close the entire panel.
                 if iteration%2:
                     for message in messages:message.accept()
@@ -78,7 +78,7 @@ class BackgroundDialogLifecycleTests(unittest.TestCase):
                 manager.shutdown();view.close();view.deleteLater();manager.deleteLater()
                 QtCore.QCoreApplication.sendPostedEvents(None,QtCore.QEvent.Type.DeferredDelete)
                 app.processEvents()
-                assert all(sip.isdeleted(message) for message in messages)
+                assert all(is_qobject_deleted(message) for message in messages)
             os.chdir(previous);temporary.cleanup()
             print('native-lifecycle-ok',scenario)
         ''')

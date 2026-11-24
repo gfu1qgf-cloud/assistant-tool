@@ -11,6 +11,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from qt_test_support import mock_menu_exec
 from app_plugins.builtin.smart_video_editor.engine import (
     build_script_word_records,
     export_smart_video_bundle,
@@ -541,7 +542,7 @@ class ExportBlockersUiTests(unittest.TestCase):
         widget._segment_rects = [(QtCore.QRectF(200, 36, 100, 35), segment)]
         event = QtGui.QContextMenuEvent(QtGui.QContextMenuEvent.Reason.Mouse,
                                        QtCore.QPoint(250, 50), QtCore.QPoint(250, 50))
-        with mock.patch.object(QtWidgets.QMenu, "exec", lambda menu, *_args: next(
+        with mock_menu_exec(lambda menu, *_args: next(
             action for action in menu.actions() if action.text().startswith("确认保留"))):
             widget.contextMenuEvent(event)
         self.assertTrue(clip["included"])

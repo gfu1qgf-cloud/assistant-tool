@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from qt_compat import QtCore, QtWidgets
-from PyQt6 import sip
+from qt_compat import is_qobject_deleted
 from model.OdsHelper import TaskData, ReadTaskOds2
 from model.TaskLoading import TaskLoadEngine, TaskLoadRequest, TaskLoadCancelled, TaskLoadError, TaskLoadResult
 from PYUI.task_loading import TaskLoadController
@@ -224,7 +224,7 @@ class AsyncLoadingTests(unittest.TestCase):
                 break
             self.app.processEvents()
             time.sleep(.002)
-        if not sip.isdeleted(self.host):
+        if not is_qobject_deleted(self.host):
             self.host.deleteLater()
         self.app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
         self.temp.cleanup()

@@ -80,8 +80,8 @@ class CaptionPreviewPerformanceTests(unittest.TestCase):
         raster,_=render_design(layer,540,960,words=words,duration=2,time=.7)
         with patch.object(text_outline,'preview_geometry',return_value=nullcontext()):
             reference,_=render_design(layer,540,960,words=words,duration=2,time=.7)
-        a=np.frombuffer(raster.constBits().asstring(raster.sizeInBytes()),np.uint8).astype(float)
-        b=np.frombuffer(reference.constBits().asstring(reference.sizeInBytes()),np.uint8).astype(float)
+        a=np.frombuffer(bytes(raster.constBits()),np.uint8).astype(float)
+        b=np.frombuffer(bytes(reference.constBits()),np.uint8).astype(float)
         self.assertLess(np.mean(abs(a-b)),.3)
         self.assertEqual(raster.pixelColor(0,0).alpha(),0)
 

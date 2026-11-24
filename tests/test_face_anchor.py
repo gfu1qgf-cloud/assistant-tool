@@ -26,7 +26,7 @@ POINT=dict(found=1,ax=.25,ay=.2,aspect=2/3)
 
 def rgba(image):
     image=image.convertToFormat(QtGui.QImage.Format.Format_RGBA8888)
-    return np.frombuffer(image.constBits().asstring(image.sizeInBytes()),np.uint8).reshape(
+    return np.frombuffer(bytes(image.constBits()),np.uint8).reshape(
         image.height(),image.bytesPerLine())[:,:image.width()*4].reshape(image.height(),image.width(),4).copy()
 
 

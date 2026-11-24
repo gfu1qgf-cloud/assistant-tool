@@ -61,7 +61,7 @@ class PropertyAndTableTests(unittest.TestCase):
             for align in ("left","center","right"):
                 title.update(vertical=vertical,align=align)
                 image,_ = render_overlay("Test","",360,640,{**DEFAULTS,"layers":layers,"darkness":0})
-                images.add(bytes(image.constBits().asstring(image.sizeInBytes())))
+                images.add(bytes(image.constBits()))
         self.assertEqual(len(images),9)
         reference,_ = render_overlay("Test","",360,640,{**DEFAULTS,"layers":layers})
         changed,_ = render_overlay("Test","",360,640,{**DEFAULTS,"layers":layers,"font":"nonexistent",

@@ -2033,7 +2033,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self._preview_accept_results = True
         super().showEvent(event)
         if hasattr(self,'association_access') and not self.is_batch_busy():
-            QtCore.QTimer.singleShot(0,self.refresh_preview)
+            QtCore.QTimer.singleShot(0, self, self.refresh_preview)
         if getattr(self, '_overlay_request', None) is None:
             self.update_preview()
 

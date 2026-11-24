@@ -113,8 +113,14 @@ class NodeWorkspace(QtWidgets.QWidget):
             action.setEnabled(False)
         self.history.stack.canUndoChanged.connect(self.undo_action.setEnabled)
         self.history.stack.canRedoChanged.connect(self.redo_action.setEnabled)
-        self.history.stack.undoTextChanged.connect(lambda title: self.undo_action.setText("撤销" + (" · " + title if title else "")))
-        self.history.stack.redoTextChanged.connect(lambda title: self.redo_action.setText("重做" + (" · " + title if title else "")))
+        from qt_compat import is_qobject_deleted
+        def sync_history_title(action, prefix, title):
+            # QUndoStack emits while destroying its history, possibly after
+            # the menu-owned QAction is already gone.
+            if not is_qobject_deleted(action):
+                action.setText(prefix + (" · " + title if title else ""))
+        self.history.stack.undoTextChanged.connect(partial(sync_history_title, self.undo_action, "撤销"))
+        self.history.stack.redoTextChanged.connect(partial(sync_history_title, self.redo_action, "重做"))
         nodes_menu = self.menu.addMenu("节点")
         self._action(nodes_menu, "查找／添加节点…（画布按 Tab）", self.show_node_search)
         nodes_menu.addSeparator()

@@ -141,7 +141,7 @@ class ContinuousCursorTests(CursorTests):
                 for i,t in enumerate(times):
                     preview,_=render_design(layer,540,960,words=self.gapped_words(),duration=2.4,time=t)
                     image=preview.convertToFormat(QtGui.QImage.Format.Format_RGBA8888)
-                    data=np.frombuffer(image.constBits().asstring(image.sizeInBytes()),np.uint8).reshape(960,540,4)
+                    data=np.frombuffer(bytes(image.constBits()),np.uint8).reshape(960,540,4)
                     output=os.environ.get('LZX_CURSOR_QA')
                     if output:
                         QtGui.QImage(frames[i].tobytes(),540,960,540*4,QtGui.QImage.Format.Format_RGBA8888).copy().save(str(Path(output)/f'{follow}-{mode}-{t}-actual.png'))

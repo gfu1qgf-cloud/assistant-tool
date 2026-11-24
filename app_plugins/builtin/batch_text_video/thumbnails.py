@@ -178,10 +178,10 @@ class ThumbnailService(QtCore.QObject):
 
     def _pump(self):
         if self.stopped: return
-        from PyQt6 import sip
+        from qt_compat import is_qobject_deleted
         for owner, reference in list(self.owners.items()):
             view = reference()
-            if view is None or sip.isdeleted(view):
+            if view is None or is_qobject_deleted(view):
                 self.owners.pop(owner, None); self.wanted.pop(owner, None)
         for rows in self.wanted.values():
             for key in rows:

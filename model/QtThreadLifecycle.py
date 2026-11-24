@@ -4,7 +4,7 @@ Use connect_thread_finished instead of reading a mutable worker field from an
 unqualified finished callback. A completed/result signal is not a lifetime end.
 """
 import logging
-from PyQt6 import sip
+from qt_compat import is_qobject_deleted
 from qt_compat import QtCore
 
 
@@ -12,7 +12,7 @@ def thread_is_active(thread):
     if thread is None:
         return False
     if isinstance(thread, QtCore.QThread):
-        if sip.isdeleted(thread):
+        if is_qobject_deleted(thread):
             return False
         if QtCore.QThread.currentThread() is thread:
             return thread.isRunning()
@@ -36,7 +36,7 @@ class _FinishedGate(QtCore.QObject):
         if self.delivered:
             return
         worker = self.worker
-        if sip.isdeleted(worker):
+        if is_qobject_deleted(worker):
             self._release()
             return
         if not worker.wait(0):
@@ -57,7 +57,7 @@ class _FinishedGate(QtCore.QObject):
         finally:
             if self.attribute is not None and getattr(self.owner, self.attribute, None) is worker:
                 setattr(self.owner, self.attribute, None)
-            if not sip.isdeleted(worker):
+            if not is_qobject_deleted(worker):
                 worker.deleteLater()
             self._release()
 

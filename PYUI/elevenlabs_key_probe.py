@@ -31,8 +31,8 @@ class _Probe(QtCore.QRunnable):
         except RuntimeError:
             # QApplication can delete its QObject tree while a bounded network
             # lookup is still returning. No result belongs to that dead UI.
-            from PyQt6 import sip
-            if sip.isdeleted(self.signals):
+            from qt_compat import is_qobject_deleted
+            if is_qobject_deleted(self.signals):
                 return False
             raise
 

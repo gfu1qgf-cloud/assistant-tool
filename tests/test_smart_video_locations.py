@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from qt_compat import QtCore, QtGui, QtWidgets
+from qt_test_support import mock_menu_exec
 from model import FileLocations as locations
 from app_plugins.builtin.smart_video_editor.ui import SmartVideoReviewDialog
 from app_plugins.builtin.smart_video_editor.timeline_widget import SmartTimelineWidget
@@ -160,7 +161,7 @@ class SmartVideoLocationGuiTests(unittest.TestCase):
             reveal.reset_mock()
             def execute(menu, _position):
                 next(action for action in menu.actions() if action.text() == "打开文件位置").trigger()
-            with patch.object(QtWidgets.QMenu, "exec", execute):
+            with mock_menu_exec(execute):
                 point = dialog.table.visualItemRect(dialog.table.item(0, dialog.COL_FILE)).center()
                 dialog._clip_context_menu(point)
             reveal.assert_called_once_with(str(self.root / "source-0.mp4"), dialog)
@@ -175,9 +176,9 @@ class SmartVideoLocationGuiTests(unittest.TestCase):
         widget.clipLocationRequested.connect(reveal); widget.clipInclusionRequested.connect(include)
         def choose_location(menu, _position):
             return next(action for action in menu.actions() if action.text() == "打开文件位置")
-        with patch.object(QtWidgets.QMenu, "exec", choose_location): widget.contextMenuEvent(event)
+        with mock_menu_exec(choose_location): widget.contextMenuEvent(event)
         reveal.assert_called_once_with(7); include.assert_not_called(); event.accept.assert_called_once()
-        with patch.object(QtWidgets.QMenu, "exec", lambda menu, _position: next(
+        with mock_menu_exec(lambda menu, _position: next(
                 action for action in menu.actions() if action.text()=='删除整个原始片段（保留原文件）')): widget.contextMenuEvent(event)
         include.assert_called_once_with(7, False)
 

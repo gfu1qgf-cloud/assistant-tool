@@ -214,7 +214,7 @@ class RealScrollTextTests(unittest.TestCase):
         from PIL import Image, ImageChops, ImageStat
         def pillow(image):
             image = image.convertToFormat(QtGui.QImage.Format.Format_RGBA8888)
-            return Image.frombytes("RGBA", (image.width(), image.height()), image.constBits().asstring(image.sizeInBytes())).convert("RGB")
+            return Image.frombytes("RGBA", (image.width(), image.height()), bytes(image.constBits())).convert("RGB")
         return sum(ImageStat.Stat(ImageChops.difference(pillow(a), pillow(b))).mean)/3
 
     def state(self, root, value, duration=4):

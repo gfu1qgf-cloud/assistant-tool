@@ -295,7 +295,7 @@ class TextWrapTests(unittest.TestCase):
                 opaque.fill(QtGui.QColor('black'))
                 painter = QtGui.QPainter(opaque); painter.drawImage(0, 0, expected); painter.end()
                 rgb = opaque.convertToFormat(QtGui.QImage.Format.Format_RGB888)
-                reference = np.frombuffer(rgb.constBits().asstring(rgb.sizeInBytes()), np.uint8).reshape(640, rgb.bytesPerLine())[:, :1080].reshape(640, 360, 3)
+                reference = np.frombuffer(bytes(rgb.constBits()), np.uint8).reshape(640, rgb.bytesPerLine())[:, :1080].reshape(640, 360, 3)
                 if os.environ.get('LZX_TEXT_WRAP_SCREENSHOT'):
                     from PIL import Image
                     base = Path(os.environ['LZX_TEXT_WRAP_SCREENSHOT']).parent

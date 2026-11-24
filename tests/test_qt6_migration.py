@@ -9,12 +9,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 class Qt6MigrationTests(unittest.TestCase):
-    def test_runtime_is_pyqt6(self):
-        self.assertTrue(qt_compat.QtCore.PYQT_VERSION_STR.startswith("6."))
-        self.assertTrue(qt_compat.QtCore.QT_VERSION_STR.startswith("6."))
+    def test_runtime_is_pyside6(self):
+        self.assertEqual(qt_compat.QtCore.__name__, "PySide6.QtCore")
+        self.assertTrue(qt_compat.QtCore.qVersion().startswith("6."))
 
-    def test_production_source_has_no_pyqt5_imports(self):
-        import_pattern = re.compile(r"^\s*(?:from|import)\s+PyQt5\b", re.MULTILINE)
+    def test_production_source_has_no_pyqt_imports(self):
+        import_pattern = re.compile(r"^\s*(?:from|import)\s+PyQt[56]\b", re.MULTILINE)
         roots = ("main.py", "PYUI", "QTUI", "QtPlus", "model", "app_plugins")
         offenders = []
         for root_name in roots:
@@ -25,13 +25,12 @@ class Qt6MigrationTests(unittest.TestCase):
                     offenders.append(str(path.relative_to(PROJECT_ROOT)))
         self.assertEqual([], offenders)
 
-    def test_requirements_select_only_pyqt6(self):
+    def test_requirements_select_only_pyside6(self):
         requirements = (PROJECT_ROOT / "requirements.txt").read_text(
             encoding="utf-8-sig"
         ).lower()
-        self.assertIn("pyqt6==", requirements)
-        self.assertNotIn("pyqt5==", requirements)
-        self.assertNotIn("pyqt5_sip", requirements)
+        self.assertIn("pyside6==", requirements)
+        self.assertNotIn("pyqt", requirements)
 
     def test_smart_player_uses_qt6_multimedia_api(self):
         source = (

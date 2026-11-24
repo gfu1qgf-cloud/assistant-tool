@@ -169,7 +169,7 @@ class CursorTests(unittest.TestCase):
                 preview.save(str(Path(output)/f'cursor-{mode}-preview-{feather}.png'))
             def bounds(image):
                 image=image.convertToFormat(QtGui.QImage.Format.Format_RGBA8888)
-                data=np.frombuffer(image.constBits().asstring(image.sizeInBytes()),np.uint8).reshape(960,540,4)
+                data=np.frombuffer(bytes(image.constBits()),np.uint8).reshape(960,540,4)
                 color=data[:,:,:3].astype(np.int16)
                 ys,xs=np.where((color[:,:,1]>60)&(color[:,:,2]>60)&(color[:,:,1]-color[:,:,0]>20)&(color[:,:,2]-color[:,:,0]>20)&(data[:,:,3]>80))
                 self.assertGreater(len(xs),1)

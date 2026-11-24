@@ -1,6 +1,6 @@
 import unittest
 from qt_compat import QtCore, QtGui, QtWidgets
-from PyQt6.QtTest import QTest
+from PySide6.QtTest import QTest
 from app_plugins.builtin.batch_text_video.numeric_wheel import protect_numeric_wheels
 
 

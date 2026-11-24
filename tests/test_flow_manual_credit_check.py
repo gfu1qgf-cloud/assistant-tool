@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from qt_compat import QtCore, QtWidgets
+from qt_test_support import mock_menu_exec
 import test_flow_assistant as fixtures
 import test_flow_setup as setup_fixtures
 
@@ -97,7 +98,7 @@ class ManualCreditCheckTests(unittest.TestCase):
         def choose(menu, *_args):
             captured.extend(action.text() for action in menu.actions())
             menu.actions()[0].trigger()
-        with patch.object(QtWidgets.QMenu, 'exec', choose):
+        with mock_menu_exec(choose):
             dialog.browser_menu(dialog.browsers.visualItemRect(dialog.browsers.item(1, 0)).center())
         self.assertIn('检测选中浏览器积分', captured)
         self.assertEqual(commands[-1], {'action': 'credits', 'keys': ['profile:Profile 24'], 'manual': True})

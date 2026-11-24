@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from qt_compat import QtCore, QtGui, QtWidgets
-from PyQt6.QtTest import QTest
+from PySide6.QtTest import QTest
 from app_plugins.builtin.batch_text_video.store import Store, fresh_state
 from app_plugins.builtin.batch_text_video.ui import BatchTextVideoDialog, BatchWorker
 from app_plugins.builtin.batch_text_video.undo import EditHistory
