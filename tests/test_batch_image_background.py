@@ -10,7 +10,9 @@ from unittest.mock import patch
 import numpy as np
 from qt_compat import QtCore, QtGui, QtWidgets
 from app_plugins.builtin.batch_text_video import image_background as image_bg
-from app_plugins.builtin.batch_text_video.engine import probe, render_static_text, prepare_static_text
+from app_plugins.builtin.batch_text_video.engine import (
+    filter_file_option, prepare_static_text, probe, render_static_text, resolve_tools,
+)
 from app_plugins.builtin.batch_text_video.store import Store, fresh_state
 from app_plugins.builtin.batch_text_video.pools import add_videos, apply_pairs, pairing_plan
 from app_plugins.builtin.batch_text_video.pool_ui import PairingDialog
@@ -306,6 +308,38 @@ class ImageBackgroundTests(unittest.TestCase):
                 self.assertIn('/4.000000000', script)
                 prepared.encode(); preview = prepared.publish()
             self.assertAlmostEqual(probe(preview, ffprobe)['duration'], .6, delta=.05)
+
+    @unittest.skipUnless(FFMPEG, 'real FFmpeg required')
+    def test_static_composition_is_reused_without_shortening_narration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.source(directory)
+            voice = Path(directory) / 'voice.wav'
+            self.run_ffmpeg('-f', 'lavfi', '-i', 'sine=frequency=440:duration=1.37', voice)
+            state = self.state(directory, use_voice=True, background_blur=2, darkness=14,
+                               image_background_motion='none')
+            for layer in state['settings']['layers']:
+                layer['enabled'] = layer['id'] == 'title'
+            job = dict(id='static', path=str(path), name='static', title='Pokoj', body='',
+                       voice_path=str(voice), voice_override=True)
+            state['jobs'] = [job]
+            with prepare_static_text(job, state, Path(directory) / 'private') as prepared:
+                script = Path(prepared.args[prepared.args.index(filter_file_option(FFMPEG)) + 1]).read_text('utf-8')
+                self.assertNotIn('-loop', prepared.args)
+                self.assertEqual(script.count('loop=loop=-1:size=1:start=0'), 1)
+                self.assertIn('eof_action=repeat:repeatlast=1', script)
+                self.assertIn('fps=30,trim=duration=1.370000000[v]', script)
+                self.assertEqual(prepared.args[prepared.args.index('-crf') + 1], '20')
+                prepared.encode()
+                output = prepared.publish()
+            ffprobe = resolve_tools(FFMPEG)[1]
+            video = probe(output, ffprobe)['video']
+            self.assertEqual((video['avg_frame_rate'], video['pix_fmt'], video['color_space']),
+                             ('30/1', 'yuv420p', 'bt709'))
+            self.assertAlmostEqual(probe(output, ffprobe, audio_only=True)['duration'], 1.37, delta=.002)
+            frames = self.frames(output)
+            self.assertEqual(len(frames), 41)
+            self.assertLess(np.abs(frames[0].astype(int) - frames[-1]).mean(), 1.)
+            self.assertGreater(frames[-1].max(), 175)
 
     @unittest.skipUnless(FFMPEG, 'real FFmpeg required')
     def test_picture_preview_reads_without_seek_and_does_not_run_cropdetect(self):

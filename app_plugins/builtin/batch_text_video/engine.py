@@ -601,14 +601,21 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
         else:
             from .background_trim import input_for
             args += ["-i", input_for(job["path"], media, duration*(adaptation["speed"] if adaptation else 1.))]
+        from .background_visual import control as background_control
+        bottom = background_control(settings)
+        static_composition = (still and bottom['visual_animation'] == 'none'
+            and not layer_timing.active(bottom) and all(kind == 'image' for kind, _ in prepared))
         next_index = 1
         if empty:
             filters = ['[0:v]setpts=PTS-STARTPTS,setsar=1[background]']
         elif still:
             fit = framing_filter(width, height, settings)
-            motion = motion_filter(width, height, settings, duration)
-            # Decode and fit once. Only one fitted frame lives in FFmpeg's RAM loop.
-            filters = [f"[0:v]{fit},loop=loop=-1:size=1:start=0,setpts=N/({FPS}*TB),{motion}[background]"]
+            if static_composition:
+                filters = [f"[0:v]{fit},setsar=1[background]"]
+            else:
+                motion = motion_filter(width, height, settings, duration)
+                # Decode and fit once. Only one fitted frame lives in FFmpeg's RAM loop.
+                filters = [f"[0:v]{fit},loop=loop=-1:size=1:start=0,setpts=N/({FPS}*TB),{motion}[background]"]
         elif adaptation and adaptation["fade"]:
             cycle, cycle_duration = prepare_cycle(input_for(job["path"], media, media["duration"]), media_directory, ffmpeg, ffprobe, width, height,
                 settings, adaptation, fps, cancel, report, leases=leases)
@@ -627,8 +634,7 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
             color = settings['_source_color_filter']
             from .background_trim import prefix as trim_prefix
             filters = [f"[0:v]{trim_prefix(settings)}setpts=PTS-STARTPTS,{color + ',' if color else ''}{fit},setsar=1[background]"]
-        from .background_visual import control as background_control
-        if not (still or empty) and background_control(settings)["visual_animation"] != "none":
+        if not (still or empty) and bottom['visual_animation'] != 'none':
             filters.append(f"[background]{motion_filter(width, height, settings, duration, source_fps(media))}[moving_background]")
             background_base = "moving_background"
         else:
@@ -645,7 +651,6 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
         # when finite reverb/ducking branches finish, despite output -t.
         filters.append(f"[{background}]trim=duration={duration:.9f},format=rgba[composition_background]")
         background = 'composition_background'
-        bottom = background_control(settings)
         if layer_timing.active(bottom):
             filters += [f'color=c=black:s={width}x{height}:r={FPS}:d={duration:.9f},format=rgba[bottom_blank]',
                 f"[bottom_blank][{background}]overlay=0:0:format=auto:eof_action=pass:repeatlast=0:"
@@ -679,15 +684,22 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
                 else:
                     next_index += add_scroll_plane(args, filters, path, next_index, background, label, duration, source_fps(media), timing=show)
             else:
-                args += ["-loop", "1", "-i", str(path)]
+                # Each generated PNG is immutable. Framesync holds the decoded overlay
+                # on the main stream's clock, including when a visibility window is used.
+                args += ["-i", str(path)]
                 enabled = f":enable='{layer_timing.expression(control, duration)}'" if kind == 'timed_image' else ''
-                filters.append(f"[{background}][{next_index}:v]overlay=0:0:shortest=1:format=auto{enabled}[{label}]")
+                filters.append(f"[{background}][{next_index}:v]overlay=0:0:format=auto:"
+                               f"eof_action=repeat:repeatlast=1{enabled}[{label}]")
                 next_index += 1
             if gated:
                 layer_timing.end_gate(filters, output_label, control, duration)
             background = output_label
         downscale = f"scale={encoded_width}:{encoded_height}:flags=lanczos," if (encoded_width, encoded_height) != (width, height) else ""
-        filters.append(f"[{background}]{downscale}{sdr_output_filter()}[v]")
+        # Only a fully static composition can be repeated after color conversion.
+        # Keep its normal output clock finite for interleaved video and audio.
+        static_tail = (f",loop=loop=-1:size=1:start=0,setpts=N/({FPS}*TB),"
+                       f"fps={FPS},trim=duration={duration:.9f}" if static_composition else "")
+        filters.append(f"[{background}]{downscale}{sdr_output_filter()}{static_tail}[v]")
         from .visual_audio import append as append_visual_audio
         next_index, visual_audio_labels = append_visual_audio(args, filters, visual_audio_specs, next_index,
             duration, ffmpeg, ffprobe, report=report, voice_path=voice_path)
