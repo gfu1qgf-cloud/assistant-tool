@@ -3,10 +3,32 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from model.GoogleAccounts import _load_account_service
+from model.GoogleAccounts import _load_account_service, load_drive_account_service
 
 
 class DriveResumableTransportTests(unittest.TestCase):
+    def test_managed_and_reference_drive_use_sdk_transport_and_only_override_timeout(self):
+        from google.auth.credentials import AnonymousCredentials
+        from googleapiclient.http import build_http
+
+        manager = SimpleNamespace(file=SimpleNamespace(path='fake-google-account-store'),
+            account=lambda _key: {'credentials': {'scopes':['https://www.googleapis.com/auth/drive.readonly']}})
+        for load in (_load_account_service, load_drive_account_service):
+            with self.subTest(load=load.__name__):
+                transport=build_http()
+                transport.timeout=7
+                redirects=transport.redirect_codes
+                with patch('googleapiclient.http.build_http',return_value=transport) as factory, \
+                     patch('model.GoogleAccounts._credentials',return_value=AnonymousCredentials()):
+                    if load is _load_account_service:
+                        drive=load('fake',('drive','v3'),manager=manager)
+                    else:
+                        drive=load('fake',manager=manager)
+                factory.assert_called_once_with()
+                self.assertIs(drive.files().list().http.http,transport)
+                self.assertIs(transport.redirect_codes,redirects)
+                self.assertEqual(transport.timeout,30)
+
     def test_managed_drive_returns_308_without_location_to_upload_sdk(self):
         import httplib2
         from google.auth.credentials import AnonymousCredentials

@@ -422,10 +422,7 @@ def load_drive_account_service(account_id, *, manager=None):
     if not refresh_lock.acquire(timeout=35): raise RuntimeError('Google账号正在续期，请稍后再试。')
     try: credentials = _credentials(manager, account_id, required_scopes=(scope,))
     finally: refresh_lock.release()
-    from google_auth_httplib2 import AuthorizedHttp
-    from googleapiclient.discovery import build
-    import httplib2
-    return build('drive', 'v3', http=AuthorizedHttp(credentials, http=httplib2.Http(timeout=30)), cache_discovery=False)
+    return _build_google_service('drive', 'v3', credentials)
 
 
 def load_managed_service(feature, *, profile=None, manager=None, expected_account_id=None):
@@ -545,20 +542,24 @@ def _load_service(binding, api_version, *, manager, expected_account_id=None, fe
 def _load_account_service(key, api_version, *, manager, feature=None, required_scopes=None):
     from model.OfflineMode import require_online
     require_online('Google 账号服务')
-    from google_auth_httplib2 import AuthorizedHttp
-    from googleapiclient.discovery import build
-    import httplib2
     refresh_lock = config_file_lock(str(manager.file.path) + '.' + key + '.refresh')
     if not refresh_lock.acquire(timeout=35):
         raise RuntimeError('Google 账号正在续期，请稍后重试；其他账号不会被阻塞。')
     try: credentials = _credentials(manager, key, feature, required_scopes=required_scopes)
     finally: refresh_lock.release()
     api, version = api_version
-    transport = httplib2.Http(timeout=30)
-    if api == 'drive':
-        # Drive uses 308 Resume Incomplete for upload progress, often without Location.
-        # Match googleapiclient.http.build_http and let next_chunk handle it.
-        transport.redirect_codes = transport.redirect_codes - {308}
+    return _build_google_service(api, version, credentials)
+
+
+def _build_google_service(api, version, credentials):
+    from google_auth_httplib2 import AuthorizedHttp
+    from googleapiclient.discovery import build
+    from googleapiclient.http import build_http
+
+    # Let the SDK own redirect and upload protocol defaults; override only
+    # the network timeout, before any connection is opened.
+    transport = build_http()
+    transport.timeout = 30
     return build(api, version, http=AuthorizedHttp(credentials, http=transport), cache_discovery=False)
 
 
