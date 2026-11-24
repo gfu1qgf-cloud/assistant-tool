@@ -25,7 +25,7 @@ class PaletteManager(QtWidgets.QDialog):
         row=QtWidgets.QHBoxLayout();root.addLayout(row)
         for label,slot in (('＋选择一种颜色',self.add_color),('新建套餐',self.add),('复制套餐',self.duplicate),('删除套餐',self.remove)):
             button=QtWidgets.QPushButton(label);button.setAutoDefault(False);button.clicked.connect(slot);row.addWidget(button)
-        note=QtWidgets.QLabel('颜色套餐跨项目共用。选用时把颜色保存到该参数，导出和重试不依赖套餐库。\n修改或删除套餐后，原参数保留选用时的颜色；需要更新时重新选择套餐。');note.setWordWrap(True);root.addWidget(note)
+        self.list.setToolTip('套餐跨项目共用。修改或删除套餐后，已应用的颜色会保留。')
         self.error=QtWidgets.QLabel();self.error.setWordWrap(True);root.addWidget(self.error)
         buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Save|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Save).setText('保存套餐')
@@ -101,7 +101,7 @@ class PaletteChoice(QtWidgets.QDialog):
         row=QtWidgets.QHBoxLayout();root.addLayout(row)
         add=QtWidgets.QPushButton('＋选一种颜色');add.setAutoDefault(False);add.clicked.connect(self.add_color);row.addWidget(add)
         manage=QtWidgets.QPushButton('管理我的颜色套餐…');manage.setAutoDefault(False);manage.clicked.connect(self.manage);row.addWidget(manage)
-        note=QtWidgets.QLabel('每个参数、每条视频固定取色，整条视频不闪色；预览、导出及失败重试使用同一结果。\n渐变／多层色板保留原色位数量，从套餐依次取色，套餐用完前不重复。');note.setWordWrap(True);root.addWidget(note)
+        self.mode.setToolTip('每条成片的取色固定。渐变和多层色板保持原有色位数量。')
         self.error=QtWidgets.QLabel();self.error.setWordWrap(True);root.addWidget(self.error)
         buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setText('应用')

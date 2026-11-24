@@ -227,9 +227,7 @@ class PairingDialog(QtWidgets.QDialog):
         self.status = QtWidgets.QLabel()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        note = QtWidgets.QLabel("上方卡片设默认；每行可直接选任意人声池或指定音频。多选行后右键可批量换人声。\n人声从头播放，成品时长跟随人声；音乐保留续播及避让人声。成品位置按主窗口“导出到”设置。")
-        note.setWordWrap(True)
-        layout.addWidget(note)
+        self.table.setToolTip('每行可指定人声；多选后右键可批量换人声。成品位置使用主窗口的导出设置。')
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok |
                                                  QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         self.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setText("应用搭配，加入队列")

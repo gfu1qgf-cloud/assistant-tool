@@ -369,7 +369,7 @@ class CustomPoolTests(unittest.TestCase):
             dialog.tabs.setCurrentWidget(dialog.resources)
             dialog.resources.setCurrentWidget(dialog.custom_pages[pool["id"]])
             with patch.object(QtWidgets.QMessageBox, "question", return_value=QtWidgets.QMessageBox.StandardButton.Yes):
-                dialog.delete_resource_pool()
+                dialog.resources.tabCloseRequested.emit(dialog.resources.indexOf(dialog.custom_pages[pool['id']]))
             saved = store.load()
             self.assertEqual(saved["resource_pools"], [])
             layer = next(layer for layer in saved["settings"]["layers"] if layer["id"] == "layer")

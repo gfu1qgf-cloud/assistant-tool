@@ -479,12 +479,7 @@ class TextBoxProperties(QtWidgets.QWidget):
         self.new_color_group.clicked.connect(lambda: self.controls["color_seed"].setValue(
             (int(self.controls["color_seed"].value())+1) % 2147483648))
         random_form.addRow(self.new_color_group)
-        note = QtWidgets.QLabel("先选择基准色，再在这个色系内有限变化；白／灰只变化明暗。\n"
-            "每条视频颜色固定，不逐帧闪色；预览、导出、重试保持一致。描边和阴影不随机。\n"
-            "正文颜色在上方选择；动态字幕的逐组换色、读词变色和高亮框也在本页设置。")
-        note.setWordWrap(True)
-        note.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
-        random_form.addRow(note)
+        self.color_samples.setToolTip('基准色决定随机范围。白色和灰色只变化明暗；每条视频的取色保持一致。')
         weight = WeightCombo()
         for value,name in ((100,"极细"),(200,"纤细"),(300,"细体"),(400,"常规"),(500,"中等"),
                             (600,"半粗"),(700,"粗体"),(800,"特粗"),(900,"极粗")):

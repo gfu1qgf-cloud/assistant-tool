@@ -134,7 +134,7 @@ class QueueTools(QtWidgets.QWidget):
 
     def refresh_empty_hint(self):
         has_jobs = self.owner.jobs.rowCount() > 0
-        self.empty_text.setText('当前筛选没有任务。' if has_jobs else '还没有任务：添加素材后，点击顶部“批量搭配…”。')
+        self.empty_text.setText('当前筛选没有任务。' if has_jobs else '尚无任务，可从「批量」菜单批量搭配。')
         self.empty_text.setWordWrap(True)
         self.clear_filter_button.setVisible(has_jobs)
         self.empty_hint.setVisible(not self.visible_rows)

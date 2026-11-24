@@ -188,8 +188,8 @@ class DurationColorsTests(unittest.TestCase):
             panel.close(); panel.deleteLater()
             dialog = BatchTextVideoDialog(store=Store(root)); dialog.resize(1180,760)
             dialog.controls["unvoiced_duration_mode"].setCurrentIndex(dialog.controls["unvoiced_duration_mode"].findData("fixed"))
-            dialog.right_tabs.setCurrentIndex(1); dialog.project_sections.reveal("duration"); dialog.show(); self.app.processEvents()
-            self.assertTrue(dialog.project_sections.grab().save(str(directory/"固定时长.png")))
+            dialog.right_tabs.setCurrentIndex(1); dialog.project_tabs.select_page("duration"); dialog.show(); self.app.processEvents()
+            self.assertTrue(dialog.project_tabs.grab().save(str(directory/"固定时长.png")))
             dialog.close(); dialog.deleteLater(); self.app.processEvents()
 
 

@@ -279,10 +279,8 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self.jobs.cellDoubleClicked.connect(self.open_result)
         music_page = QtWidgets.QWidget()
         music_layout = QtWidgets.QVBoxLayout(music_page)
-        note = QtWidgets.QLabel("按列表分配音乐并记住播放位置。\n原生任务编码前固定分配，失败重试沿用；箭头表示下一份可分配位置。")
-        note.setWordWrap(True)
-        music_layout.addWidget(note)
         self.music = ResourceTable(["音乐", "续用位置", "上次使用"])
+        self.music.setToolTip('箭头表示下一份可分配位置。音乐按顺序续播，失败重试沿用原分配。')
         self.music.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         self.music.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.music.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
@@ -302,10 +300,12 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         preview_layout = QtWidgets.QVBoxLayout(preview_page)
         self.preview = Preview()
         self.init_playback(preview_layout)
-        self.preview_status = QtWidgets.QLabel("预览使用导出时相同的排版，视频背景暂显示首帧。")
+        self.preview_status = QtWidgets.QLabel()
+        self.preview.setToolTip('设计预览使用导出排版；视频背景显示首帧，播放预览可查看实际效果。')
         self.preview_status.setWordWrap(True)
         preview_layout.addWidget(self.preview_status)
-        self.duration_status = QtWidgets.QLabel("成品长度按“时长适配”设置；启用人声时跟随人声。")
+        self.duration_status = QtWidgets.QLabel()
+        self.duration_status.setToolTip('项目设置 → 时长')
         self.duration_status.setWordWrap(True)
         preview_layout.addWidget(self.duration_status)
         self.refresh_preview_button = QtWidgets.QPushButton("刷新关联 / 预览")
@@ -409,12 +409,6 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         cache_check.setToolTip('所有项目共用，默认开启。关闭后，新任务的背景循环和音乐中间缓存仅在本批内共用，整批结束、取消或失败后清理；播放预览返回编辑或关闭时清理。字幕时间戳和已保存抠像结果保留。')
         self.controls['keep_media_cache'] = cache_check
         render_form.addRow(cache_check)
-        note = QtWidgets.QLabel("点击画布或左侧图层选择控件，在右侧“控件属性”中修改字体、颜色、位置和动画。")
-        note.setWordWrap(True)
-        form.addRow(note)
-        component_button = QtWidgets.QPushButton("设置文字组件…")
-        component_button.clicked.connect(self.edit_text_components)
-        form.addRow(component_button)
         self.ffmpeg = QtWidgets.QLineEdit(self.state["settings"]["ffmpeg_path"])
         self.ffmpeg.setPlaceholderText("留空使用随程序提供的标准FFmpeg")
         from model.MediaEncoding import ENCODERS, EXPORT_QUALITIES, MAX_EXPORT_WORKERS
@@ -430,12 +424,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self.controls['encoder_fallback'] = fallback
         render_form.addRow(fallback)
         render_form.addRow('FFmpeg（可选）', self.ffmpeg)
-        encode_note = QtWidgets.QLabel('所有项目共用；新提交的任务采用当前设置。显卡用于最终H.264编码，合成和字幕仍按原画质处理。')
-        encode_note.setWordWrap(True)
-        render_form.addRow(encode_note)
-        from .property_sections import PropertySections
-        self.project_sections = PropertySections()
-        self.project_sections.add_section('canvas','画布与背景',settings_widget,expanded=True)
+        self.controls['video_encoder'].setToolTip('全项目共用，用于新提交任务的 H.264 编码。')
         voice_widget = QtWidgets.QWidget()
         voice_form = QtWidgets.QFormLayout(voice_widget)
         voice_check = QtWidgets.QCheckBox("使用已分配人声，成品长度跟随人声")
@@ -459,11 +448,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         voice_form.addRow("混合最低速度", self._spin("min_speed", 0.1, 1, floating=True))
         self._combo(voice_form, "slow_interpolation", "减速补帧", [("帧采样（重复帧，快）", "repeat"), ("帧混合", "blend"), ("运动补偿（较慢）", "motion")])
         self.controls["slow_interpolation"].setToolTip("运动补偿使用FFmpeg运动估计插帧，并不等同于达芬奇光流算法。运动较大时可能产生扭曲，建议先生成一个样片。")
-        note = QtWidgets.QLabel("图片背景始终使用上方时长；视频选择固定时长后，长素材截短、短素材按背景适配补足。\n"
-            "启用人声后仍跟随人声，不用固定时长截断朗读。人声不足视频长度时截短背景；已有任务人声时忽略背景原声。\n"
-            "保留背景原声时会跟随背景变速／循环；原声不参与视频循环交界的叠化。")
-        note.setWordWrap(True)
-        voice_form.addRow(note)
+        duration_spin.setToolTip('用于图片背景及固定时长模式。长视频截短，短视频按背景适配方式补足。启用人声时跟随人声。')
         mix_widget = QtWidgets.QWidget()
         mix_form = QtWidgets.QFormLayout(mix_widget)
         self.controls["music_pool_id"] = Combo()
@@ -512,10 +497,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             voice_card.menu.addAction(label, lambda _checked=False, s=scope: self.follow_voice_card(s))
         for card in self.audio_cards.values():
             audio_layout.addWidget(card)
-        note = QtWidgets.QLabel("逐行指定优先；人声卡片 ... 可恢复跟随控件。")
-        note.setToolTip("直接选择自建池即可绑定。预览与导出共用来源；音频控件不占画布。")
-        note.setWordWrap(True)
-        audio_layout.addWidget(note)
+        voice_card.menu_button.setToolTip('逐行指定优先。可从此菜单恢复跟随人声控件。')
         audio_layout.addStretch()
         self.mix_toggle = QtWidgets.QToolButton()
         self.mix_toggle.setText("混音细节")
@@ -528,8 +510,14 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             QtCore.Qt.ArrowType.DownArrow if opened else QtCore.Qt.ArrowType.RightArrow))
         audio_layout.insertWidget(audio_layout.count()-1, self.mix_toggle)
         audio_layout.insertWidget(audio_layout.count()-1, mix_widget)
-        for key, widget, label in (('audio',audio_widget,'音频设置'),('duration',voice_widget,'时长适配')):
-            self.project_sections.add_section(key,label,widget)
+        from .settings_tabs import SettingsTabs
+        for panel_form in (form, voice_form, mix_form):
+            panel_form.setRowWrapPolicy(QtWidgets.QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.project_tabs = SettingsTabs({
+            'video': ('视频', settings_widget),
+            'audio': ('音频', audio_widget),
+            'duration': ('时长', voice_widget),
+        })
         self.layer_panel = LayerPanel(self.state["settings"]["layers"], self.store.directory,settings=self.state["settings"], services=self.context)
         self.layer_panel.set_pool_state(self.state)
         self.layer_scroll = QtWidgets.QScrollArea()
@@ -544,14 +532,10 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self.layer_tab_index = self.tabs.addTab(catalog_scroll,'图层')
         self.right_tabs = QtWidgets.QTabWidget()
         self.right_tabs.addTab(self.layer_scroll,'控件属性')
-        project_scroll = QtWidgets.QScrollArea()
-        project_scroll.setWidgetResizable(True)
-        project_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        project_scroll.setWidget(self.project_sections)
-        self.right_tabs.addTab(project_scroll,'项目设置')
+        self.right_tabs.addTab(self.project_tabs, '项目设置')
         from .global_queue_ui import GlobalRenderQueuePanel
         self.render_queue_panel = GlobalRenderQueuePanel(self, render_widget)
-        self.right_tabs.addTab(self.render_queue_panel, '渲染队列')
+        self.right_tabs.addTab(self.render_queue_panel, '渲染')
         self.right_tabs.setMinimumWidth(365)
         self.splitter.addWidget(self.right_tabs)
         self.splitter.setSizes([260, 500, 440])
@@ -560,19 +544,17 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         from .export_destination_ui import build as build_destination
         layout.addWidget(build_destination(self))
         footer = QtWidgets.QHBoxLayout()
-        footer.addWidget(QtWidgets.QLabel('批量导出：打开总列表，勾选后直接开始。'))
-        self.global_queue_button = QtWidgets.QPushButton("渲染队列")
         self.stop_button = QtWidgets.QPushButton("停止")
         self.stop_button.setEnabled(False)
         self.stop_button.clicked.connect(self.cancel_work)
-        self.global_queue_button.clicked.connect(self.open_global_queue)
         footer.addWidget(self.stop_button)
-        footer.addWidget(self.global_queue_button)
         self.progress_bar = QtWidgets.QProgressBar()
         footer.addWidget(self.progress_bar, 1)
         layout.addLayout(footer)
-        self.status = QtWidgets.QLabel("普通文字自动适配字号；放不下就提示。滚动文字按框范围裁切。关闭窗口会保留列表与音乐进度。")
+        self.status = QtWidgets.QLabel()
         self.status.setWordWrap(True)
+        self.status.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
+        self.status.setMinimumHeight(self.status.fontMetrics().lineSpacing())
         layout.addWidget(self.status)
         self.init_menus(layout)
         self.init_workspace_navigation(layout)
@@ -1013,9 +995,9 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             elif voice:
                 self.duration_status.setText("正在读取人声长度。")
             elif empty:
-                self.duration_status.setText(f"无底层背景：{image_duration(settings):.2f}秒；图片控件的大小和动画在控件属性中调整。")
+                self.duration_status.setText(f"无底层背景：{image_duration(settings):.2f}秒。")
             elif still:
-                self.duration_status.setText(f"图片背景：{image_duration(settings):.2f}秒；选中底层背景视觉控件，在控件属性→动画调整。")
+                self.duration_status.setText(f"图片背景：{image_duration(settings):.2f}秒。")
             elif settings["unvoiced_duration_mode"] == "fixed":
                 duration = target_duration(self._media["duration"] if self._media else 0, settings)
                 text = f"无人声固定成品：{duration:.2f}秒"
@@ -1567,6 +1549,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
 
     def open_global_queue(self):
         self.render_queue_panel.refresh()
+        self.render_queue_panel.tabs.setCurrentWidget(self.render_queue_panel.queue_page)
         self.right_tabs.setCurrentWidget(self.render_queue_panel)
 
     def sync_render_selection(self):
@@ -1959,7 +1942,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self.animation_timeline.setEnabled(not busy)
         if getattr(self, 'pool_preview', None) is not None:
             self.pool_preview.setEnabled(not busy)
-        for widget in (self.left_column, self.preview, self.layer_panel, self.project_sections):
+        for widget in (self.left_column, self.preview, self.layer_panel, self.project_tabs):
             widget.setEnabled(not busy)
         # Users must be able to scroll past the first completed rows while the
         # project remains immutable. Browsing never changes the active editor.
@@ -1970,7 +1953,6 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self.menu_bar.setEnabled(not busy or self.state['active_profile'] in self._host_plans)
         for widget in (self.scheme,self.output,self.export_destination_widget):
             widget.setEnabled(not busy)
-        self.global_queue_button.setEnabled(True)
         self.stop_button.setEnabled(busy)
         self.update_navigation_busy(busy)
         if was_read_only and not busy and not self._loading and not self.is_batch_busy():

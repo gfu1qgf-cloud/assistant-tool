@@ -43,26 +43,38 @@ class WorkspaceNavigationTests(unittest.TestCase):
         self.app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
         self.poster.stop(); self.overlay.stop(); self.temp.cleanup()
 
-    def test_project_selector_and_visible_workflow_do_the_named_actions(self):
+    def test_project_selector_and_menu_keep_the_named_actions(self):
         dialog = self.dialog
         self.assertEqual(dialog.current_id, '40')
         self.assertEqual(dialog.project_selector.currentData(), 'default')
-        dialog.workflow_buttons['design'].click()
+        self.assertEqual(dialog.navigation.findChildren(QtWidgets.QPushButton), [])
+        dialog.show_design()
         self.assertTrue(dialog.tabs.currentWidget().isAncestorOf(dialog.layer_panel.catalog))
         self.assertEqual(dialog.right_tabs.currentIndex(), 0)
-        dialog.workflow_buttons['resources'].click()
+        view = next(action.menu() for action in dialog.menu_bar.actions() if action.text() == '视图')
+        next(action for action in view.actions() if action.text() == '资源池').trigger()
         self.assertIs(dialog.tabs.currentWidget(), dialog.resources)
         self.assertEqual(dialog.active_resource(), dialog.visible_pool_key())
         self.assertTrue(dialog.pool_tools.isVisible())
         self.assertTrue(dialog.new_pool_button.isVisible())
-        dialog.workflow_buttons['queue'].click()
-        self.assertIs(dialog.right_tabs.currentWidget(), dialog.render_queue_panel)
+        render = dialog.render_queue_panel
+        render.tabs.setCurrentWidget(render.settings_page)
+        next(action for action in view.actions() if action.text() == '渲染队列').trigger()
+        self.assertIs(dialog.right_tabs.currentWidget(), render)
+        self.assertIs(render.tabs.currentWidget(), render.queue_page)
+        self.assertEqual(dialog.right_tabs.tabText(dialog.right_tabs.indexOf(render)), '渲染')
         with patch('app_plugins.builtin.batch_text_video.pool_controller.PairingDialog') as pairing:
             pairing.return_value.exec.return_value = QtWidgets.QDialog.DialogCode.Rejected
-            dialog.workflow_buttons['pairing'].click()
+            batch = next(action.menu() for action in dialog.menu_bar.actions() if action.text() == '批量')
+            next(action for action in batch.actions() if action.text().startswith('搭配资源')).trigger()
             pairing.assert_called_once()
-        with patch.object(dialog, 'persist', return_value=True) as persist:
-            dialog.save_project_button.click(); persist.assert_called_once()
+        saves = []
+        with patch.object(type(dialog), 'persist', new=lambda owner: saves.append(owner) or True):
+            dialog.rebuild_profile_menu()
+            save = next(action for action in dialog.profile_menu.actions() if action.text() == '保存项目')
+            self.assertEqual(save.shortcut().toString(), 'Ctrl+S')
+            save.trigger()
+        self.assertEqual(saves, [dialog])
         dialog.project_selector.setCurrentIndex(dialog.project_selector.findData(self.other_id))
         dialog.project_selector.activated.emit(dialog.project_selector.currentIndex())
         self.assertEqual(dialog.state['active_profile'], self.other_id)
@@ -73,7 +85,7 @@ class WorkspaceNavigationTests(unittest.TestCase):
     def test_pool_actions_target_the_visible_pool_after_a_queue_click(self):
         dialog = self.dialog
         dialog.resources.setCurrentWidget(dialog.custom_pages[self.pool_id])
-        dialog.workflow_buttons['resources'].click()
+        dialog.show_resources()
         dialog.jobs.setFocus(); dialog._active_resource_key = 'jobs'
         key = 'pool:'+self.pool_id
         seen = []
@@ -91,6 +103,35 @@ class WorkspaceNavigationTests(unittest.TestCase):
         with patch.object(dialog, 'use_pool_images') as use:
             actions[1].trigger(); use.assert_called_once_with(True, key)
 
+    def test_pool_tab_close_and_context_menu_target_the_clicked_custom_pool(self):
+        dialog = self.dialog
+        bar = dialog.resources.tabBar()
+        sides = (bar.ButtonPosition.LeftSide, bar.ButtonPosition.RightSide)
+        dialog.show_resources()
+        for index in range(4):
+            self.assertIsNone(dialog.custom_pool_key_at(index))
+            self.assertTrue(all(bar.tabButton(index, side) is None for side in sides))
+        index = dialog.resources.indexOf(dialog.custom_pages[self.pool_id])
+        button = next(bar.tabButton(index, side) for side in sides if bar.tabButton(index, side))
+        dialog.resources.setCurrentIndex(0)
+        before = self.store.load()['resource_pools']
+        with patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.StandardButton.No) as confirm:
+            button.click()
+            confirm.assert_called_once()
+            self.assertIn('祷告人物图片', confirm.call_args.args[2])
+        self.assertEqual(self.store.load()['resource_pools'], before)
+        with patch.object(dialog, 'is_batch_busy', return_value=True):
+            dialog.update_navigation_busy(True)
+            self.assertFalse(button.isEnabled())
+        dialog.update_navigation_busy(False)
+        self.assertTrue(button.isEnabled())
+        with patch.object(QtWidgets.QMenu, 'exec', new=lambda menu, pos: menu.actions()[0]), \
+             patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.StandardButton.Yes):
+            dialog.pool_tab_menu(bar.tabRect(index).center())
+        self.assertEqual(dialog.resources.currentIndex(), 0)
+        self.assertEqual(self.store.load()['resource_pools'], [])
+        self.assertTrue(all(Path(item['path']).is_file() for item in before[0]['items']))
+
     def test_live_filter_search_and_jump_work_without_storage_reads_during_render(self):
         dialog = self.dialog; tools = dialog.render_queue_panel.tools
         dialog.render_queue_panel.editor_section.set_expanded(True)
@@ -98,8 +139,7 @@ class WorkspaceNavigationTests(unittest.TestCase):
         with patch.object(dialog, 'is_batch_busy', return_value=True), \
              patch.object(dialog.store, 'load', side_effect=AssertionError('filter must not read state')):
             dialog._set_work_controls(True)
-            self.assertFalse(dialog.save_project_button.isEnabled())
-            self.assertFalse(dialog.workflow_buttons['pairing'].isEnabled())
+            self.assertFalse(dialog.left_column.isEnabled())
             self.assertTrue(tools.search.isEnabled()); self.assertTrue(tools.filter.isEnabled())
             tools.filter.setCurrentIndex(tools.filter.findData('completed'))
             self.assertEqual(len(tools.visible_rows), 40)
@@ -141,22 +181,23 @@ class WorkspaceNavigationTests(unittest.TestCase):
         self.assertFalse(any(job['render_checked'] for job in self.store.load()['jobs']))
 
     def test_64_is_available_saved_and_summarized_while_global_defaults_are_preserved(self):
-        dialog = self.dialog; section = dialog.render_queue_panel.settings_section
+        dialog = self.dialog; render = dialog.render_queue_panel
         self.assertEqual(dialog.controls['export_workers'].maximum(), 64)
         self.assertEqual(dialog.controls['export_workers'].value(), 2)
-        self.assertFalse(section.toggle.isChecked())
+        self.assertIs(render.tabs.currentWidget(), render.queue_page)
+        self.assertEqual([render.tabs.tabText(i) for i in range(render.tabs.count())], ['队列', '设置'])
         dialog.controls['export_workers'].setValue(64)
-        self.assertIn('64路', section.toggle.text())
+        self.assertIn('64 路', render.tabs.tabToolTip(render.tabs.indexOf(render.settings_page)))
         self.assertTrue(dialog.save_render_settings())
         self.assertEqual(self.store.load()['render_settings']['export_workers'], 64)
         dialog.switch_profile(self.other_id)
         self.assertEqual(dialog.controls['export_workers'].value(), 64)
-        self.assertTrue(dialog.render_queue_panel.settings_section.content.isAncestorOf(dialog.controls['overwrite']))
+        self.assertTrue(render.settings_page.isAncestorOf(dialog.controls['overwrite']))
         if os.environ.get('LZX_WORKSPACE_SCREENSHOT'):
             dialog.switch_profile('default')
-            dialog.workflow_buttons['resources'].click()
+            dialog.show_resources()
             dialog.resources.setCurrentWidget(dialog.custom_pages[self.pool_id])
-            dialog.workflow_buttons['queue'].click()
+            dialog.open_global_queue()
             self.app.processEvents()
             self.assertTrue(dialog.grab().save(os.environ['LZX_WORKSPACE_SCREENSHOT']))
 
@@ -169,7 +210,7 @@ class WorkspaceNavigationTests(unittest.TestCase):
         dialog._host_plans['default'] = object()
         dialog.update_navigation_busy(True)
         self.assertTrue(dialog.project_selector.isEnabled())
-        self.assertFalse(dialog.save_project_button.isEnabled())
+        self.assertFalse(dialog.canvas_settings_action.isEnabled())
         self.assertFalse(tools.unfinished_button.isEnabled())
         self.assertTrue(tools.search.isEnabled())
         dialog._host_plans.clear(); dialog.update_navigation_busy(False)

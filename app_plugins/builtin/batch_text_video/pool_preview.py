@@ -28,10 +28,7 @@ class PoolPreview(QtWidgets.QWidget):
         for widget in (self.previous, self.item_combo, self.next, self.reset):
             row.addWidget(widget, 1 if widget is self.item_combo else 0)
         root.addLayout(row)
-        self.note = QtWidgets.QLabel('只切换设计视图和播放预览；不改变生成顺序。快速导出前请恢复生成顺序。')
-        self.note.setWordWrap(True)
-        self.note.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
-        root.addWidget(self.note)
+        self.item_combo.setToolTip('只切换预览。快速导出前请恢复生成顺序。')
         self.layer_combo.currentIndexChanged.connect(self._layer_changed)
         self.item_combo.currentIndexChanged.connect(self._item_changed)
         self.previous.clicked.connect(lambda: self.step(-1)); self.next.clicked.connect(lambda: self.step(1))

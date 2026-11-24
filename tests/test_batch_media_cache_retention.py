@@ -57,7 +57,7 @@ class CacheRetentionTests(unittest.TestCase):
             self.addCleanup(dialog.close)
             control = dialog.controls['keep_media_cache']
             self.assertTrue(control.isChecked())
-            self.assertTrue(dialog.render_queue_panel.settings_section.isAncestorOf(control))
+            self.assertTrue(dialog.render_queue_panel.settings_page.isAncestorOf(control))
             control.setChecked(False)
             self.assertTrue(dialog.save_render_settings())
             self.assertFalse(store.load()['settings']['keep_media_cache'])

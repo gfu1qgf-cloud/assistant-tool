@@ -39,7 +39,9 @@ class UnifiedSourcesTests(unittest.TestCase):
         combo.setCurrentIndex(combo.findData("pool:" + pools[4]["id"]))
         self.assertEqual(panel.current()["pool_id"], pools[4]["id"])
         self.assertEqual(panel.editor.sections['font'].toggle.text(), "字体")
-        self.assertIs(panel.editor.body.itemAt(0).widget(),panel.content_editor)
+        self.assertEqual(panel.editor.pages.page_index(panel.content_editor), 0)
+        content = panel.editor.pages.stack.widget(0).widget().layout()
+        self.assertIs(content.itemAt(0).widget(), panel.content_editor)
         self.assertNotIn('source',panel.editor.sections)
         actions = [action.text() for action in panel.add_button.menu().actions()]
         self.assertFalse(any("轮换" in text for text in actions))
@@ -110,8 +112,11 @@ class UnifiedSourcesTests(unittest.TestCase):
             self.assertFalse(dialog.new_pool_button.isHidden())
             self.assertEqual(dialog.new_pool_button.text(),'新建池…')
             self.assertFalse(dialog.mix_toggle.isChecked())
-            labels = [section.toggle.text() for section in dialog.project_sections.sections.values()]
-            self.assertIn("音频设置", labels); self.assertNotIn("混音细节", labels)
+            tabs = dialog.project_tabs
+            self.assertEqual([tabs.tabText(i) for i in range(tabs.count())], ['视频', '音频', '时长'])
+            self.assertTrue(tabs.pages['video'].isAncestorOf(dialog.canvas_edit_button))
+            self.assertTrue(tabs.pages['audio'].isAncestorOf(dialog.mix_toggle))
+            self.assertTrue(tabs.pages['duration'].isAncestorOf(dialog.controls['unvoiced_duration_seconds']))
             with patch("app_plugins.builtin.batch_text_video.custom_pool_ui.NewPoolDialog.exec",
                        return_value=QtWidgets.QDialog.DialogCode.Rejected):
                 hit = []; dialog.new_pool_button.clicked.connect(lambda: hit.append(True))

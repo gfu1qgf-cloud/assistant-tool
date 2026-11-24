@@ -18,14 +18,16 @@ class GlobalRenderQueuePanel(QtWidgets.QWidget):
         self.pending_removals = set()
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(5, 5, 5, 5)
-        settings_scroll = QtWidgets.QScrollArea()
-        settings_scroll.setWidgetResizable(True)
-        settings_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        settings_scroll.setWidget(settings_widget)
-        settings_scroll.setMaximumHeight(270)
-        self.settings_section = PropertySection('渲染选项', settings_scroll, expanded=False)
-        self.settings_section.toggle.setToolTip('展开设置并发上限（1–64路）、编码质量、同名文件覆盖及FFmpeg。')
-        layout.addWidget(self.settings_section)
+        self.tabs = QtWidgets.QTabWidget()
+        self.tabs.setDocumentMode(True)
+        layout.addWidget(self.tabs)
+        self.queue_page = QtWidgets.QWidget()
+        self.tabs.addTab(self.queue_page, '队列')
+        from .settings_tabs import scroll_page
+        self.settings_page = scroll_page(settings_widget)
+        self.tabs.addTab(self.settings_page, '设置')
+        layout = QtWidgets.QVBoxLayout(self.queue_page)
+        layout.setContentsMargins(0, 4, 0, 0)
         global_widget = QtWidgets.QWidget()
         global_layout = QtWidgets.QVBoxLayout(global_widget)
         global_layout.setContentsMargins(0, 0, 0, 0)
@@ -146,9 +148,10 @@ class GlobalRenderQueuePanel(QtWidgets.QWidget):
 
     def refresh_settings_summary(self):
         controls = self.owner.controls
-        encoder = {'cpu': 'CPU', 'nvenc': 'NVIDIA', 'qsv': 'Intel', 'auto': '自动'}.get(controls['video_encoder'].currentData(), '')
+        encoder = {'cpu': 'CPU', 'nvenc': 'NVIDIA', 'qsv': 'Intel', 'auto': '自动', 'hybrid': '双显卡混合'}.get(controls['video_encoder'].currentData(), '')
         quality = {'high': '高画质', 'medium': '均衡', 'low': '小体积'}.get(controls['export_quality'].currentData(), '')
-        self.settings_section.toggle.setText(f"渲染选项 · 上限{controls['export_workers'].value()}路 · {encoder} · {quality}")
+        index = self.tabs.indexOf(self.settings_page)
+        self.tabs.setTabToolTip(index, f"全局上限 {controls['export_workers'].value()} 路 · {encoder} · {quality}")
 
     def update_delete_enabled(self, *_):
         enabled = bool(self.selected_id()) and self.selected_id() not in self.pending_removals
@@ -232,12 +235,10 @@ class GlobalRenderQueuePanel(QtWidgets.QWidget):
             waiting = sum(stages.get(key, '排队中') == '排队中' for key in values)
             active = len(values) - completed - failed - waiting
             text = (f"已保存 {completed}/{len(values)} · 处理中 {active} · 排队 {waiting}"
-                    + (f" · 需处理 {failed}" if failed else '')
-                    + '\n渲染中可滚动查看全部任务；勾选与任务内容暂时锁定。')
+                    + (f" · 需处理 {failed}" if failed else ''))
         else:
             from .render_selection import identifiers
-            text = (f"{len(self.owner.state['jobs'])} 条视频 · 已勾选 {len(identifiers(self.owner.state))} 条"
-                    '\n勾选才渲染；取消勾选不删除任务或成品。')
+            text = f"{len(self.owner.state['jobs'])} 条视频 · 已勾选 {len(identifiers(self.owner.state))} 条"
         self.current_label.setText(f"当前项目：{profile['name']} · {text}")
 
     def selected_id(self):

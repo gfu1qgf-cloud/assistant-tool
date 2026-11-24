@@ -99,7 +99,7 @@ class QueueInspectorLayoutTests(unittest.TestCase):
             self.assertEqual(dialog.controls['export_quality'].currentData(), 'low')
             dialog._set_work_controls(True)
             self.assertTrue(dialog.controls['export_workers'].isEnabled())
-            self.assertTrue(dialog.render_queue_panel.settings_section.content.isAncestorOf(dialog.controls['video_encoder']))
+            self.assertTrue(dialog.render_queue_panel.settings_page.isAncestorOf(dialog.controls['video_encoder']))
             dialog._set_work_controls(False)
             dialog.close()
 

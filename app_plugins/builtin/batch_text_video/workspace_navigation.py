@@ -17,25 +17,6 @@ class WorkspaceNavigation:
         self.project_selector.setMinimumContentsLength(12)
         self.project_selector.activated.connect(self._navigate_project)
         row.addWidget(self.project_selector)
-        self.save_project_button = QtWidgets.QPushButton('保存项目')
-        self.save_project_button.setAutoDefault(False)
-        self.save_project_button.setToolTip('Ctrl+S：保存当前项目的素材、控件及任务配置。')
-        self.save_project_button.clicked.connect(self._save_from_navigation)
-        row.addWidget(self.save_project_button)
-        row.addSpacing(12)
-        self.workflow_buttons = {}
-        for key, text, callback in (
-                ('resources', '资源与素材', self.show_resources),
-                ('design', '编辑画面', self.show_design),
-                ('pairing', '批量搭配…', self.compose_queue),
-                ('queue', '渲染队列', self.open_global_queue)):
-            button = self.global_queue_button if key == 'queue' else QtWidgets.QPushButton(text)
-            button.setAutoDefault(False)
-            if key != 'queue': button.clicked.connect(callback)
-            row.addWidget(button)
-            self.workflow_buttons[key] = button
-        self.workflow_buttons['pairing'].setToolTip('选择数量基准、文案、背景及人声来源，核对后加入渲染队列。')
-        self.workflow_buttons['queue'].setToolTip('查看全部项目进度；设置并发、编码质量及覆盖同名文件，然后开始导出。')
         row.addStretch()
         layout.insertWidget(1, self.navigation)
 
@@ -88,10 +69,6 @@ class WorkspaceNavigation:
         if identifier: self.switch_profile(identifier)
         self.refresh_navigation()
 
-    def _save_from_navigation(self):
-        if not self.is_batch_busy() and self.persist():
-            self.status.setText('当前项目已保存。')
-
     def refresh_navigation(self):
         if not hasattr(self, 'project_selector'): return
         with QtCore.QSignalBlocker(self.project_selector):
@@ -105,9 +82,8 @@ class WorkspaceNavigation:
     def update_navigation_busy(self, busy):
         if not hasattr(self, 'project_selector'): return
         self.project_selector.setEnabled(not busy or self.state['active_profile'] in self._host_plans)
-        self.save_project_button.setEnabled(not busy)
         self.canvas_settings_action.setEnabled(not busy)
-        self.workflow_buttons['pairing'].setEnabled(not busy)
+        self.set_pool_close_enabled(not busy)
         self.render_queue_panel.tools.set_editable(not busy)
 
     def visible_pool_key(self):
@@ -128,7 +104,7 @@ class WorkspaceNavigation:
         self.pool_add_button.setText(label)
         self.pool_add_button.setAccessibleName(label)
         count, selected = table.rowCount(), len(table.identifiers())
-        self.pool_count_label.setText(f'{count} 项 · 已选 {selected} 项' if count else '此池为空，点击上方按钮添加素材。')
+        self.pool_count_label.setText(f'{count} 项 · 已选 {selected} 项' if count else '暂无素材')
         self.pool_use_button.setEnabled(count > 0)
         self.pool_order_button.setEnabled(count > 0 and not self.is_batch_busy())
         from .pool_exclusion import choices, pool_key

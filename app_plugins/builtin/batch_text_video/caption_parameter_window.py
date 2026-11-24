@@ -160,8 +160,6 @@ class CaptionParameterWindow(QtWidgets.QDialog):
         self.title.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         heading_font=QtGui.QFont(self.font());heading_font.setPointSizeF(heading_font.pointSizeF()+2);heading_font.setBold(True)
         self.title.setFont(heading_font);root.addWidget(self.title)
-        self.note = QtWidgets.QLabel('双击当前值直接修改；双击参数名或位置可定位并闪烁4次。回车应用，Esc取消输入；对比值和预设原值只读。')
-        self.note.setWordWrap(True); root.addWidget(self.note)
         row = QtWidgets.QHBoxLayout(); root.addLayout(row)
         self.mode = QtWidgets.QComboBox()
         for title, key in (('当前参数 对比 基础白字', 'current'), ('预设原值 对比 基础白字', 'preset'),
@@ -220,6 +218,7 @@ class CaptionParameterWindow(QtWidgets.QDialog):
         self.splitter.addWidget(self.details);self.splitter.setSizes([840,290])
         self.splitter.setStretchFactor(0,1);self.splitter.setStretchFactor(1,0)
         root.addWidget(self.splitter,1)
+        self.setToolTip('双击当前值可修改，双击参数名或位置可定位。回车应用，Esc取消。')
         self.status = QtWidgets.QLabel(); self.status.setWordWrap(True); root.addWidget(self.status)
         self.edit_error=QtWidgets.QLabel();self.edit_error.setWordWrap(True)
         self.edit_error.setStyleSheet('color:#b91c1c;');self.edit_error.hide();root.addWidget(self.edit_error)

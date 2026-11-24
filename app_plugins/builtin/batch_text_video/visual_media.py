@@ -438,12 +438,7 @@ class VisualProperties(QtWidgets.QWidget):
         self.controls.update(self.matte_levels.controls)
         self.matte_levels.changed.connect(self.edit)
         form.addRow("抠像遮罩透明度修正", self.matte_levels)
-        note = QtWidgets.QLabel("前景发虚：把右端向左拉；背景残留：把左端向右拉。中间保持平滑过渡。\n"
-            "黑幕会连同前景里的黑色一起扣除，请降低颜色容差；光效／火花也可选滤色（会变亮，不是扣像）。\n"
-            "这些阈值只修正扣像，图层自身不透明度仍独立控制；0 → 100保持原效果。")
-        note.setWordWrap(True)
-        note.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
-        form.addRow(note)
+        self.matte_levels.setToolTip('前景发虚时将右端向左拉；背景残留时将左端向右拉。0 → 100 保持原遮罩。')
         cleanup = QtWidgets.QCheckBox("去碎块（清除悬空小块）")
         cleanup.toggled.connect(self.edit)
         self.controls["key_cleanup"] = cleanup
@@ -581,12 +576,7 @@ class VisualProperties(QtWidgets.QWidget):
         from .property_pairs import pair_form_fields
         pair_form_fields(animation,'动画时间',[
             ('start','延迟',self.controls['animation_start_delay']),('end','提前结束',self.controls['animation_end_early'])])
-        note = QtWidgets.QLabel("律动：短促放大后恢复，循环重复；呼吸：平滑放大缩小。\n"
-            "推近／拉远可单独设置用时；0跟随最终成品时长。动态画面可拖动动画快览或播放预览。\n"
-            "拖动动画快览查看缩放位置。放大可能超出元素框，画布之外会裁切；同样适用于图片池、GIF和视频。")
-        note.setWordWrap(True)
-        note.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
-        animation.addRow(note)
+        mode.setToolTip('律动：短促放大后恢复。呼吸：平滑放大缩小。可拖动预览时间轴检查。')
         self._update_motion_controls()
         self._update_key_controls()
 

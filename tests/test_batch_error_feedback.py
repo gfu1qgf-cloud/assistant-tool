@@ -53,7 +53,8 @@ class ErrorFeedbackTests(unittest.TestCase):
         self.assertIn('动态字幕需要人声',box.text());self.assertIn('关闭对应',box.informativeText())
         button=next(b for b in box.buttons() if b.text()=='人声设置');button.click()
         self.assertEqual(dialog.right_tabs.currentIndex(),1)
-        self.assertTrue(dialog.project_sections.sections['audio'].content.isVisibleTo(dialog.project_sections))
+        self.assertIs(dialog.project_tabs.currentWidget(), dialog.project_tabs.pages['audio'])
+        self.assertTrue(dialog.audio_cards['voice'].isVisibleTo(dialog.project_tabs))
 
     def test_worker_preview_failure_visible_but_stale_or_cancelled_results_are_quiet(self):
         dialog=self.dialog();dialog._playback_key='current'
