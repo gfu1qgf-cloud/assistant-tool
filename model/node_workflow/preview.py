@@ -293,6 +293,8 @@ def _run_preview(payload, context, *, registry, preview_adapter=None):
             text = "\n\n".join(port.title + "\n" + describe(values[port.key]) for port in definition.result_ports(node['params']))[:500000]
             result = {"node_id": payload.get('preview_alias', node_id), "title": definition.title, "text": text, "png": "",
                       "task_label": context.task.label if context.task else "", "time": None}
+            if node['kind'] == 'core.lex':
+                result['lex_io'] = getattr(context,'lex_io',{}).get(node_id,{})
             visual = next((value for value in values.values() if isinstance(value, (RenderPlan, VideoTimeline, VideoStream))
                            or isinstance(value, ResourceRef) and value.data_type == "video"), None)
             if visual is None and preview_adapter is not None:

@@ -268,7 +268,7 @@ def run_code(inputs, params, context):
 def clear_code_approvals(graph):
     """Call at external-import boundaries, not when reopening a local library."""
     for node in graph.get('nodes', []):
-        if node.get('kind') == 'core.python_code':
+        if node.get('kind') in {'core.python_code', 'core.lex'}:
             node['params']['approved'] = ''
         nested = node.get('params', {}).get('graph')
         if isinstance(nested, dict):

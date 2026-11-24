@@ -112,6 +112,8 @@ def open_editor(owner, node_id):
             commit(); owner.preview_node(node_id)
         def preview_node(self, internal_id, _checked=False):
             commit(); owner.preview_node(node_id + '/' + internal_id)
+        def lex_trial_target(self, internal_id):
+            return owner.lex_trial_target(node_id + '/' + internal_id)
         def validate_ui(self):
             if not hasattr(self, 'run_button'): return
             self.sync_execution_mode()

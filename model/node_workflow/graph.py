@@ -76,6 +76,9 @@ class NodeRegistry:
             raise ValueError("节点必须使用插件命名空间、版本号和可调用的构建接口。")
         if definition.kind in self.definitions:
             raise ValueError("节点类型重复：" + definition.kind)
+        if definition.lex is not None:
+            from .lex import validate_exposure
+            validate_exposure(definition, self)
         if definition.terminal_result is not None:
             result = definition.terminal_result
             if (not isinstance(result, NodePort) or definition.outputs or definition.output_factory is not None
@@ -88,9 +91,14 @@ class NodeRegistry:
         self.definitions[definition.kind] = definition
         self.owners[definition.kind] = owner
 
-    def register_function(self, owner, function):
+    def register_function(self, owner, function, *, lex=None):
         from .function_library import function_definition
-        self.register(owner, function_definition(function))
+        definition = function_definition(function)
+        if lex is not None:
+            from dataclasses import replace
+            from .lex import LexExposure
+            definition = replace(definition, lex=LexExposure(lex))
+        self.register(owner, definition)
 
     def subset(self, enabled):
         result = NodeRegistry()
@@ -501,6 +509,8 @@ def register_core(registry):
     register_value_nodes(registry)
     from .code_node import register_code_node
     register_code_node(registry)
+    from .lex import register_lex_node
+    register_lex_node(registry)
     from .subgraphs import register_subgraphs
     register_subgraphs(registry)
     from .visual_nodes import register_visual_nodes

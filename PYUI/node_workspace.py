@@ -50,6 +50,7 @@ class NodeWorkspace(QtWidgets.QWidget):
         self.handle = None
         self.preview_handle = None
         self.preview_dialogs = []
+        self.lex_windows = {}
         self._preview_signatures = {}
         self._queued_previews = {}
         self._closed_previews = set()
@@ -76,6 +77,7 @@ class NodeWorkspace(QtWidgets.QWidget):
         self._action(file_menu,"新建内存视频示例",partial(self.new_example,"memory"))
         self._action(file_menu,"新建管道视频示例",partial(self.new_example,"stream"))
         self._action(file_menu,"新建 Python 数据处理示例",self.new_python_example)
+        self._action(file_menu,"新建 LEX · 文案分段示例",self.new_lex_example)
         self._action(file_menu,"新建 Python 批量分组示例",self.new_batch_data_example)
         loops_menu = file_menu.addMenu("新建 Begin／End 循环示例")
         for mode, title in (("count", "按次数 · 计算 1～5 的平方"),
@@ -219,6 +221,7 @@ class NodeWorkspace(QtWidgets.QWidget):
         self.scene.connectionError.connect(self.error)
         self.scene.previewRequested.connect(self.preview_node)
         self.scene.subgraphRequested.connect(self.open_subgraph)
+        self.scene.lexRequested.connect(self.open_lex)
         self.scene.clipboardRequested.connect(self.clipboard_operation)
         self.inspect_selection()
         self.validate_ui()
@@ -476,6 +479,32 @@ class NodeWorkspace(QtWidgets.QWidget):
         self.flush_canvas_changes()
         open_editor(self, node_id)
 
+    def open_lex(self, node_id):
+        from .lex_studio import LexStudio
+        self.flush_canvas_changes()
+        window = self.lex_windows.get(node_id)
+        if window is None:
+            node = next((n for n in self.graph['nodes'] if n['id'] == node_id and n['kind'] == 'core.lex'), None)
+            if node is None:
+                return
+            window = self.lex_windows[node_id] = LexStudio(self, node)
+            trial_host, trial_id = self.lex_trial_target(node_id)
+            trial_host.lex_windows[trial_id] = window
+
+            def forget(*_):
+                for windows, key in ((self.lex_windows,node_id), (trial_host.lex_windows,trial_id)):
+                    if windows.get(key) is window:
+                        windows.pop(key, None)
+
+            window.finished.connect(forget)
+            window.destroyed.connect(forget)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def lex_trial_target(self, node_id):
+        return self, node_id
+
     def mode_changed(self, _index):
         value = self.mode_combo.currentData()
         if value in self.registry.workflow_types:
@@ -651,7 +680,11 @@ class NodeWorkspace(QtWidgets.QWidget):
                     label.setWordWrap(True)
                     layout.addWidget(label)
                     self.error(error)
-            for parameter in (() if definition.inspector_factory is not None else definition.parameters):
+            if data['kind'] == 'core.lex':
+                edit = QtWidgets.QPushButton('打开 LEX 工作台…')
+                edit.clicked.connect(lambda _checked=False, node_id=data['id']: self.open_lex(node_id))
+                layout.addWidget(edit)
+            for parameter in (() if definition.inspector_factory is not None or data['kind']=='core.lex' else definition.parameters):
                 if (data["kind"] == "core.preview" and parameter.key == "time"
                         and self.scene.port_types.get((data["id"], True, "value")) not in {None, "", "video", "render_plan"}):
                     continue
@@ -932,6 +965,18 @@ class NodeWorkspace(QtWidgets.QWidget):
         if self.discard_confirmed():
             self.path = None
             self.replace_graph(python_example_graph(self.registry))
+
+    def new_lex_example(self):
+        from model.node_workflow.lex import segment_example
+        try:
+            graph = segment_example(self.registry)
+        except ValueError as error:
+            self.error(error)
+            return
+        if self.discard_confirmed():
+            self.path = None
+            self.replace_graph(graph)
+            self.open_lex(graph['nodes'][0]['id'])
 
     def new_batch_data_example(self):
         if self.discard_confirmed():
@@ -1380,11 +1425,16 @@ class NodeWorkspace(QtWidgets.QWidget):
             self.preview_handle.failed.connect(self.preview_failed)
             self.preview_handle.finished.connect(self.preview_finished)
             self.preview_handle.progressChanged.connect(self.on_progress)
+            if node_id in self.lex_windows:
+                self.lex_windows[node_id].trial_started(self.preview_handle)
             self.cancel_action.setEnabled(True)
             self.status.setText("正在预览到此节点，不执行下游、不导出完整视频。")
             self._update_preview_controls()
         except Exception as error:
-            self.error(error)
+            if node_id in self.lex_windows:
+                self.lex_windows[node_id].show_error(error)
+            else:
+                self.error(error)
             dialog = self.preview_dialog(node_id)
             if dialog:
                 dialog.set_busy(False)
@@ -1392,7 +1442,11 @@ class NodeWorkspace(QtWidgets.QWidget):
 
     @QtCore.pyqtSlot(str)
     def preview_failed(self, error):
-        self.error(error)
+        studio = self.lex_windows.get(self._active_preview_node)
+        if studio is not None:
+            studio.show_error(error)
+        else:
+            self.error(error)
         dialog = self.preview_dialog(self._active_preview_node)
         if dialog:
             dialog.show_error(error)
@@ -1406,6 +1460,11 @@ class NodeWorkspace(QtWidgets.QWidget):
             from model.node_workflow.subgraphs import find_node
             if node_id and find_node(self.graph, node_id) is None:
                 return
+            studio = self.lex_windows.get(node_id)
+            if studio is not None:
+                studio.show_result(result)
+                if not result.get('png'):
+                    return
             dialog = self.preview_dialog(node_id) if node_id else None
             if dialog is None:
                 dialog = NodePreviewDialog(result, self)
@@ -1515,6 +1574,7 @@ class NodeWindowController:
         return (self.frame.isHidden() and not panel._queued_previews
                 and not panel._preview_queue_timer.isActive()
                 and not any(not dialog.isHidden() for dialog in panel.preview_dialogs)
+                and not panel.lex_windows
                 and (panel.node_picker is None or panel.node_picker.isHidden()))
 
     def open_workflow(self, workflow_id='', workflow_type=''):

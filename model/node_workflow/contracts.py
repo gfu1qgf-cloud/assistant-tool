@@ -116,6 +116,8 @@ class NodeDefinition:
     # Fixed, process-global name. Empty = independent; only build() is guarded.
     # Implementation metadata, never a user parameter or a saved lock object.
     mutex: str = ""
+    # Explicit, trusted LEX exposure. Normal nodes do not become callable by default.
+    lex: object = None
 
     def input_ports(self, params=None):
         if self.input_factory is None:

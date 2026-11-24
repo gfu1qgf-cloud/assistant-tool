@@ -61,6 +61,26 @@ definition = NodeDefinition(
 - `any` 必须有 `type_group`，同节点同组推导为一个具体类型；固定类型不能填写组名。不是绕过类型验证的逃生口。
 - `capabilities=('seek',)` 声明需要可定位资源；流不能定位时明确要求缓存，不偷偷当作本地文件。
 
+## 把节点能力开放给 LEX
+
+节点已注册不等于已经向脚本开放。对无副作用的固定端口节点，在同一个节点声明中添加
+`lex=LexExposure('my_tool.append')`（从 `app_plugins.api` 导入），或在插件的
+`register()` 使用 `context.register_function(my_function, lex='my_tool.append')`。
+关闭插件后，新工作台内不再出现对应能力；不要使用或导出插件内部模块、UI 对象或密钥。
+
+固定端口节点使用原参数类型、范围校验、输出契约与命名互斥锁；复杂节点可以通过
+`LexExposure('my_tool.operation', adapter)` 公开一个更窄的调用签名。适配器接收
+`context` 和以 `(公共类型, 参数说明)` 标注的参数，返回以原节点输出端口为键的字典。
+单输出能力在脚本中直接返回值，多输出返回字典。第一版只公开纯计算或延迟操作，
+不要把付费生成、写云表、删除文件或终点发布操作包装成可试跑能力。
+
+本地源码运行一次 `python tools/fetch_lex_editor.py` 准备固定版本的 Monaco 资产（也支持
+`--archive` 使用已有归档）。编辑器本身离线；插件能力列表、补全、签名提示和实际执行来自同一注册表。
+在节点工作台选择「文件 → 新建 LEX · 文案分段示例」，或添加后双击「LEX · 插件脚本」。
+从 `main(inputs, ctx)` 返回以右侧声明的输出名称为键的字典。脚本改动需要重新授权；
+入队时冻结源码与端口设置，导入工作流不会继承授权。即使脚本在子进程中执行，也只允许运行自己编写或审查过的本地脚本，
+子进程和能力列表都不是安全沙箱。
+
 ## 提交准备与执行分开
 
 `prepare(task, params, services)` 在提交阶段固定纯配置和资源声明；业务数据应经显式端口进入，独立文件工作流的 task 可以为 `None`。返回可 JSON 序列化的 dict；`resources` 声明资源锁，`relative_writes` 声明输入目录下的写入子目录，其他纯字段由执行时的 `context.node_prepared` 读取。相对写入不能等于输入根目录或逃出目录；自定义目录提供者须自行声明相应 resources。完整准备流程在 [`tasks.py`](../../model/node_workflow/tasks.py) 的 `prepare_job`，不要绕开其快照、类型检查与资源约束。

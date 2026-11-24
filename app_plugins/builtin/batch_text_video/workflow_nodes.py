@@ -1,7 +1,7 @@
 """Plugin-owned node interfaces to the shared batch components and renderer."""
 import re
 
-from app_plugins.api import NodeDefinition, NodeParameter, NodePort
+from app_plugins.api import LexExposure, NodeDefinition, NodeParameter, NodePort
 from model.node_workflow.contracts import FilterOperation
 from model.node_workflow.operations import validate_subtitle
 
@@ -68,6 +68,24 @@ def build_caption(inputs, params, context):
         options=(("force_style", style),), assets=(("filename", subtitles),)),)}
 
 
+def lex_follow_caption(subtitles: ('subtitles', '当前任务字幕'),
+                       duration: ('number', '最终视频时长（秒）'),
+                       *, focus_y: ('number', '纵向焦点（像素高度百分比）')=50,
+                       context):
+    from .caption_follow import new_follow_caption, has_word_times
+    from .workflow_caption import subtitle_words
+    if not 0 <= focus_y <= 100:
+        raise ValueError('纵向焦点必须为 0–100。')
+    words=subtitle_words(subtitles,duration)
+    layer=new_follow_caption()
+    layer['caption_timing']='task'
+    layer['caption_focus_y']=focus_y
+    if not has_word_times(words):
+        layer['caption_follow_mode']='line'
+        context.report('LEX：输入只有块级字幕，使用当前行跟随，不估算词时间。',None)
+    return build_caption({'subtitles':subtitles},{'caption':layer},context)
+
+
 def caption_node():
     from .workflow_colors import COLOR_PORTS
     from .workflow_caption import compile_caption, prepare_caption, validate_caption_parameters
@@ -89,6 +107,7 @@ def caption_node():
         build=build_caption, version=2, prepare=prepare_caption,
         inspector_factory=caption_inspector, compile_operation=compile_caption,
         validate_parameters=validate_caption_parameters,
+        lex=LexExposure('video.follow_caption',lex_follow_caption),
         description="基础静态字幕＋文案视频完整动态／VideoKit／自制达芬奇样式库，共用样式图库、字体、位置和效果参数。"
                     "只接字幕；视频接解算器，按实际视频尺寸编译同一套ASS动画，预览与导出一致，不生成中间视频。"
                     "直接使用输入字幕的时间戳；可显式选择匀速动画近似逐词，不偷偷对齐或调用AI。")

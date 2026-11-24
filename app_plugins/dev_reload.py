@@ -158,6 +158,10 @@ def _node_updates(live, staged, plugin_id, spec):
         owned = {key for key, owner in live_owners.items() if owner == plugin_id}
         if owned - new.keys() or (new.keys() & old.keys()) - owned:
             raise ValueError("新代码删除了已注册的节点／工作流类型，或与其他插件冲突，请重启应用变更。")
+        if values == "definitions":
+            names = {d.lex.name for key, d in old.items() if key not in owned and d.lex is not None}
+            if any(d.lex is not None and d.lex.name in names for d in new.values()):
+                raise ValueError("新代码的 LEX 能力名与其他插件冲突。")
         updates.extend(((old, new), (live_owners, new_owners)))
     return updates
 

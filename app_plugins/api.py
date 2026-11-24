@@ -14,6 +14,7 @@ def load_google_service(request):
 from model.node_workflow.contracts import (NodeDefinition, NodeParameter, NodePort,
                                          ResourcePool, VideoFilterFragment, ColorValue)
 from model.node_workflow.function_library import node_function
+from model.node_workflow.lex import LexExposure
 
 
 MAIN_MENU = "main_menu"

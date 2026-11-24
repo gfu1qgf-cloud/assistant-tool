@@ -21,6 +21,10 @@ if __name__ == '__main__':
     prepare_source_entrypoint()
 
 # Dispatch without private storage/configuration initialization or Qt imports.
+if len(sys.argv) == 2 and sys.argv[1] == '--lex-worker':
+    from model.node_workflow.lex_worker import main as lex_main
+    sys.exit(lex_main())
+
 if len(sys.argv) == 2 and sys.argv[1] == '--node-python-worker':
     from model.node_workflow.code_worker import main as node_code_main
     sys.exit(node_code_main())

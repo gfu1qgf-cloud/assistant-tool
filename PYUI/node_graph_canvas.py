@@ -247,6 +247,7 @@ class NodeItem(QtWidgets.QGraphicsObject):
                         if self.data["kind"] == "core.loop_end" else "")
         painter.drawText(QtCore.QRectF(12,self.height-28,self.WIDTH-24,20),
                          QtCore.Qt.AlignmentFlag.AlignLeft,
+                         "双击打开 LEX 工作台" if self.data['kind'] == 'core.lex' else
                          "双击打开预览内容" if self.can_preview() else
                          "需修正 · 详见右侧" if self.errors else loop_caption or "拖动节点 · 点击端口连线")
 
@@ -257,6 +258,8 @@ class NodeItem(QtWidgets.QGraphicsObject):
                     (is_preview(self.data['kind']) or can_preview_operations(scene.graph, scene.registry, self.data)))
 
     def mouseDoubleClickEvent(self, event):
+        if event.button() == QtCore.Qt.MouseButton.LeftButton and self.data['kind'] == 'core.lex':
+            self.scene().lexRequested.emit(self.data['id']); event.accept(); return
         if event.button() == QtCore.Qt.MouseButton.LeftButton and self.data['kind'] == 'core.subgraph':
             self.scene().subgraphRequested.emit(self.data['id']); event.accept(); return
         if event.button() == QtCore.Qt.MouseButton.LeftButton and self.can_preview():
@@ -480,6 +483,7 @@ class EdgeItem(QtWidgets.QGraphicsPathItem):
 
 class NodeScene(QtWidgets.QGraphicsScene):
     subgraphRequested = QtCore.pyqtSignal(str)
+    lexRequested = QtCore.pyqtSignal(str)
     graphChanged = QtCore.pyqtSignal()
     connectionError = QtCore.pyqtSignal(str)
     previewRequested = QtCore.pyqtSignal(str)

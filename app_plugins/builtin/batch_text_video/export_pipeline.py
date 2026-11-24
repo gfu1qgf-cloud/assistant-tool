@@ -34,7 +34,7 @@ def pipeline_workers(settings, effects=None):
         # Failed reservation replay must not repeat paid AI calls or arbitrary code.
         kinds = {node['kind'] for graphs in effects.bundle['jobs'].values() for payload in graphs.values()
                  for node in payload['graph']['nodes']}
-        if kinds & {'ai_model_client.request', 'core.python_code'}:
+        if kinds & {'ai_model_client.request', 'core.python_code', 'core.lex'}:
             return 1
     return workers
 

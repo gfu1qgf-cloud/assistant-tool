@@ -287,9 +287,9 @@ class PluginContext:
         """Register a pure plan builder, not a widget or live worker resource."""
         self._host.node_registry.register(self.plugin_id, definition)
 
-    def register_function(self, function):
+    def register_function(self, function, *, lex=None):
         """Register a trusted @node_function in this plugin's namespace."""
-        self._host.node_registry.register_function(self.plugin_id, function)
+        self._host.node_registry.register_function(self.plugin_id, function, lex=lex)
 
     def register_workflow_type(self, definition):
         """Declare plugin-specific entry/output nodes and preview input factory."""

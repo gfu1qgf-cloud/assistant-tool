@@ -373,6 +373,50 @@ class RealEffectsTests(NodeEffectsTests):
         payload.update(ffmpeg=FFMPEG,preview_node=caption['id'])
         self.assertTrue(run_preview(payload,context(),registry=self.registry)['png'])
 
+    def test_real_lex_caption_preview_and_export_match_builtin_one_encode(self):
+        from model.node_workflow.code_node import signature
+        from model.node_workflow.lex import KIND
+        from app_plugins.builtin.batch_text_video.caption_follow import new_follow_caption
+        self.media()
+        graph = fx.example(self.registry)
+        entry, _, _, output = graph['nodes']
+        node = new_node(self.registry.definitions[KIND], (480, 0))
+        keys = (('subtitles','subtitles'),('duration','number'),('width','integer'),('height','integer'))
+        params = node['params']
+        params.update(inputs=[dict(id='in_'+key,name=key,title=key,type=dtype,required=True,default=None) for key,dtype in keys],
+            outputs=[dict(id='out_operations',name='operations',title='字幕操作',type='operations',required=True)],
+            code='def main(inputs, ctx):\n'
+                 '    focus = 58 if inputs.height > inputs.width else 72\n'
+                 '    return {"operations": ctx.video.follow_caption(inputs.subtitles, inputs.duration, focus_y=focus)}\n')
+        params['approved']=signature(params)
+        graph.update(nodes=[entry,node,output],connections=[
+            [entry['id'],key,node['id'],'in_'+key] for key,_ in keys
+        ]+[[node['id'],'out_operations',output['id'],'operations']],
+            simulation={'width':320,'height':568,'duration':2,'color':'#345e70'})
+        prepared,_=prepare_job(graph,self.registry,fx.preview_task(graph),None,root_id=node['id'])
+        result=run_preview({**prepared,'ffmpeg':FFMPEG,'preview_node':node['id']},context(),registry=self.registry)
+        self.assertTrue(result['png'])
+        self.assertEqual(result['lex_io']['inputs']['height'],'568')
+        state,_,_=self.save(graph); state['settings']['use_voice']=True
+        bundle,registry,_=fx.prepare_bundle(state,['job-a'],self.services)
+        with patch('app_plugins.builtin.batch_text_video.engine._run',wraps=_run) as run, \
+             patch('app_plugins.builtin.batch_text_video.captions.load_word_timings',side_effect=AssertionError('no model')):
+            lex_video,_=render_static_text(self.job,state,self.root,node_effects=fx.EffectRuntime(bundle,registry))
+        self.assertEqual(sum('-c:v' in call.args[0] and 'libx264' in call.args[0] for call in run.call_args_list),1)
+        actual=self.frame(lex_video)
+        native=fx.example(self.registry)
+        entry,_,caption,output=native['nodes']
+        caption['params']['caption']=new_follow_caption()
+        caption['params']['caption'].update(caption_timing='task',caption_follow_mode='line',caption_focus_y=58)
+        native.update(nodes=[entry,caption,output],connections=[[entry['id'],'subtitles',caption['id'],'subtitles'],
+            [caption['id'],'operations',output['id'],'operations']])
+        state,_,_=self.save(native); state['settings'].update(use_voice=True,overwrite=True)
+        bundle,registry,_=fx.prepare_bundle(state,['job-a'],self.services)
+        native_video,_=render_static_text(self.job,state,self.root,node_effects=fx.EffectRuntime(bundle,registry))
+        expected=self.frame(native_video)
+        self.assertGreater(max(ImageStat.Stat(actual).stddev),5)
+        self.assertIsNone(ImageChops.difference(actual,expected).getbbox())
+
     def test_real_legacy_srt_relative_asset_and_multiple_operation_order(self):
         self.media(); graph=fx.example(self.registry)
         caption=next(n for n in graph['nodes'] if n['kind']=='batch_text_video.caption')
