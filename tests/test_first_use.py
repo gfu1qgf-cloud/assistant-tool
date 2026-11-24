@@ -156,6 +156,23 @@ class FirstUseUiTests(unittest.TestCase):
         self.assertFalse((self.root / 'config.json').exists())
         dialog.deleteLater()
 
+    def test_existing_volume_opens_without_reading_template_or_creating_config(self):
+        (self.root / 'config.example.json').unlink()
+        dialog = FirstRunDialog(self.root, force_vc=True)
+        try:
+            with patch('PYUI.first_run_pyui.initial_settings') as seed, \
+                 patch('PYUI.first_run_pyui.create_normal_config') as create:
+                dialog.open_existing_button.click()
+            self.assertEqual(dialog.result(), QtWidgets.QDialog.Accepted)
+            self.assertEqual(dialog.decision.mode, 'existing_veracrypt')
+            self.assertIsNone(dialog.decision.initial_config)
+            self.assertFalse(dialog.decision.created)
+            seed.assert_not_called()
+            create.assert_not_called()
+            self.assertFalse((self.root / 'config.json').exists())
+        finally:
+            dialog.deleteLater()
+
     def test_recovery_page_only_allows_restore_or_exit(self):
         (self.root / 'config2.json').write_text('{}')
         dialog = FirstRunDialog(self.root)
@@ -346,6 +363,34 @@ class FreshVcTests(unittest.TestCase):
         self.assertTrue((root / 'config.json').is_file())
         self.assertFalse((self.program / 'config.json').exists())
 
+    def test_existing_only_chooser_filters_empty_volumes_and_never_writes_config(self):
+        from PYUI.protected_storage_pyui import StorageChooser
+        from test_protected_storage import Provider
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        root, _ = self.initialize()
+        original = (root / 'config.json').read_bytes()
+        empty = self.volume.parent / 'empty'
+        empty.mkdir()
+        other = Provider(empty).volume
+        self.provider.mounted = lambda: [other, self.provider.volume]
+        dialog = StorageChooser(self.program, provider=self.provider, existing_only=True)
+        try:
+            self.assertEqual(dialog.volumes.count(), 1)
+            self.assertTrue(dialog.migrate_button.isHidden())
+            self.assertTrue(dialog.guide_button.isHidden())
+            with patch('PYUI.protected_storage_pyui.MigrationWorker') as writes:
+                dialog.start_migration()
+                dialog.use_existing()
+                writes.assert_not_called()
+            self.assertEqual(dialog.result(), QtWidgets.QDialog.Accepted)
+            self.assertEqual(dialog.selection[2], root)
+            self.assertEqual((root / 'config.json').read_bytes(), original)
+            self.assertFalse((self.program / 'config.json').exists())
+            self.assertFalse((empty / 'AssistantToolData').exists())
+        finally:
+            dialog.deleteLater()
+            app.processEvents()
+
 
 class MainStartupFlowTests(unittest.TestCase):
     @classmethod
@@ -369,6 +414,14 @@ class MainStartupFlowTests(unittest.TestCase):
              patch('PYUI.protected_storage_pyui.configure_startup') as storage:
             self.assertEqual(main(), 0)
         storage.assert_not_called()
+
+    def test_open_existing_volume_uses_existing_storage_only(self):
+        main, namespace = self.main_function()
+        with patch('PYUI.first_run_pyui.configure_first_use',
+                   return_value=FirstUseDecision('existing_veracrypt')), \
+             patch('PYUI.protected_storage_pyui.configure_startup', side_effect=ValueError('fixture')) as storage:
+            self.assertEqual(main(), 2)
+        storage.assert_called_once_with(namespace['APP_ROOT'], force=True, initial_config=None, existing_only=True)
 
     def test_online_model_failure_explains_then_exits_without_main_window(self):
         import globalValue

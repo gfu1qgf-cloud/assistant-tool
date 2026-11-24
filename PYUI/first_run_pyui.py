@@ -17,10 +17,15 @@ class FirstRunDialog(QtWidgets.QDialog):
         self.setWindowTitle('欢迎使用 · 首次配置')
         self.resize(660, 520)
         layout = QtWidgets.QVBoxLayout(self)
-        intro = QtWidgets.QLabel('先建立配置，再初始化字幕模型。账号、API Key、表格地址都可以进入程序设置后再填写。', self)
+        intro = QtWidgets.QLabel('已经用过本工具？直接打开挂载好的加密卷，继续使用原有配置和任务。以下选项仅用于新建配置。', self)
         intro.setWordWrap(True)
+        intro.setVisible(not self.draft_only)
         layout.addWidget(intro)
-        storage_group = QtWidgets.QGroupBox('1. 选择配置保存方式', self)
+        self.open_existing_button = QtWidgets.QPushButton('打开已有加密卷…', self)
+        self.open_existing_button.clicked.connect(self.open_existing_volume)
+        self.open_existing_button.setVisible(not self.draft_only)
+        layout.addWidget(self.open_existing_button)
+        storage_group = QtWidgets.QGroupBox('1. 仅新建时：选择配置保存方式', self)
         storage_layout = QtWidgets.QVBoxLayout(storage_group)
         self.normal = QtWidgets.QRadioButton('普通模式：配置保存到程序目录', storage_group)
         self.vc = QtWidgets.QRadioButton('VeraCrypt 模式：下一步选择已挂载的密盘', storage_group)
@@ -32,7 +37,7 @@ class FirstRunDialog(QtWidgets.QDialog):
         path = QtWidgets.QLabel(str(self.program_root / 'config.json'), storage_group)
         path.setWordWrap(True)
         storage_layout.addWidget(path)
-        hint = QtWidgets.QLabel('密盘模式直接在卷内新建配置，不在外部生成明文副本；也可以选择卷内已有数据。程序不接收密盘密码。', storage_group)
+        hint = QtWidgets.QLabel('新建密盘配置只写入卷内，不在外部生成明文副本。程序不接收密盘密码。', storage_group)
         hint.setWordWrap(True)
         storage_layout.addWidget(hint)
         layout.addWidget(storage_group)
@@ -94,7 +99,12 @@ class FirstRunDialog(QtWidgets.QDialog):
             storage_group.setEnabled(False)
             options.setEnabled(False)
             self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(False)
-            self.status.setText('检测到旧私有数据，但 config.json 缺失。为避免看似丢失账号或历史，本次不创建空配置。请从备份恢复，或退出后恢复原数据。恢复到程序目录后可再启用密盘迁移。')
+            self.status.setText('检测到旧私有数据，但 config.json 缺失。本次不创建空配置。可打开已有加密卷，或从备份恢复。')
+
+    def open_existing_volume(self):
+        if not self.draft_only:
+            self.decision = FirstUseDecision('existing_veracrypt')
+            super().accept()
 
     def choose_task_path(self):
         path = QtWidgets.QFileDialog.getExistingDirectory(self, '选择任务目录', self.task_path.text())

@@ -2,6 +2,24 @@ import os
 import sys
 import gc
 
+
+def prepare_source_entrypoint():
+    """Configure media tools for direct source startup, without switching Python."""
+    if os.name != 'nt' or getattr(sys, 'frozen', False):
+        return
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent
+    if (root / 'runtime/ffmpeg/ffmpeg.exe').is_file():
+        ffmpeg_dir = str(root / 'runtime/ffmpeg')
+        path = os.environ.get('PATH', '')
+        if os.path.normcase(path.split(os.pathsep, 1)[0]) != os.path.normcase(ffmpeg_dir):
+            os.environ['PATH'] = ffmpeg_dir + os.pathsep + path
+
+
+if __name__ == '__main__':
+    prepare_source_entrypoint()
+
 # Dispatch without private storage/configuration initialization or Qt imports.
 if len(sys.argv) == 2 and sys.argv[1] == '--node-python-worker':
     from model.node_workflow.code_worker import main as node_code_main
@@ -50,8 +68,8 @@ def main():
     try:
         from PYUI.protected_storage_pyui import configure_startup
         storage = configure_startup(APP_ROOT,
-            force='--configure-veracrypt' in sys.argv or first_use.mode == 'veracrypt',
-            initial_config=first_use.initial_config)
+            force='--configure-veracrypt' in sys.argv or first_use.mode in {'veracrypt', 'existing_veracrypt'},
+            initial_config=first_use.initial_config, existing_only=first_use.mode == 'existing_veracrypt')
     except Exception as error:
         # No private logger, old config or plugin has been initialized yet.
         QtWidgets.QMessageBox.critical(None, '加密存储未就绪', str(error))

@@ -35,14 +35,16 @@ class MigrationWorker(QtCore.QThread):
 
 
 class StorageChooser(QtWidgets.QDialog):
-    def __init__(self, program_root, expected=None, provider=None, parent=None, initial_config=None):
+    def __init__(self, program_root, expected=None, provider=None, parent=None, initial_config=None,
+                 *, existing_only=False):
         super().__init__(parent)
         self.program_root, self.expected = Path(program_root), expected
         self.provider = provider
-        self.initial_config = initial_config if expected is None else None
+        self.existing_only = existing_only
+        self.initial_config = initial_config if expected is None and not existing_only else None
         self.worker, self.selection, self.pending = None, None, None
         self.approved_binding = None
-        self.setWindowTitle('VeraCrypt · 选择加密数据卷')
+        self.setWindowTitle('VeraCrypt · 打开已有加密卷' if existing_only else 'VeraCrypt · 选择加密数据卷')
         self.resize(640, 360)
         layout = QtWidgets.QVBoxLayout(self)
         hint = QtWidgets.QLabel('请先在 VeraCrypt 中手动挂载卷。本程序不接收密码，也不会自动挂载或卸载。\n'
@@ -50,21 +52,22 @@ class StorageChooser(QtWidgets.QDialog):
         hint.setWordWrap(True); layout.addWidget(hint)
         self.guide_button = QtWidgets.QPushButton('首次使用／配置向导…', self)
         self.guide_button.setToolTip('新用户可填写首次配置；已有用户也可随时查看启动步骤，不重置现有数据。')
+        self.guide_button.setVisible(not existing_only)
         layout.addWidget(self.guide_button)
         self.volumes = QtWidgets.QComboBox(self); layout.addWidget(self.volumes)
         self.refresh_button = QtWidgets.QPushButton('刷新已挂载的 VC 卷', self); layout.addWidget(self.refresh_button)
         self.status = QtWidgets.QLabel(self); self.status.setWordWrap(True); layout.addWidget(self.status)
         self.progress = QtWidgets.QProgressBar(self); self.progress.setRange(0, 100); layout.addWidget(self.progress)
         self.closed_confirm = QtWidgets.QCheckBox('我已关闭其他辅助工具实例；迁移后旧明文文件仍保留，不会自动删除。', self)
-        self.closed_confirm.setVisible(expected is None); layout.addWidget(self.closed_confirm)
+        self.closed_confirm.setVisible(expected is None and not existing_only); layout.addWidget(self.closed_confirm)
         buttons = QtWidgets.QDialogButtonBox(self)
         self.use_button = buttons.addButton('使用所选加密数据', QtWidgets.QDialogButtonBox.ButtonRole.AcceptRole)
         self.migrate_button = buttons.addButton('迁移现有数据到所选卷', QtWidgets.QDialogButtonBox.ButtonRole.ActionRole)
         if self.initial_config is not None:
             self.migrate_button.setText('新建首次配置到所选卷')
             self.closed_confirm.setText('我已关闭其他辅助工具实例；此次只在所选密盘内新建配置。')
-        self.migrate_button.setVisible(expected is None)
-        self.cancel_button = buttons.addButton('退出 / 取消迁移', QtWidgets.QDialogButtonBox.ButtonRole.RejectRole)
+        self.migrate_button.setVisible(expected is None and not existing_only)
+        self.cancel_button = buttons.addButton('取消' if existing_only else '退出 / 取消迁移', QtWidgets.QDialogButtonBox.ButtonRole.RejectRole)
         layout.addWidget(buttons)
         self.refresh_button.clicked.connect(self.refresh)
         self.guide_button.clicked.connect(self.open_guide)
@@ -83,6 +86,7 @@ class StorageChooser(QtWidgets.QDialog):
                 if volume.readonly: continue
                 space = shutil.disk_usage(volume.root).free / 1024**3
                 found = (Path(volume.root)/'AssistantToolData').exists()
+                if self.existing_only and not found: continue
                 self.volumes.addItem(f'{volume.root} · 可用 {space:.1f} GB · ' + ('已有数据目录' if found else '尚未迁移'), volume)
             if self.expected:
                 offered = [self.volumes.itemData(i) for i in range(self.volumes.count())]
@@ -92,7 +96,12 @@ class StorageChooser(QtWidgets.QDialog):
                     preferred = next((i for i, volume in enumerate(offered) if self.is_rebind_candidate(volume)), None)
                 if preferred is not None:
                     self.volumes.setCurrentIndex(preferred)
-            self.status.setText('请选择加密卷。' if self.volumes.count() else '未找到可写的已挂载 VC 卷。先打开 VeraCrypt 挂载，再点击刷新。')
+            if self.volumes.count():
+                self.status.setText('请选择加密卷。')
+            elif self.existing_only:
+                self.status.setText('未找到可写且已有 AssistantToolData 的加密卷。请在 VeraCrypt 中挂载原卷，再点击刷新。不会新建配置。')
+            else:
+                self.status.setText('未找到可写的已挂载 VC 卷。先打开 VeraCrypt 挂载，再点击刷新。')
         except (VolumeError, OSError) as error: self.status.setText(str(error))
         self.selected_changed()
 
@@ -100,7 +109,7 @@ class StorageChooser(QtWidgets.QDialog):
         volume = self.volumes.currentData()
         candidate = self.is_rebind_candidate(volume)
         ready = volume is not None and self.worker is None
-        self.use_button.setEnabled(ready); self.migrate_button.setEnabled(ready)
+        self.use_button.setEnabled(ready); self.migrate_button.setEnabled(ready and not self.existing_only)
         self.use_button.setText('重新绑定原数据卷…' if candidate else '使用所选加密数据')
         self.use_button.setToolTip('数据标记匹配，但卷 ID 已变化，可确认重新绑定。' if candidate else '')
         self.guide_button.setEnabled(self.worker is None)
@@ -114,7 +123,7 @@ class StorageChooser(QtWidgets.QDialog):
             return False
 
     def open_guide(self):
-        if self.worker is not None:
+        if self.worker is not None or self.existing_only:
             return
         from .startup_guide_pyui import StartupGuideDialog
         from model.FirstRun import first_use_state
@@ -168,7 +177,7 @@ class StorageChooser(QtWidgets.QDialog):
 
     def start_migration(self):
         volume = self.volumes.currentData()
-        if not volume or self.worker: return
+        if not volume or self.worker or self.existing_only: return
         if not self.closed_confirm.isChecked():
             QtWidgets.QMessageBox.information(self, '先关闭旧实例', '请先关闭其他辅助工具，避免迁移期间旧进程继续写数据。'); return
         if self.initial_config is not None:
@@ -220,10 +229,10 @@ class StorageChooser(QtWidgets.QDialog):
         else: super().closeEvent(event)
 
 
-def configure_startup(program_root, *, force=False, initial_config=None):
+def configure_startup(program_root, *, force=False, initial_config=None, existing_only=False):
     expected = read_bootstrap(program_root)
-    if expected is None and not force: return None
-    dialog = StorageChooser(program_root, expected, initial_config=initial_config)
+    if expected is None and not (force or existing_only): return None
+    dialog = StorageChooser(program_root, expected, initial_config=initial_config, existing_only=existing_only)
     if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted: raise StorageUnavailable('未选择可用的加密数据卷，程序未启动。')
     provider, volume, root, marker = dialog.selection
     storage = (bind(program_root, provider, volume, root, dialog.approved_binding, rebind_from=expected)
