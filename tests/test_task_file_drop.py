@@ -1,5 +1,6 @@
 import errno
 from pathlib import Path
+import json
 import tempfile
 import threading
 from types import SimpleNamespace
@@ -9,7 +10,8 @@ from zipfile import ZipFile
 
 from qt_compat import QtCore, QtGui, QtTest, QtWidgets
 from model.BackgroundTasks import BackgroundTaskCanceled, BackgroundTaskManager, BackgroundTaskResultError, TaskRunContext
-from model.TaskFileDrop import _rename_file, run_task_file_drop, task_drop_directory
+from model.TaskFileDrop import KEEP_ARCHIVE_FOLDERS_KEY, _rename_file, run_task_file_drop, task_drop_directory
+from PYUI.main_setting_pyui import MainSettingDialog
 from PYUI.task_file_drop import TaskFileDropController
 from PYUI.task_pages import TaskPages
 
@@ -41,7 +43,7 @@ class TaskFileDropTests(unittest.TestCase):
             self.assertEqual((root / "参考图 (2).png").read_bytes(), b"new")
             self.assertEqual(result["paths"], [str(root / "参考图 (2).png")])
 
-    def test_zip_and_seven_zip_use_separate_directories_and_damage_keeps_archive(self):
+    def test_zip_and_seven_zip_flatten_by_default_and_damage_keeps_archive(self):
         from py7zr import SevenZipFile
 
         with tempfile.TemporaryDirectory() as folder:
@@ -50,6 +52,7 @@ class TaskFileDropTests(unittest.TestCase):
             zip_file, seven_zip, corrupt = [project.parent / name for name in ("甲.zip", "乙.7z", "坏包.zip")]
             with ZipFile(zip_file, "w") as out:
                 out.writestr("nested/video.mp4", b"zip")
+                out.writestr("nested/deeper/video.mp4", b"duplicate")
             with SevenZipFile(seven_zip, "w") as out:
                 out.writestr(b"7z", "nested/video.mp4")
             corrupt.write_bytes(b"bad")
@@ -57,14 +60,53 @@ class TaskFileDropTests(unittest.TestCase):
             with self.assertRaises(BackgroundTaskResultError) as partial:
                 run_task_file_drop(args, self.context())
             root = Path(args["task_dir"])
-            self.assertEqual((root / "甲/nested/video.mp4").read_bytes(), b"zip")
-            self.assertEqual((root / "乙/nested/video.mp4").read_bytes(), b"7z")
+            self.assertCountEqual([entry.read_bytes() for entry in root.glob("video*.mp4")],
+                                  [b"zip", b"duplicate", b"7z"])
+            self.assertTrue((root / "video (3).mp4").is_file())
+            self.assertFalse(any(entry.is_dir() for entry in root.iterdir()))
             self.assertEqual((root / "坏包.zip").read_bytes(), b"bad")
             self.assertFalse((root / "坏包").exists())
             self.assertTrue(all(not path.exists() for path in (zip_file, seven_zip, corrupt)))
             self.assertFalse((root / "甲.zip").exists())
             self.assertFalse((root / "乙.7z").exists())
             self.assertEqual(len(partial.exception.result["notes"]), 1)
+
+    def test_keep_structure_option_restores_archive_and_nested_folders(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder).resolve() / "项目"
+            project.mkdir()
+            archive = project.parent / "打包.zip"
+            with ZipFile(archive, "w") as out:
+                out.writestr("inner/sub/file.txt", b"content")
+            args = {**payload(project, [archive]), "keep_archive_folders": True}
+            result = run_task_file_drop(args, self.context())
+            root = Path(args["task_dir"])
+            self.assertEqual((root / "打包/inner/sub/file.txt").read_bytes(), b"content")
+            self.assertFalse((root / "file.txt").exists())
+            self.assertEqual(result["paths"], [str(root / "打包")])
+
+    def test_flat_publish_failure_preserves_archive_and_reports_partial_output(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder).resolve() / "项目"
+            project.mkdir()
+            archive = project.parent / "素材.zip"
+            with ZipFile(archive, "w") as out:
+                out.writestr("inner/a.txt", b"a")
+                out.writestr("inner/b.txt", b"b")
+            args = payload(project, [archive])
+            root = Path(args["task_dir"])
+            def deny_second(incoming, target):
+                if target.name == "b.txt":
+                    raise PermissionError("test: write blocked")
+                return _rename_file(incoming, target)
+            with patch("model.TaskFileDrop._rename_file", side_effect=deny_second):
+                with self.assertRaises(BackgroundTaskResultError) as partial:
+                    run_task_file_drop(args, self.context())
+            self.assertEqual((root / "a.txt").read_bytes(), b"a")
+            self.assertFalse((root / "b.txt").exists())
+            self.assertTrue((root / archive.name).is_file())
+            self.assertIn("已解出 1 个文件", partial.exception.result["notes"][0])
+            self.assertEqual(partial.exception.result["paths"], [str(root / "a.txt"), str(root / archive.name)])
 
     def test_wrong_destination_has_no_side_effects(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -157,6 +199,7 @@ class TaskRowDropQtTests(unittest.TestCase):
             task_list=[SimpleNamespace(task_type="口播", task_id=str(118 + i)) for i in range(2)],
             background_tasks=BackgroundTaskManager(parent=self.table),
             appendLog=Mock(), showDesktopNotification=Mock(),
+            load_config=lambda: {},
             file_explorer_tree_view=SimpleNamespace(isVisible=lambda: False),
         )
         self.controller = TaskFileDropController(self.window, self.table)
@@ -237,3 +280,31 @@ class TaskRowDropQtTests(unittest.TestCase):
             QtTest.QTest.qWait(10)
         self.assertTrue(self.window.background_tasks.is_settled())
         self.assertTrue((self.project / "reels" / "119" / self.source.name).is_file())
+
+    def test_preference_is_loaded_and_persists_in_program_settings(self):
+        config = self.root / "config.json"
+        config.write_text("{}", encoding="utf-8")
+        with patch("PYUI.main_setting_pyui.CONFIG_PATH", str(config)):
+            dialog = MainSettingDialog()
+            checkbox = dialog.task_drop_keep_archive_folders_checkbox
+            self.assertFalse(checkbox.isChecked())
+            checkbox.setChecked(True)
+            self.assertTrue(dialog.save_config())
+            self.assertIs(json.loads(config.read_text(encoding="utf-8"))[KEEP_ARCHIVE_FOLDERS_KEY], True)
+            reopened = MainSettingDialog()
+            self.assertTrue(reopened.task_drop_keep_archive_folders_checkbox.isChecked())
+            dialog.close()
+            reopened.close()
+
+    def test_drag_passes_saved_keep_folders_setting_to_background_task(self):
+        self.window.load_config = lambda: {KEEP_ARCHIVE_FOLDERS_KEY: True}
+        archive = self.root / "素材.zip"
+        with ZipFile(archive, "w") as out:
+            out.writestr("inner/file.txt", b"drop")
+        self.mime.setUrls([QtCore.QUrl.fromLocalFile(str(archive))])
+        self.assertTrue(self._event(QtGui.QDragEnterEvent, 0).isAccepted())
+        self.assertTrue(self._event(QtGui.QDropEvent, 0).isAccepted())
+        deadline = QtCore.QDeadlineTimer(5000)
+        while not self.window.background_tasks.is_settled() and not deadline.hasExpired():
+            QtTest.QTest.qWait(10)
+        self.assertTrue((self.project / "口播" / "118" / "素材/inner/file.txt").is_file())

@@ -33,6 +33,7 @@ from model.AppTheme import (
 from model.ConfigHotReload import merge_runtime_changes
 from model.BackgroundTaskSettings import CONFIG_KEY as BACKGROUND_TASKS_CONFIG_KEY
 from model.ExternalResources import CONFIG_KEY as RESOURCE_DIRECTORY_KEY, default_resource_root, validate_resource_root
+from model.TaskFileDrop import KEEP_ARCHIVE_FOLDERS_KEY
 from model.OfflineMode import OFFLINE_CONFIG_KEY, is_offline, offline_setting
 from model.ApiKeyHelper import (
     API_KEY_STATUSES_CONFIG_KEY,
@@ -446,6 +447,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         self.config_hot_reload_checkbox.setChecked(config.get('config_hot_reload', {}).get('enabled', True))
         self.offline_mode_checkbox.setChecked(offline_setting(config.get(OFFLINE_CONFIG_KEY, False)))
         self.background_task_settings.set_settings(config.get(BACKGROUND_TASKS_CONFIG_KEY))
+        self.task_drop_keep_archive_folders_checkbox.setChecked(config.get(KEEP_ARCHIVE_FOLDERS_KEY) is True)
         resource_root = config.get(RESOURCE_DIRECTORY_KEY)
         self.external_resource_edit.setText(resource_root if isinstance(resource_root, str) else "")
         self._config_form_baseline = copy.deepcopy(self.get_config())
@@ -1057,6 +1059,17 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         note.setWordWrap(True)
         note.setStyleSheet('color:#777;')
         layout.addWidget(note)
+        drop_group = QtWidgets.QGroupBox('任务列表 · 拖入压缩包', self.task_schema_tab)
+        drop_layout = QtWidgets.QVBoxLayout(drop_group)
+        self.task_drop_keep_archive_folders_checkbox = QtWidgets.QCheckBox('保留压缩包的文件夹结构', drop_group)
+        drop_layout.addWidget(self.task_drop_keep_archive_folders_checkbox)
+        drop_hint = QtWidgets.QLabel(
+            '默认不勾选：文件直接解到目标任务目录，不带包名和包内文件夹。'
+            '勾选后则解到与压缩包同名的子目录，并保留里面的文件夹。', drop_group,
+        )
+        drop_hint.setWordWrap(True)
+        drop_layout.addWidget(drop_hint)
+        layout.addWidget(drop_group)
         layout.addStretch()
 
         self.settingTabWidget.addTab(self.task_schema_tab, '任务表格')
@@ -1469,6 +1482,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
             ),
             'config_hot_reload': {'enabled': self.config_hot_reload_checkbox.isChecked()},
             BACKGROUND_TASKS_CONFIG_KEY: self.background_task_settings.settings(),
+            KEEP_ARCHIVE_FOLDERS_KEY: self.task_drop_keep_archive_folders_checkbox.isChecked(),
             OFFLINE_CONFIG_KEY: self.offline_mode_checkbox.isChecked(),
             RESOURCE_DIRECTORY_KEY: self.external_resource_edit.text().strip(),
         }

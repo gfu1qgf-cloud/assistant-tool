@@ -123,6 +123,7 @@ from model.TaskTableSchema import (
     field_label,
     load_task_table_schema,
 )
+from model.TaskFileDrop import KEEP_ARCHIVE_FOLDERS_KEY
 from model.UiInterval import IntervalPrompt
 from model.VideoHelper import FeatureMatcher
 from PYUI.task_loading import TaskLoadController
@@ -1732,7 +1733,7 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
             applied.add('config_hot_reload')
         # These are already read directly from disk when a new operation starts.
         dynamic = {'daily_quantity_sheet_url', 'daily_quantity_auto_write', 'task_submission_sheet_url', 'elevenlabs_api_keys', 'elevenlabs_alignment_key_id', 'elevenlabs_key_preferences',
-                   'elevenlabs_api_key_statuses', 'task_table_schema'}
+                   'elevenlabs_api_key_statuses', 'task_table_schema', KEEP_ARCHIVE_FOLDERS_KEY}
         applied.update(changed & dynamic)
         deferred = changed - applied - retry
         parts = []

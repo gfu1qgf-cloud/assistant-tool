@@ -16,6 +16,7 @@ UNSUPPORTED = ('.rar','.gz','.bz2','.xz')
 MAX_FILES = 20000
 MAX_BYTES = 32 * 1024**3
 BLOCK = 1024 * 1024
+ARCHIVE_ERRORS = (OSError, ValueError, RuntimeError, EOFError, LZMAError, zipfile.BadZipFile, tarfile.TarError)
 _RESERVED = re.compile(r'(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)',re.I)
 
 
@@ -108,6 +109,20 @@ def _unpack_zip_tar(stream, stage, ext, check):
                 raise ValueError('解压文件大小不完整。')
 
 
+def decode_archive(stream, stage, ext, check):
+    """Fully check and decode a supported archive into a caller-owned staging directory."""
+    if ext not in ARCHIVES:
+        raise ValueError('当前自动解压支持 ZIP、7z 和 TAR 系列；此格式保留原包。')
+    if ext == '.7z':
+        try:
+            from model.InventorySevenZip import unpack_seven_zip
+        except ImportError as error:
+            raise ValueError('缺少 7z 解码依赖，请重新安装程序依赖。') from error
+        unpack_seven_zip(stream, stage, check)
+    else:
+        _unpack_zip_tar(stream, stage, ext, check)
+
+
 def unpack_download(path, *, cancelled=None):
     """Return the published directory; delete the original only after all entries finish."""
     path=Path(path).absolute()
@@ -138,14 +153,7 @@ def unpack_download(path, *, cancelled=None):
     try:
         with data_file(path).open('rb') as stream:
             check_source(os.fstat(stream.fileno()))
-            if ext=='.7z':
-                try:
-                    from model.InventorySevenZip import unpack_seven_zip
-                except ImportError as error:
-                    raise ValueError('缺少 7z 解码依赖，请重新安装程序依赖。') from error
-                unpack_seven_zip(stream,stage,check)
-            else:
-                _unpack_zip_tar(stream,stage,ext,check)
+            decode_archive(stream, stage, ext, check)
         check()
         check_source(path.lstat())
         for index in range(1,10001):
@@ -172,7 +180,7 @@ def finish_download(path, enabled, *, log=None, cancelled=None):
         return Path(path),False
     try:
         target=unpack_download(path,cancelled=cancelled)
-    except (OSError,ValueError,RuntimeError,EOFError,LZMAError,zipfile.BadZipFile,tarfile.TarError) as error:
+    except ARCHIVE_ERRORS as error:
         if log:
             log(f'{Path(path).name}：未能自动解压／删除原包，原包保留。{error}')
         return Path(path),False

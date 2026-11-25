@@ -7,8 +7,11 @@ import stat
 
 from model.AppDataStorage import application_storage, data_directory, data_file, data_io
 from model.BackgroundTasks import BackgroundTaskResultError
-from model.InventoryArchive import finish_download, suffix as archive_suffix
+from model.InventoryArchive import ARCHIVE_ERRORS, decode_archive, finish_download, suffix as archive_suffix
 from model.TaskReferenceDownloader import safe_path_component, task_directory_for
+
+
+KEEP_ARCHIVE_FOLDERS_KEY = "task_drop_keep_archive_folders"
 
 
 def task_drop_directory(project, task_type, task_id):
@@ -38,10 +41,13 @@ def _rename_file(source, target):
         data_file(source).unlink()
 
 
-def _publish(source, root, name, verify, check):
-    suffix = archive_suffix(name) or Path(name).suffix
+def _publish(source, root, name, verify, check, next_numbers=None):
+    compound = archive_suffix(name)
+    suffix = name[-len(compound):] if compound else Path(name).suffix
     stem = name[:-len(suffix)] if suffix else name
-    for sequence in range(1, 10001):
+    key = name.casefold()
+    start = 1 if next_numbers is None else next_numbers.get(key, 1)
+    for sequence in range(start, start + 10000):
         check()
         verify()
         target = root / (name if sequence == 1 else f"{stem} ({sequence}){suffix}")
@@ -49,6 +55,8 @@ def _publish(source, root, name, verify, check):
             continue
         try:
             _rename_file(source, target)
+            if next_numbers is not None:
+                next_numbers[key] = sequence + 1
             return target
         except FileExistsError:
             continue
@@ -94,6 +102,36 @@ def _move_file(source, root, initial, verify, check):
     return target, ""
 
 
+def _unpack_flat(archive, root, verify, check):
+    outputs = []
+    try:
+        initial = archive.lstat()
+        if not stat.S_ISREG(initial.st_mode):
+            raise ValueError("压缩包不是普通文件。")
+        verify()
+        with data_io.TemporaryDirectory(prefix=".task-unpack-", dir=str(root)) as temporary:
+            stage = Path(temporary)
+            with data_file(archive).open("rb") as stream:
+                if _stamp(os.fstat(stream.fileno())) != _stamp(initial):
+                    raise ValueError("压缩包已变化。")
+                decode_archive(stream, stage, archive_suffix(archive), check)
+            # Even CRC failures after the last stored member stay inside staging.
+            _same_file(archive, initial)
+            next_numbers = {}
+            for member in sorted(stage.rglob("*")):
+                check()
+                if member.is_file():
+                    outputs.append(_publish(member, root, member.name, verify, check, next_numbers))
+        check()
+        verify()
+        _same_file(archive, initial)
+        data_file(archive).unlink()
+        return outputs, ""
+    except ARCHIVE_ERRORS as error:
+        progress = f"已解出 {len(outputs)} 个文件；" if outputs else ""
+        return [*outputs, archive], f"{archive.name}：{progress}未完整解压或未能删除，压缩包保留。{error}"
+
+
 def run_task_file_drop(payload, context):
     project = Path(payload["project_root"])
     root = Path(payload["task_dir"])
@@ -113,6 +151,7 @@ def run_task_file_drop(payload, context):
     paths, notes, failures = [], [], []
     moved = extracted = already = 0
     sources = payload["sources"]
+    keep_folders = payload.get("keep_archive_folders") is True
     seen = set()
     for index, value in enumerate(sources, 1):
         context.check_canceled()
@@ -139,14 +178,21 @@ def run_task_file_drop(payload, context):
             else:
                 target = source
                 already += 1
-            if archive_suffix(target):
-                verify()
+            if not archive_suffix(target):
+                paths.append(str(target))
+                continue
+            verify()
+            if keep_folders:
                 messages = []
-                target, unpacked = finish_download(target, True, log=messages.append, cancelled=context.is_canceled)
-                extracted += int(unpacked)
-                if not unpacked:
-                    notes.append(messages[-1] if messages else f"{source.name}：原包已保留。")
-            paths.append(str(target))
+                unpacked_path, unpacked = finish_download(target, True, log=messages.append, cancelled=context.is_canceled)
+                unpacked_paths = [unpacked_path]
+                note = "" if unpacked else (messages[-1] if messages else f"{source.name}：原包已保留。")
+            else:
+                unpacked_paths, note = _unpack_flat(target, root, verify, context.check_canceled)
+            extracted += int(not note)
+            paths.extend(map(str, unpacked_paths))
+            if note:
+                notes.append(note)
         except (OSError, ValueError, RuntimeError) as error:
             failures.append(f"{source.name}：{error}")
     context.check_canceled()

@@ -11,6 +11,7 @@
     "video_prompt_assistant": false
   },
   "task_path": "",
+  "task_drop_keep_archive_folders": false,
   "video_sorting_station_path": "",
   "video_image_root_path": "",
   "elevenlabs_api_keys": [],

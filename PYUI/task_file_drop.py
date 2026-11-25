@@ -5,7 +5,7 @@ from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets, is_qobject_deleted
 from model.BackgroundTasks import directory_resource, directory_tree_resource
-from model.TaskFileDrop import run_task_file_drop, task_drop_directory
+from model.TaskFileDrop import KEEP_ARCHIVE_FOLDERS_KEY, run_task_file_drop, task_drop_directory
 
 
 class _RowDropHighlight(QtWidgets.QWidget):
@@ -51,7 +51,7 @@ class TaskFileDropController(QtCore.QObject):
         table.model().layoutChanged.connect(self._refresh_position)
         table.verticalScrollBar().valueChanged.connect(self._refresh_position)
         table.verticalHeader().sectionResized.connect(self._refresh_position)
-        hint = "把本地文件拖到任务行：绿色高亮表示目标；松手后移入该任务目录，压缩包自动解到同名子目录。"
+        hint = "把本地文件拖到任务行：绿色高亮表示目标；松手后移入该任务目录。压缩包默认只解出文件，可在程序设置中保留文件夹结构。"
         table.setToolTip(hint)
         self.viewport.setToolTip(hint)
 
@@ -164,6 +164,7 @@ class TaskFileDropController(QtCore.QObject):
         try:
             root = Path(project).resolve()
             target = task_drop_directory(root, task.task_type, task.task_id)
+            keep_folders = self.window.load_config().get(KEEP_ARCHIVE_FOLDERS_KEY) is True
             parents = {Path(source).parent for source in sources}
             resources = {directory_tree_resource(target), *(directory_resource(parent) for parent in parents)}
             signature = hashlib.sha256(json.dumps([str(target), sorted(sources)], ensure_ascii=False).encode()).hexdigest()
@@ -171,7 +172,8 @@ class TaskFileDropController(QtCore.QObject):
                 owner="task_file_drop", title=f"移入文件 · 任务 {task.task_id}",
                 runner=run_task_file_drop,
                 payload={"project_root": str(root), "task_dir": str(target), "task_id": str(task.task_id),
-                         "task_type": str(task.task_type), "sources": list(sources)},
+                         "task_type": str(task.task_type), "sources": list(sources),
+                         "keep_archive_folders": keep_folders},
                 kind="io", resources=resources, dedup_key=signature,
             )
         except (OSError, ValueError, RuntimeError) as error:
