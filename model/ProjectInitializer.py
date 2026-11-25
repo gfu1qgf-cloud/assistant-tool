@@ -26,6 +26,30 @@ def task_table_template_candidates(app_root, configured_template="", bundle_root
     return candidates
 
 
+def create_task_directories(targets):
+    """Create the already resolved task paths without opening or overwriting them."""
+    created = existing = 0
+    failures = []
+    seen = set()
+    for target in targets:
+        path = Path(target["target_dir"])
+        if path in seen:
+            continue
+        seen.add(path)
+        try:
+            try:
+                data_directory(path).ensure(parents=True, exist_ok=False)
+            except FileExistsError:
+                if not path.is_dir():
+                    raise
+                existing += 1
+            else:
+                created += 1
+        except (OSError, ValueError) as error:
+            failures.append(f"{target['label']}：{error}")
+    return created, existing, failures
+
+
 def initialize_project_directory(
     project_dir, table_file_name, template_candidates, *,
     add_daily_stat_headers=False, task_schema=None,

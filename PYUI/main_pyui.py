@@ -71,7 +71,9 @@ from globalValue import globalValue
 from model.AppLogger import configure_application_logging
 from model.AudioHelper import CreateTTSAudio, CreateAudio, CreateAudio3, CreateAudioLatest
 from model.ClipboardHelper import set_internal_clipboard_text
-from model.ProjectInitializer import initialize_project_directory, task_table_template_candidates
+from model.ProjectInitializer import (
+    create_task_directories, initialize_project_directory, task_table_template_candidates,
+)
 from model.ApiKeyHelper import (
     API_KEY_STATUSES_CONFIG_KEY,
     format_unix_time,
@@ -1248,6 +1250,9 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
             if len(rows) == 1
             else f"打开所选 {len(rows)} 个任务目录"
         )
+        create_action = menu.addAction(
+            "创建任务文件夹" if len(rows) == 1 else f"创建所选 {len(rows)} 个任务文件夹"
+        )
         copy_path_action = menu.addAction("复制任务目录路径")
         menu.addSeparator()
         copy_id_action = menu.addAction("复制任务编号")
@@ -1261,6 +1266,8 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
             return
         if selected == open_action:
             self.openSelectedTaskDirectories(rows)
+        elif selected == create_action:
+            self.createSelectedTaskDirectories(rows)
         elif selected == copy_path_action:
             self.copySelectedTaskDirectoryPaths(rows)
         elif selected == copy_id_action:
@@ -1362,6 +1369,19 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         text = "\n".join(target["target_dir"] for target in targets)
         set_internal_clipboard_text(text)
         self.appendLog(f"已复制 {len(targets)} 个任务目录路径。", end="")
+
+    def createSelectedTaskDirectories(self, rows=None):
+        targets = self.taskTargetsForRows(self.selectedTaskRows() if rows is None else rows)
+        if not targets:
+            return
+        created, existing, failures = create_task_directories(targets)
+        message = f"创建任务文件夹：新建 {created} 个，已存在 {existing} 个，失败 {len(failures)} 个。"
+        self.appendLog(message + ("\n" + "\n".join(failures) if failures else ""))
+        if failures:
+            details = "\n".join(failures[:12])
+            if len(failures) > 12:
+                details += f"\n另有 {len(failures) - 12} 条，请查看日志。"
+            QMessageBox.warning(self, "部分任务文件夹未创建", message + "\n\n" + details)
 
     def copySelectedTaskValues(self, rows, attribute, label):
         values = []
