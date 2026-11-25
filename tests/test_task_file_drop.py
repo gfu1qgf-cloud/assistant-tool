@@ -1,0 +1,218 @@
+import errno
+from pathlib import Path
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+from zipfile import ZipFile
+
+from qt_compat import QtCore, QtGui, QtTest, QtWidgets
+from model.BackgroundTasks import BackgroundTaskCanceled, BackgroundTaskManager, BackgroundTaskResultError, TaskRunContext
+from model.TaskFileDrop import _rename_file, run_task_file_drop, task_drop_directory
+from PYUI.task_file_drop import TaskFileDropController
+
+
+def payload(project, files):
+    root = task_drop_directory(project, "口播", "118")
+    return dict(project_root=str(project), task_dir=str(root), task_type="口播", task_id="118",
+                sources=[str(path) for path in files])
+
+
+class TaskFileDropTests(unittest.TestCase):
+    @staticmethod
+    def context():
+        return TaskRunContext(threading.Event(), lambda *_: None, lambda *_: None)
+
+    def test_moves_any_regular_file_and_preserves_existing_target(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder).resolve() / "项目"
+            project.mkdir()
+            source = project.parent / "参考图.png"
+            source.write_bytes(b"new")
+            args = payload(project, [source])
+            root = Path(args["task_dir"])
+            root.mkdir(parents=True)
+            (root / source.name).write_bytes(b"original")
+            result = run_task_file_drop(args, self.context())
+            self.assertFalse(source.exists())
+            self.assertEqual((root / "参考图.png").read_bytes(), b"original")
+            self.assertEqual((root / "参考图 (2).png").read_bytes(), b"new")
+            self.assertEqual(result["paths"], [str(root / "参考图 (2).png")])
+
+    def test_zip_and_seven_zip_use_separate_directories_and_damage_keeps_archive(self):
+        from py7zr import SevenZipFile
+
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder).resolve() / "项目"
+            project.mkdir()
+            zip_file, seven_zip, corrupt = [project.parent / name for name in ("甲.zip", "乙.7z", "坏包.zip")]
+            with ZipFile(zip_file, "w") as out:
+                out.writestr("nested/video.mp4", b"zip")
+            with SevenZipFile(seven_zip, "w") as out:
+                out.writestr(b"7z", "nested/video.mp4")
+            corrupt.write_bytes(b"bad")
+            args = payload(project, [zip_file, seven_zip, corrupt])
+            with self.assertRaises(BackgroundTaskResultError) as partial:
+                run_task_file_drop(args, self.context())
+            root = Path(args["task_dir"])
+            self.assertEqual((root / "甲/nested/video.mp4").read_bytes(), b"zip")
+            self.assertEqual((root / "乙/nested/video.mp4").read_bytes(), b"7z")
+            self.assertEqual((root / "坏包.zip").read_bytes(), b"bad")
+            self.assertFalse((root / "坏包").exists())
+            self.assertTrue(all(not path.exists() for path in (zip_file, seven_zip, corrupt)))
+            self.assertFalse((root / "甲.zip").exists())
+            self.assertFalse((root / "乙.7z").exists())
+            self.assertEqual(len(partial.exception.result["notes"]), 1)
+
+    def test_wrong_destination_has_no_side_effects(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder).resolve() / "项目"
+            project.mkdir()
+            source = project.parent / "file.mp4"
+            source.write_bytes(b"untouched")
+            args = payload(project, [source])
+            args["task_dir"] = str(project / "口播" / "119")
+            with self.assertRaises(ValueError):
+                run_task_file_drop(args, self.context())
+            self.assertTrue(source.is_file())
+            self.assertEqual(list(project.iterdir()), [])
+
+    def test_dropped_directory_does_not_block_adjacent_regular_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder).resolve() / "项目"
+            project.mkdir()
+            source = project.parent / "file.mp4"
+            source.write_bytes(b"move")
+            directory = project.parent / "directory"
+            directory.mkdir()
+            args = payload(project, [directory, source])
+            with self.assertRaises(BackgroundTaskResultError) as partial:
+                run_task_file_drop(args, self.context())
+            self.assertTrue(directory.is_dir())
+            self.assertEqual(Path(partial.exception.result["paths"][0]).read_bytes(), b"move")
+            self.assertIn("普通文件", partial.exception.result["failures"][0])
+
+    def test_cross_volume_publishes_then_removes_source_and_keeps_mtime(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder).resolve() / "项目"
+            project.mkdir()
+            source = project.parent / "file.mp4"
+            source.write_bytes(b"cross-volume")
+            original = source.stat()
+            def cross_volume(incoming, target):
+                if incoming == source:
+                    raise OSError(errno.EXDEV, "cross-device")
+                self.assertTrue(source.exists())
+                return _rename_file(incoming, target)
+            with patch("model.TaskFileDrop._rename_file", side_effect=cross_volume):
+                result = run_task_file_drop(payload(project, [source]), self.context())
+            target = Path(result["paths"][0])
+            self.assertEqual(target.read_bytes(), b"cross-volume")
+            self.assertEqual(target.stat().st_mtime_ns, original.st_mtime_ns)
+            self.assertFalse(source.exists())
+
+    def test_cross_volume_cancel_during_copy_does_not_delete_source(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder).resolve() / "项目"
+            project.mkdir()
+            source = project.parent / "file.mp4"
+            source.write_bytes(b"keep")
+            args = payload(project, [source])
+            target = Path(args["task_dir"])
+            class CanceledWhenCopyStarts(TaskRunContext):
+                def check_canceled(self):
+                    if list(target.glob(".task-drop-*")):
+                        raise BackgroundTaskCanceled()
+                    return super().check_canceled()
+            context = CanceledWhenCopyStarts(threading.Event(), lambda *_: None, lambda *_: None)
+            with patch("model.TaskFileDrop._rename_file", side_effect=OSError(errno.EXDEV, "cross-device")):
+                with self.assertRaises(BackgroundTaskCanceled):
+                    run_task_file_drop(args, context)
+            self.assertEqual(source.read_bytes(), b"keep")
+            self.assertEqual(list(target.iterdir()), [])
+
+
+class TaskRowDropQtTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.project = self.root / "项目"
+        self.project.mkdir()
+        self.source = self.root / "素材.mp4"
+        self.source.write_bytes(b"example")
+        self.table = QtWidgets.QTableWidget(2, 2)
+        self.table.resize(480, 240)
+        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        for i in range(2):
+            self.table.setItem(i, 0, QtWidgets.QTableWidgetItem(str(118 + i)))
+        self.window = SimpleNamespace(
+            loaded_project_dir=self.project,
+            task_list=[SimpleNamespace(task_type="口播", task_id=str(118 + i)) for i in range(2)],
+            background_tasks=BackgroundTaskManager(parent=self.table),
+            appendLog=Mock(), showDesktopNotification=Mock(),
+            file_explorer_tree_view=SimpleNamespace(isVisible=lambda: False),
+        )
+        self.controller = TaskFileDropController(self.window, self.table)
+        self.table.show()
+        self.app.processEvents()
+        self.table.selectRow(0)
+        self.mime = QtCore.QMimeData()
+        self.mime.setUrls([QtCore.QUrl.fromLocalFile(str(self.source))])
+
+    def tearDown(self):
+        self.window.background_tasks.shutdown()
+        self.table.close()
+        self.table.deleteLater()
+        self.app.processEvents()
+
+    def _event(self, event_type, row=None):
+        viewport = self.table.viewport()
+        y = viewport.height() - 4 if row is None else self.table.rowViewportPosition(row) + 8
+        pos = QtCore.QPoint(10, y)
+        actions = QtCore.Qt.DropAction.CopyAction | QtCore.Qt.DropAction.MoveAction
+        mouse, keys = QtCore.Qt.MouseButton.LeftButton, QtCore.Qt.KeyboardModifier.NoModifier
+        if event_type is QtGui.QDropEvent:
+            pos = QtCore.QPointF(pos)
+        event = event_type(pos, actions, self.mime, mouse, keys)
+        self.app.sendEvent(viewport, event)
+        return event
+
+    def test_hover_color_tracks_row_and_real_drop_uses_that_row_not_selection(self):
+        self.assertTrue(self._event(QtGui.QDragEnterEvent, 0).isAccepted())
+        self.assertTrue(self.controller.overlay.isVisible())
+        self.assertTrue(self._event(QtGui.QDragMoveEvent, 1).isAccepted())
+        self.assertEqual(self.controller.overlay.label, "移入任务 119")
+        self.assertEqual(self.controller.overlay.geometry().top(), self.table.rowViewportPosition(1))
+        self.assertEqual([index.row() for index in self.table.selectionModel().selectedRows()], [0])
+        self.assertTrue(self.source.exists())
+        dropped = self._event(QtGui.QDropEvent, 1)
+        self.assertTrue(dropped.isAccepted())
+        self.assertEqual(dropped.dropAction(), QtCore.Qt.DropAction.CopyAction)
+        self.assertFalse(self.controller.overlay.isVisible())
+        deadline = QtCore.QDeadlineTimer(5000)
+        while not self.window.background_tasks.is_settled() and not deadline.hasExpired():
+            QtTest.QTest.qWait(10)
+        self.assertTrue(self.window.background_tasks.is_settled())
+        self.assertEqual((self.project / "口播" / "119" / self.source.name).read_bytes(), b"example")
+        self.assertFalse(self.source.exists())
+        self.assertFalse((self.project / "口播" / "118").exists())
+
+    def test_blank_target_project_change_and_leave_clear_highlight_without_moving(self):
+        self._event(QtGui.QDragEnterEvent, 1)
+        self.assertFalse(self._event(QtGui.QDragMoveEvent).isAccepted())
+        self.assertFalse(self.controller.overlay.isVisible())
+        self.assertFalse(self._event(QtGui.QDropEvent).isAccepted())
+        self._event(QtGui.QDragEnterEvent, 0)
+        self.app.sendEvent(self.table.viewport(), QtGui.QDragLeaveEvent())
+        self.assertFalse(self.controller.overlay.isVisible())
+        self._event(QtGui.QDragEnterEvent, 1)
+        self.window.task_list = list(self.window.task_list)
+        self.assertFalse(self._event(QtGui.QDropEvent, 1).isAccepted())
+        self.assertTrue(self.source.exists())
+        self.assertEqual(self.window.background_tasks.records(), [])

@@ -126,6 +126,7 @@ from model.TaskTableSchema import (
 from model.UiInterval import IntervalPrompt
 from model.VideoHelper import FeatureMatcher
 from PYUI.task_loading import TaskLoadController
+from PYUI.task_file_drop import TaskFileDropController
 
 
 def _missing_task_table_message(today_dir, file_name):
@@ -404,6 +405,7 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         self.updateActionShortcutTooltips()
 
         self.task_list = [] #type:list[TaskData]
+        self.task_file_drop = TaskFileDropController(self, self.task_table_widget)
 
         self.task_table_widget.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
 
@@ -954,6 +956,8 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         if loader is not None:
             loader.cancel('任务路径或日期已改变，旧读取已取消。')
         self.loaded_project_dir = None
+        if hasattr(self, 'task_file_drop'):
+            self.task_file_drop.clear()
         if hasattr(self, 'plugin_host'): self.plugin_host.notify_project_changed(None)
 
     def updateGoogleSheetDownloadTarget(self):
