@@ -69,7 +69,27 @@ def _save_pair(image, source, boxes, labels, check):
     raise ValueError("同名输出太多，未生成。")
 
 
-def split_image(path, axis, *, check=lambda: None):
+def _face_position(image, check):
+    try:
+        import cv2
+        import numpy as np
+        from model.LocalFaceDetection import detect_rgba
+    except ImportError as error:
+        raise ValueError("本地人脸检测组件缺失，未生成。") from error
+    check()
+    scale = min(1, 1024 / max(image.size))
+    size = tuple(max(1, round(value * scale)) for value in image.size)
+    with image.resize(size, Image.Resampling.LANCZOS) as thumbnail, thumbnail.convert("RGBA") as rgba:
+        try:
+            position = detect_rgba(np.asarray(rgba), check=check)
+        except cv2.error as error:
+            raise ValueError("本地人脸检测失败。") from error
+    if not position["found"]:
+        raise ValueError("没检测到人脸，未切割；可改用「图片切割」。")
+    return position["ax"], position["ay"]
+
+
+def split_image(path, axis, *, at_face=False, check=lambda: None):
     if axis not in {"horizontal", "vertical"}:
         raise ValueError("无效的图片切割方向。")
     source = Path(path)
@@ -96,16 +116,23 @@ def split_image(path, axis, *, check=lambda: None):
                 if _stamp(os.fstat(stream.fileno())) != _stamp(info):
                     raise ValueError("读取时原图已变化，未生成切割图。")
                 width, height = upright.size
+                length = width if axis == "horizontal" else height
+                if length < 2:
+                    raise ValueError("所选方向不足 2 像素，不能切割。")
+                if at_face:
+                    x, y = _face_position(upright, check)
+                    fraction = x if axis == "horizontal" else y
+                    middle = max(1, min(length - 1, round(length * fraction)))
+                else:
+                    middle = length // 2
                 if axis == "horizontal":
-                    middle = width // 2
                     boxes = [(0, 0, middle, height), (middle, 0, width, height)]
                     labels = ("左", "右")
                 else:
-                    middle = height // 2
                     boxes = [(0, 0, width, middle), (0, middle, width, height)]
                     labels = ("上", "下")
-                if middle == 0:
-                    raise ValueError("所选方向不足 2 像素，不能对半切割。")
+                if at_face:
+                    labels = tuple("人脸" + label for label in labels)
                 if upright.mode in {"1", "L", "LA", "I;16", "RGB", "RGBA", "P"}:
                     paths = _save_pair(upright, source, boxes, labels, check)
                 else:
@@ -117,11 +144,13 @@ def split_image(path, axis, *, check=lambda: None):
 
 def run_image_split(payload, context):
     inputs = payload["files"]
+    at_face = payload.get("at_face") is True
+    title = "人脸切割" if at_face else "图片切割"
     result = {"paths": [], "failures": [], "completed": 0}
     for index, file in enumerate(inputs, 1):
-        context.report(f"图片切割 {index}/{len(inputs)} · {Path(file).name}", (index - 1) * 100 // len(inputs))
+        context.report(f"{title} {index}/{len(inputs)} · {Path(file).name}", (index - 1) * 100 // len(inputs))
         try:
-            outputs = split_image(file, payload["axis"], check=context.check_canceled)
+            outputs = split_image(file, payload["axis"], at_face=at_face, check=context.check_canceled)
         except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
             result["failures"].append(f"{Path(file).name}：{error}")
         else:

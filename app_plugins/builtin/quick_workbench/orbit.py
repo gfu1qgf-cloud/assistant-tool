@@ -4,7 +4,9 @@ from dataclasses import dataclass
 from qt_compat import QtCore, QtGui
 
 
-RADIUS = 26
+MIN_BALL_SIZE = 44
+MAX_BALL_SIZE = 112
+DEFAULT_BALL_SIZE = 72
 PADDING = 10
 
 
@@ -28,15 +30,16 @@ def _lane(center, heights, area, height):
     return [top + i * max(0, stride) for i in range(heights)]
 
 
-def layout_orbit(anchor, area, operations):
+def layout_orbit(anchor, area, operations, diameter=DEFAULT_BALL_SIZE):
     x, y = anchor.x(), anchor.y()
+    radius = diameter / 2
     direction = 1 if area.right() - x >= x - area.left() else -1
-    free = max(area.right() - x, x - area.left()) - RADIUS - 2 * PADDING
+    free = max(area.right() - x, x - area.left()) - radius - 2 * PADDING
     scale = min(1.0, max(0.12, free / 293))
-    ball = QtCore.QRectF(x - RADIUS, y - RADIUS, 2 * RADIUS, 2 * RADIUS)
+    ball = QtCore.QRectF(x - radius, y - radius, diameter, diameter)
     bounds = QtCore.QRectF(ball)
     action_width, choice_width = round(142 * scale), round(114 * scale)
-    action_x = RADIUS + round(17 * scale)
+    action_x = radius + round(17 * scale)
     choice_x = action_x + action_width + round(20 * scale)
 
     def chip(offset, center, width, height):

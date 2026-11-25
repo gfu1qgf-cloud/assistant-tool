@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from app_plugins.builtin.quick_workbench.images import run_image_split, split_image
-from app_plugins.builtin.quick_workbench.orbit import layout_orbit
+from app_plugins.builtin.quick_workbench.orbit import DEFAULT_BALL_SIZE, MAX_BALL_SIZE, layout_orbit
 from app_plugins.builtin.quick_workbench.plugin import CONFIG_KEY, FileOperation, QuickWorkbenchPlugin, QuickWorkbenchSettings
 from model.BackgroundTasks import BackgroundTaskManager, BackgroundTaskResultError, TaskRunContext
 from qt_compat import QtCore, QtGui, QtTest, QtWidgets
@@ -20,6 +20,38 @@ def _digest(path):
 
 
 class ImageSplitTests(unittest.TestCase):
+    def test_detected_off_center_largest_face_controls_both_split_axes(self):
+        from model import LocalFaceDetection
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "person.png"
+            Image.new("RGBA", (200, 160), "#447755").save(source)
+            original = _digest(source)
+            # A person on the right and a smaller face on the left. Run
+            # actual preprocessing and ranking, stubbing only the boxes.
+            frontal = Mock()
+            frontal.detectMultiScale.return_value = [(20, 20, 28, 28), (100, 30, 70, 40)]
+            with patch.object(LocalFaceDetection._MODELS, "models", (frontal, None), create=True):
+                left, right = split_image(source, "horizontal", at_face=True)
+                top, bottom = split_image(source, "vertical", at_face=True)
+            self.assertEqual((left.name, right.name), ("person_人脸左.png", "person_人脸右.png"))
+            with Image.open(left) as a, Image.open(right) as b:
+                self.assertEqual((a.size, b.size), ((135, 160), (65, 160)))
+            with Image.open(top) as a, Image.open(bottom) as b:
+                self.assertEqual((a.size, b.size), ((200, 50), (200, 110)))
+            self.assertEqual(_digest(source), original)
+            self.assertEqual(frontal.detectMultiScale.call_count, 2)
+
+    def test_real_offline_models_do_not_invent_face_or_create_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "空白图.png"
+            Image.new("RGBA", (180, 160), (0, 0, 0, 0)).save(source)
+            digest = _digest(source)
+            with self.assertRaisesRegex(ValueError, "没检测到人脸"):
+                split_image(source, "horizontal", at_face=True)
+            self.assertEqual(list(source.parent.iterdir()), [source])
+            self.assertEqual(_digest(source), digest)
+
     def test_exact_odd_width_and_alpha_original_unchanged(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "原图.png"
@@ -160,7 +192,7 @@ class WorkbenchQtTests(unittest.TestCase):
         self.assertFalse(self._begin(QtCore.QUrl("https://example.invalid/image.png")).isAccepted())
         self.assertTrue(self._begin(QtCore.QUrl.fromLocalFile(str(self.source))).isAccepted())
         self.assertTrue(window.dragging)
-        self.assertEqual(window.visible_actions, ("image_split",))
+        self.assertEqual(window.visible_actions, ("image_split", "face_split"))
         self.assertIsNone(window.active_action)
         anchor, native_geometry = QtCore.QPoint(window.anchor), window.geometry()
         self.assertIsNone(self.plugin.handle)
@@ -239,18 +271,42 @@ class WorkbenchQtTests(unittest.TestCase):
         settings = QuickWorkbenchSettings()
         self.assertFalse(settings.startup.isChecked())
         self.assertTrue(settings.animation.isChecked())
+        self.assertEqual(settings.ball_size.value(), DEFAULT_BALL_SIZE)
         settings.startup.setChecked(True)
         settings.animation.setChecked(False)
+        settings.ball_size.setValue(90)
         settings.update_config(self.config)
         self.plugin.start()
         self.assertTrue(self.plugin.window.isVisible())
         self.assertFalse(self.plugin.settings["animate"])
+        self.assertEqual(self.plugin.window.orbit.ball.width(), 90)
+        settings.load_config(self.config)
+        self.assertEqual(settings.ball_size_label.text(), "90 px")
         settings.widget.close()
+
+    def test_face_action_drop_and_size_change_wait_for_the_current_drag(self):
+        self.plugin.set_visible(True)
+        window = self.plugin.window
+        self.assertEqual(window.orbit.ball.width(), DEFAULT_BALL_SIZE)
+        self._begin(QtCore.QUrl.fromLocalFile(str(self.source)))
+        geometry = window.geometry()
+        self.plugin.apply_settings({CONFIG_KEY: {"ball_size": 500}})
+        self.assertEqual(window.geometry(), geometry)
+        self.assertEqual(window.orbit.ball.width(), DEFAULT_BALL_SIZE)
+        self._send(QtGui.QDragMoveEvent, window.orbit.actions["face_split"].center())
+        self.assertEqual(window.active_action, "face_split")
+        with patch("app_plugins.builtin.quick_workbench.images._face_position", return_value=(1/3, .4)):
+            self.assertTrue(self._send(QtGui.QDropEvent, window.orbit.choices["face_split"][0].center()).isAccepted())
+            self._settle()
+        self.assertEqual(window.orbit.ball.width(), MAX_BALL_SIZE)
+        output = self.source.with_name("image_人脸左.png")
+        with Image.open(output) as segment:
+            self.assertEqual(segment.size, (2, 3))
 
     def test_layout_expands_toward_the_available_side_and_stays_on_screen(self):
         area = QtCore.QRect(-1000, -140, 750, 470)
         operations = [("image_split", (0, 1)), ("video", ())]
-        for xy, direction in (((-964, -102), 1), ((-287, 292), -1)):
+        for xy, direction in (((-952, -92), 1), ((-299, 281), -1)):
             with self.subTest(xy=xy):
                 point = QtCore.QPoint(*xy)
                 orbit = layout_orbit(point, area, operations)

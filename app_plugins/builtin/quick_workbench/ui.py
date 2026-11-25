@@ -3,7 +3,7 @@ import math
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets
-from .orbit import PADDING, RADIUS, connector, layout_orbit
+from .orbit import PADDING, connector, layout_orbit
 
 
 _COPY = QtCore.Qt.DropAction.CopyAction
@@ -24,6 +24,8 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self.setAcceptDrops(True)
         self.setCursor(QtCore.Qt.CursorShape.OpenHandCursor)
         self.anchor = None
+        self.diameter = plugin.settings["ball_size"]
+        self._next_diameter = None
         self.orbit = None
         self.files = ()
         self.visible_actions = ()
@@ -63,14 +65,14 @@ class WorkbenchWindow(QtWidgets.QWidget):
 
     def _place(self, point, screen_point=None):
         area = self._screen(screen_point if screen_point is not None else point).availableGeometry()
-        offset = RADIUS + PADDING
+        offset = (self.diameter + 1) // 2 + PADDING
         self.anchor = QtCore.QPoint(max(area.left() + offset, min(point.x(), area.right() - offset)),
                                     max(area.top() + offset, min(point.y(), area.bottom() - offset)))
         self._relayout()
 
     def show_ball(self):
         if self.anchor is None:
-            self.anchor = self._screen().availableGeometry().bottomRight() - QtCore.QPoint(44, 132)
+            self.anchor = self._screen().availableGeometry().bottomRight() - QtCore.QPoint(self.diameter // 2 + 17, 132)
         self._place(self.anchor)
         self.show()
         self.raise_()
@@ -86,7 +88,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
             specs = [(_STATUS, ())] if self._brief else []
         # Allocate both levels once at drag-enter; only the paint changes as
         # the pointer navigates. The ball itself never moves or loses its HWND.
-        self.orbit = layout_orbit(self.anchor, self._screen().availableGeometry(), specs)
+        self.orbit = layout_orbit(self.anchor, self._screen().availableGeometry(), specs, self.diameter)
         self.setGeometry(self.orbit.bounds)
         self.update()
 
@@ -110,7 +112,19 @@ class WorkbenchWindow(QtWidgets.QWidget):
             self.dragging = False
             self.files = self.visible_actions = ()
             self.active_action = self.hover_choice = None
-            self._relayout()
+            if self._next_diameter is not None:
+                self.set_ball_size(self._next_diameter)
+            else:
+                self._relayout()
+
+    def set_ball_size(self, size):
+        if self.dragging:
+            self._next_diameter = size
+            return
+        self._next_diameter = None
+        self.diameter = size
+        if self.anchor is not None:
+            self._place(self.anchor)
 
     @staticmethod
     def _local_files(event):
@@ -188,9 +202,9 @@ class WorkbenchWindow(QtWidgets.QWidget):
     def _run(self, key, files, choice):
         if not self.plugin.start_operation(key, files, choice):
             return False
-        settings = self.plugin.operations[key].choices
-        if key == "image_split" and settings and self.plugin.settings["animate"]:
-            self._axis = settings[choice][1]["axis"]
+        operation = self.plugin.operations[key]
+        if operation.animate_cut and self.plugin.settings["animate"]:
+            self._axis = operation.choices[choice][1]["axis"]
             self._cut.stop()
             self._cut.start()
         return True
@@ -216,6 +230,8 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self.paths = result["paths"]
         failures = result["failures"]
         brief = ("部分未完成" if failures and self.paths else "未完成") if failures else "切割完成" if result.get("completed") else "处理完成"
+        if failures and not self.paths and all("没检测到人脸" in failure for failure in failures):
+            brief = "未检测到人脸"
         self.set_status(result["summary"] + ("\n" + "\n".join(failures[:3]) if failures else ""), brief=brief)
 
     def hideEvent(self, event):
@@ -321,6 +337,10 @@ class WorkbenchWindow(QtWidgets.QWidget):
                 painter.drawLine(QtCore.QPointF(point.x(), mini.top() - 2), QtCore.QPointF(point.x(), mini.bottom() + 2))
             elif icon == "vertical":
                 painter.drawLine(QtCore.QPointF(mini.left() - 2, point.y()), QtCore.QPointF(mini.right() + 2, point.y()))
+            elif icon == "face":
+                for dx in (-2.5, 2.5):
+                    painter.drawPoint(point + QtCore.QPointF(dx, -1.5))
+                painter.drawArc(mini.adjusted(4, 1, -4, -2), 205 * 16, 130 * 16)
             else:
                 painter.drawLine(QtCore.QPointF(mini.left() + 2, mini.bottom() - 2),
                                   QtCore.QPointF(point.x(), mini.top() + 3))
@@ -355,16 +375,22 @@ class WorkbenchWindow(QtWidgets.QWidget):
         painter.drawArc(ring, 18 * 16, 106 * 16)
         self._ink(painter, "#C18796FF", 1.25)
         painter.drawArc(ring, 206 * 16, 82 * 16)
+        painter.save()
+        painter.translate(center)
+        scale = min(1.65, rect.width() / 57)
+        painter.scale(scale, scale)
         if self._cut.state() == QtCore.QAbstractAnimation.State.Running:
-            self._saw(painter, center, float(self._cut.currentValue() or 0))
+            self._saw(painter, QtCore.QPointF(), float(self._cut.currentValue() or 0))
+            painter.restore()
             return
         self._ink(painter, "#E2FFF7", 1.8)
-        x, y = center.x(), center.y()
+        x = y = 0
         points = [QtCore.QPointF(x + dx, y + dy) for dx, dy in ((-11, 0), (0, -8), (11, 0), (0, 8), (-11, 0))]
         painter.drawPolyline(QtGui.QPolygonF(points))
         painter.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x - 9, y + 6), QtCore.QPointF(x, y + 12), QtCore.QPointF(x + 9, y + 6)]))
         painter.setBrush(QtGui.QColor("#76FFE1"))
         painter.drawEllipse(QtCore.QPointF(x, y - 1), 2.2, 2.2)
+        painter.restore()
 
     def _saw(self, painter, center, phase):
         painter.save()
@@ -411,13 +437,13 @@ class WorkbenchWindow(QtWidgets.QWidget):
                 if key == _UNAVAILABLE:
                     self._chip(painter, rect, "处理中，请稍候" if self.busy else "此格式暂无操作", muted=True)
                 else:
-                    self._chip(painter, rect, self.plugin.operations[key].title, "image" if key == "image_split" else "",
-                               active=key == self.active_action)
+                    operation = self.plugin.operations[key]
+                    self._chip(painter, rect, operation.title, operation.glyph, active=key == self.active_action)
             if self.active_action is not None:
                 painter.setOpacity(0.56 + 0.44 * fade)
                 operation = self.plugin.operations[self.active_action]
                 for i, ((label, values), child) in enumerate(zip(operation.choices, orbit.choices[self.active_action])):
-                    if self.active_action == "image_split" and child.width() < 105:
+                    if operation.animate_cut and child.width() < 105:
                         label = "左右" if values.get("axis") == "horizontal" else "上下"
                     self._chip(painter, child, label, values.get("axis", ""), active=i == self.hover_choice)
                 painter.setOpacity(1)
