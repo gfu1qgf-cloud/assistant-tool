@@ -43,6 +43,7 @@ from .task_audio_subtitle import TaskAudioSubtitlePlugin
 from .task_delivery import TaskDeliveryPlugin
 from .waste_reminder import WasteReminderPlugin
 from .temporary_totp import TemporaryTotpPlugin
+from .qr_tools.plugin import QRToolsPlugin
 
 __all__ = [
     "AIAgentAssistantPlugin",
@@ -74,4 +75,5 @@ __all__ = [
     "TaskDeliveryPlugin",
     "WasteReminderPlugin",
     "TemporaryTotpPlugin",
+    "QRToolsPlugin",
 ]
