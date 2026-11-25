@@ -11,8 +11,8 @@ import zipfile
 from model.AppDataStorage import data_directory, data_file, data_io
 
 
-ARCHIVES = ('.zip','.tar.gz','.tar.bz2','.tar.xz','.tgz','.tbz2','.txz','.tar')
-UNSUPPORTED = ('.7z','.rar','.gz','.bz2','.xz')
+ARCHIVES = ('.zip','.7z','.tar.gz','.tar.bz2','.tar.xz','.tgz','.tbz2','.txz','.tar')
+UNSUPPORTED = ('.rar','.gz','.bz2','.xz')
 MAX_FILES = 20000
 MAX_BYTES = 32 * 1024**3
 BLOCK = 1024 * 1024
@@ -34,20 +34,26 @@ def _parts(name):
     return tuple(parts)
 
 
-def _members(archive,is_zip,check):
+def _members(archive,ext,check):
     parsed=[]
     paths={}
     total=0
-    for entry in (archive.infolist() if is_zip else archive):
+    entries=archive.infolist() if ext=='.zip' else archive.list() if ext=='.7z' else archive
+    for entry in entries:
         check()
         if len(parsed)>=MAX_FILES:
             raise ValueError('压缩包内文件过多。')
-        if is_zip:
+        if ext=='.zip':
             mode=stat.S_IFMT(entry.external_attr>>16)
             directory=entry.is_dir()
             if entry.flag_bits & 1 or mode not in {0,stat.S_IFDIR,stat.S_IFREG} or (mode==stat.S_IFDIR and not directory):
                 raise ValueError('不自动解压加密条目、链接或特殊文件。')
             name,size=entry.orig_filename,entry.file_size
+        elif ext=='.7z':
+            directory=entry.is_directory
+            if entry.is_symlink or not (directory or entry.is_file):
+                raise ValueError('不自动解压链接或特殊文件。')
+            name,size=entry.filename,entry.uncompressed
         else:
             directory=entry.isdir()
             if not directory and (not entry.isfile() or entry.issparse()):
@@ -74,12 +80,40 @@ def _members(archive,is_zip,check):
     return parsed,total
 
 
+def _unpack_zip_tar(stream, stage, ext, check):
+    is_zip=ext=='.zip'
+    with (zipfile.ZipFile(stream) if is_zip else tarfile.open(fileobj=stream,mode='r:*')) as archive:
+        members,total=_members(archive,ext,check)
+        if total>shutil.disk_usage(stage).free:
+            raise ValueError('磁盘空间不足，未解压。')
+        for member,parts,directory,size in members:
+            check()
+            dst=stage.joinpath(*parts)
+            if directory:
+                data_directory(dst).ensure()
+                continue
+            data_directory(dst.parent).ensure()
+            read=archive.open(member) if is_zip else archive.extractfile(member)
+            if read is None:
+                raise ValueError('无法读取压缩包条目。')
+            count=0
+            with read, data_file(dst).open('xb') as output:
+                while block:=read.read(BLOCK):
+                    check()
+                    count+=len(block)
+                    if count>size:
+                        raise ValueError('解压文件超出声明大小。')
+                    output.write(block)
+            if count!=size:
+                raise ValueError('解压文件大小不完整。')
+
+
 def unpack_download(path, *, cancelled=None):
     """Return the published directory; delete the original only after all entries finish."""
     path=Path(path).absolute()
     ext=suffix(path)
     if ext not in ARCHIVES:
-        raise ValueError('当前自动解压支持 ZIP、TAR、TGZ、TBZ2、TXZ 等；此格式保留原包。')
+        raise ValueError('当前自动解压支持 ZIP、7z 和 TAR 系列；此格式保留原包。')
     stem=path.name[:-len(ext)]
     if len(_parts(stem))!=1:
         raise ValueError('压缩包的同名文件夹不安全。')
@@ -101,34 +135,17 @@ def unpack_download(path, *, cancelled=None):
     root=path.parent.resolve()
     stage=Path(data_io.mkdtemp(prefix='.inventory-unpack-',dir=str(root)))
     target=None
-    is_zip=ext=='.zip'
     try:
         with data_file(path).open('rb') as stream:
             check_source(os.fstat(stream.fileno()))
-            with (zipfile.ZipFile(stream) if is_zip else tarfile.open(fileobj=stream,mode='r:*')) as archive:
-                members,total=_members(archive,is_zip,check)
-                if total>shutil.disk_usage(stage).free:
-                    raise ValueError('磁盘空间不足，未解压。')
-                for member,parts,directory,size in members:
-                    check()
-                    dst=stage.joinpath(*parts)
-                    if directory:
-                        data_directory(dst).ensure()
-                        continue
-                    data_directory(dst.parent).ensure()
-                    read=archive.open(member) if is_zip else archive.extractfile(member)
-                    if read is None:
-                        raise ValueError('无法读取压缩包条目。')
-                    count=0
-                    with read, data_file(dst).open('xb') as output:
-                        while block:=read.read(BLOCK):
-                            check()
-                            count+=len(block)
-                            if count>size:
-                                raise ValueError('解压文件超出声明大小。')
-                            output.write(block)
-                    if count!=size:
-                        raise ValueError('解压文件大小不完整。')
+            if ext=='.7z':
+                try:
+                    from model.InventorySevenZip import unpack_seven_zip
+                except ImportError as error:
+                    raise ValueError('缺少 7z 解码依赖，请重新安装程序依赖。') from error
+                unpack_seven_zip(stream,stage,check)
+            else:
+                _unpack_zip_tar(stream,stage,ext,check)
         check()
         check_source(path.lstat())
         for index in range(1,10001):

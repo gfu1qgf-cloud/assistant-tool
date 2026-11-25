@@ -18,6 +18,14 @@ def make_zip(path, name='a/file.txt', value='test'):
         archive.writestr(name,value)
 
 
+def make_seven_zip(path, *, password=None):
+    from py7zr import SevenZipFile
+
+    with SevenZipFile(path, 'w', password=password) as archive:
+        archive.writestr(b'test', 'a/file.txt')
+        archive.writestr(b'', '空.txt')
+
+
 class InventoryArchiveTests(unittest.TestCase):
     def test_settings_checkbox_defaults_on_and_persists_opt_out(self):
         from app_plugins.builtin.inventory import InventorySettingsPage
@@ -71,6 +79,35 @@ class InventoryArchiveTests(unittest.TestCase):
             self.assertFalse(archive.exists())
             self.assertTrue((previous/'旧文件.txt').is_file())
 
+    def test_seven_zip_keeps_nested_and_empty_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            original=root/'素材.7z'
+            make_seven_zip(original)
+            self.assertEqual(finish_download(original,False),(original,False))
+            self.assertTrue(original.is_file())
+            self.assertEqual(finish_download(original,True),(root/'素材',True))
+            self.assertEqual((root/'素材/a/file.txt').read_bytes(),b'test')
+            self.assertEqual((root/'素材/空.txt').read_bytes(),b'')
+            self.assertFalse(original.exists())
+
+    def test_seven_zip_leaves_original_on_password_damage_or_cancellation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            for case in ('encrypted','damaged','canceled'):
+                with self.subTest(case=case):
+                    original=root/f'{case}.7z'
+                    make_seven_zip(original,password='test-only' if case=='encrypted' else None)
+                    if case=='damaged':
+                        original.write_bytes(original.read_bytes()[:40])
+                    cancelled=None
+                    if case=='canceled':
+                        cancelled=lambda: any(root.glob('.inventory-unpack-*/a/file.txt'))
+                    self.assertEqual(finish_download(original,True,cancelled=cancelled),(original,False))
+                    self.assertTrue(original.is_file())
+                    self.assertFalse((root/case).exists())
+            self.assertEqual(len(list(root.iterdir())),3)
+
     def test_unsafe_damaged_and_canceled_archives_remain(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)
@@ -91,33 +128,36 @@ class InventoryArchiveTests(unittest.TestCase):
     def test_normal_inventory_drive_import_extracts_download_not_source_and_can_disable(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)
-            for enabled in (False,True):
-                stage=root/str(enabled)
-                stage.mkdir()
-                store=InventoryStore(root/'inventory.json',root,auto_extract=enabled)
-                def fake_download(_url,folder,**_opts):
-                    make_zip(folder/'素材.zip')
-                with patch('model.InventoryManager.download_google_drive_source',side_effect=fake_download):
-                    store._copy_material_sources([{'type':'google_drive','value':'fake','label':'fake'}],stage)
-                self.assertEqual((stage/'素材.zip').exists(),not enabled)
-                self.assertEqual((stage/'素材/a/file.txt').exists(),enabled)
+            for ext,create in (('zip',make_zip),('7z',make_seven_zip)):
+                for enabled in (False,True):
+                    with self.subTest(ext=ext,enabled=enabled):
+                        stage=root/f'{ext}-{enabled}'
+                        stage.mkdir()
+                        store=InventoryStore(root/'inventory.json',root,auto_extract=enabled)
+                        def fake_download(_url,folder,**_opts):
+                            create(folder/f'素材.{ext}')
+                        with patch('model.InventoryManager.download_google_drive_source',side_effect=fake_download):
+                            store._copy_material_sources([{'type':'google_drive','value':'fake','label':'fake'}],stage)
+                        self.assertEqual((stage/f'素材.{ext}').exists(),not enabled)
+                        self.assertEqual((stage/'素材/a/file.txt').exists(),enabled)
 
     def test_sync_treats_extracted_folder_as_present_without_redownloading(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp)
-            state=MaterialSyncStateStore(root/'state.json')
-            fake=_Service()
-            fake.item.update(name='素材.zip',mimeType='application/zip')
-            settings={'folder_url':'https://drive.google.com/drive/folders/root-1','local_dir':str(root/'downloads')}
-            def download(_service,item,folder,**_opts):
-                out=folder/item['name']
-                make_zip(out)
-                return out
-            with patch('model.MaterialDriveSync._download_item',side_effect=download) as request:
-                first=sync_material_drive_folder(settings,state,service_factory=lambda:fake)
-                again=sync_material_drive_folder(settings,state,service_factory=lambda:fake)
-                request.assert_called_once()
-            self.assertTrue(Path(first['downloaded'][0]).is_dir())
-            self.assertEqual(again['state']['files']['file-1']['local_status'],'present')
-            self.assertTrue(normalize_material_sync_settings({})['auto_extract'])
-            self.assertFalse(normalize_material_sync_settings({'inventory_auto_extract_archives':False})['auto_extract'])
+        for ext,create in (('zip',make_zip),('7z',make_seven_zip)):
+            with self.subTest(ext=ext), tempfile.TemporaryDirectory() as temp:
+                root=Path(temp)
+                state=MaterialSyncStateStore(root/'state.json')
+                fake=_Service()
+                fake.item.update(name=f'素材.{ext}',mimeType='application/octet-stream')
+                settings={'folder_url':'https://drive.google.com/drive/folders/root-1','local_dir':str(root/'downloads')}
+                def download(_service,item,folder,**_opts):
+                    out=folder/item['name']
+                    create(out)
+                    return out
+                with patch('model.MaterialDriveSync._download_item',side_effect=download) as request:
+                    first=sync_material_drive_folder(settings,state,service_factory=lambda:fake)
+                    again=sync_material_drive_folder(settings,state,service_factory=lambda:fake)
+                    request.assert_called_once()
+                self.assertTrue(Path(first['downloaded'][0]).is_dir())
+                self.assertEqual(again['state']['files']['file-1']['local_status'],'present')
+        self.assertTrue(normalize_material_sync_settings({})['auto_extract'])
+        self.assertFalse(normalize_material_sync_settings({'inventory_auto_extract_archives':False})['auto_extract'])

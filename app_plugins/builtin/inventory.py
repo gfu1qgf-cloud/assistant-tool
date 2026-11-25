@@ -108,7 +108,7 @@ class InventorySettingsPage:
         form.addRow("检查间隔：", self.sync_interval_spin)
         self.extract_archives = QtWidgets.QCheckBox("下载后解压到同名子目录，成功后删除原压缩包",self.widget)
         self.extract_archives.setChecked(True)
-        self.extract_archives.setToolTip("只处理新下载的库存素材，支持 ZIP 和 TAR 系列；失败或格式不支持时保留原包。")
+        self.extract_archives.setToolTip("只处理新下载的库存素材，支持 ZIP、7z 和 TAR 系列；失败或格式不支持时保留原包。")
         form.addRow("压缩包：",self.extract_archives)
         layout.addLayout(form)
         hint = QtWidgets.QLabel(
