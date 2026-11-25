@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -20,6 +21,7 @@ from app_plugins.builtin.task_audio_subtitle import (
     settings_from_config,
 )
 from app_plugins.host import PluginHost
+from model.SpokenDateCheck import review_task_dates
 
 
 class _MainWindow(QtWidgets.QWidget):
@@ -219,6 +221,107 @@ class TaskAudioSubtitlePluginTests(unittest.TestCase):
                     worker.assert_not_called()
             finally:
                 parent.deleteLater()
+
+    def test_preflight_preferences_default_on_and_whitelist_is_independent(self):
+        page = TaskAudioSubtitleSettingsPage()
+        plugin = TaskAudioSubtitlePlugin()
+        try:
+            page.load_config({})
+            self.assertTrue(page.check_language.isChecked())
+            self.assertTrue(page.check_dates.isChecked())
+            self.assertFalse(page.auto_fix_dates.isChecked())
+            self.assertEqual(page.current_settings()["accepted_audio_languages"], ["sk"])
+            page.load_config({TASK_AUDIO_SUBTITLE_CONFIG_KEY: {
+                "accepted_audio_languages": ["en-US", "zh-cn", "sw"], "check_script_dates": False,
+            }})
+            self.assertFalse(page.auto_fix_dates.isEnabled())
+            saved = {}
+            page.update_config(saved)
+            plugin.apply_settings(saved)
+            self.assertEqual(plugin.settings["accepted_audio_languages"], ["en", "sw", "zh"])
+            self.assertFalse(plugin.settings["check_script_dates"])
+            with tempfile.TemporaryDirectory() as root:
+                jobs = [dict(label=code, target_dir=root, detected_language=code,
+                             task=SimpleNamespace(task_audio_text="nonempty"))
+                        for code in ("en-US", "zh-tw", "sw")]
+                with patch("app_plugins.builtin.task_audio_subtitle.QtWidgets.QMessageBox") as dialog:
+                    self.assertTrue(plugin._confirm_audio_language(jobs, {}))
+                    dialog.assert_not_called()
+                page.check_language.setChecked(False)
+                page.update_config(saved)
+                plugin.apply_settings(saved)
+                jobs[0]["detected_language"] = "ru"
+                with patch("app_plugins.builtin.task_audio_subtitle.QtWidgets.QMessageBox") as dialog:
+                    self.assertTrue(plugin._confirm_audio_language(jobs, {}))
+                    self.assertIs(plugin._date_preflight(jobs, {}), jobs)
+                    dialog.assert_not_called()
+        finally:
+            page.widget.deleteLater()
+
+    def test_real_date_dialog_default_skips_affected_rows(self):
+        with tempfile.TemporaryDirectory() as root:
+            parent = QtWidgets.QWidget()
+            plugin = TaskAudioSubtitlePlugin()
+            plugin.context = SimpleNamespace(parent_widget=parent, log=lambda *_args, **_kwargs: None)
+            normal = dict(label="good", target_dir=Path(root)/"good", language="sk",
+                          task=SimpleNamespace(task_audio_type="voice", task_audio_text="Vitajte."))
+            blocked = dict(label="late", target_dir=Path(root)/"late", language="zh",
+                           task=SimpleNamespace(task_audio_type="voice", task_audio_text="今天是11月24日。"))
+            def respond():
+                dialog = QtWidgets.QApplication.activeModalWidget()
+                dialog.defaultButton().click()
+            try:
+                QtCore.QTimer.singleShot(0, respond)
+                with patch("app_plugins.builtin.task_audio_subtitle.review_task_dates",
+                           side_effect=lambda *args: review_task_dates(*args, now=datetime(2026, 11, 25))):
+                    self.assertEqual(plugin._date_preflight([blocked, normal], {}), [normal])
+            finally:
+                parent.deleteLater()
+
+    def test_fixes_audio_job_snapshot_and_never_queues_stale_deadline(self):
+        with tempfile.TemporaryDirectory() as root:
+            plugin = TaskAudioSubtitlePlugin()
+            plugin.settings["auto_fix_script_dates"] = True
+            plugin.settings["check_audio_language"] = False
+            plugin.context = SimpleNamespace(log=lambda *_args, **_kwargs: None, load_config=lambda: {},
+                loaded_whisper_model_name=lambda: "base", parent_widget=SimpleNamespace())
+            jobs = [
+                dict(label="normal", target_dir=Path(root)/"normal", language="zh",
+                     task=SimpleNamespace(task_audio_type="voice", task_audio_text="今天为你祷告。")),
+                dict(label="fix", target_dir=Path(root)/"fix", language="zh",
+                     task=SimpleNamespace(task_audio_type="voice", task_audio_text="今天是11月24日。")),
+                dict(label="expired", target_dir=Path(root)/"expired", language="zh",
+                     task=SimpleNamespace(task_audio_type="voice", task_audio_text="报名截止11月24日。")),
+            ]
+            with patch.object(plugin, "_target_jobs", return_value=jobs), \
+                 patch.object(plugin, "_confirm_audio_dates", return_value="skip") as confirm, \
+                 patch("app_plugins.builtin.task_audio_subtitle.review_task_dates",
+                       side_effect=lambda *args: review_task_dates(*args, now=datetime(2026, 11, 25))), \
+                 patch.object(plugin.context, "submit_background_task", create=True) as submit:
+                plugin.start_audio([0, 1, 2], with_subtitles=True)
+            self.assertEqual(confirm.call_args.args[0][0][0]["label"], "expired")
+            payload = submit.call_args.kwargs["payload"]
+            self.assertEqual([job["label"] for job in payload["jobs"]], ["normal", "fix"])
+            self.assertEqual(payload["jobs"][1]["task"]["task_audio_text"], "今天是11月25日。")
+            self.assertEqual(jobs[1]["task"].task_audio_text, "今天是11月24日。")
+            self.assertTrue(payload["options"]["with_subtitles"])
+
+    def test_worker_rechecks_when_a_queued_script_goes_stale(self):
+        with tempfile.TemporaryDirectory() as root:
+            plugin = TaskAudioSubtitlePlugin()
+            late = dict(label="late", target_dir=Path(root)/"late", language="zh",
+                        task=SimpleNamespace(task_audio_type="voice", task_audio_text="今天是11月25日。"))
+            ok = dict(label="ok", target_dir=Path(root)/"ok", language="zh",
+                      task=SimpleNamespace(task_audio_type="voice", task_audio_text="今天是11月26日。"))
+            with patch.object(plugin, "_create_audio", return_value=True) as create, \
+                 patch("app_plugins.builtin.task_audio_subtitle.review_task_dates",
+                       side_effect=lambda *args: review_task_dates(*args, now=datetime(2026, 11, 26))):
+                result = plugin._execute_jobs("audio", [late, ok], {"check_script_dates": True}, lambda *_: None)
+            self.assertEqual(result["skipped_date_review"], 1)
+            self.assertEqual(result["failed"], 0)
+            self.assertIn("待核对日期", result["summary"])
+            self.assertFalse(late["target_dir"].exists())
+            self.assertEqual(create.call_args.args[0].task_audio_text, ok["task"].task_audio_text)
 
     def test_audio_operation_uses_requested_filename_and_optional_subtitle(self):
         with tempfile.TemporaryDirectory() as temporary:
