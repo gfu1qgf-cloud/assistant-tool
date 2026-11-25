@@ -57,15 +57,32 @@ def stable_crop(samples, width, height):
 
 
 def detect_background_crop(source, media, ffmpeg, directory=None, cancel=None):
-    from .engine import _run, output_size
+    from .engine import Cancelled, output_size
     width, height = output_size({"aspect": "source"}, media)
-    info = Path(source).stat()
-    signature = [_VERSION, str(Path(source).resolve()), info.st_size, info.st_mtime_ns, width, height, ffmpeg]
+    source = Path(source).resolve()
+    info = source.stat()
+    signature = [_VERSION, str(source), info.st_size, info.st_mtime_ns, width, height, ffmpeg]
     trim = media.get('_background_trim')
     if trim: signature.append(trim)
     key = hashlib.sha256(json.dumps(signature).encode("utf-8")).hexdigest()
     cache = Path(directory)/"background-framing-cache" if directory else None
     path = cache/(key+".json") if cache else None
+    with _LOCK:
+        if key in _MEMORY:
+            return _MEMORY[key]
+    from model.MediaCacheLeases import media_cache_build
+    # All jobs referring to this source and scan signature share one lock,
+    # including callers that use different cache folders or only memory.
+    try:
+        with media_cache_build(source.with_name(f'.framing-{key}'), cancel):
+            return _detect_crop_cached(source, media, ffmpeg, cancel, width, height, signature, key, path)
+    except InterruptedError as error:
+        raise Cancelled(str(error)) from error
+
+
+def _detect_crop_cached(source, media, ffmpeg, cancel, width, height, signature, key, path):
+    from .engine import _run
+    trim = media.get('_background_trim')
     with _LOCK:
         if key in _MEMORY:
             return _MEMORY[key]
@@ -101,7 +118,8 @@ def detect_background_crop(source, media, ffmpeg, directory=None, cancel=None):
         _MEMORY[key] = result
         while len(_MEMORY) > 256:
             _MEMORY.pop(next(iter(_MEMORY)))
-        if cache:
+        if path:
+            cache = path.parent
             data_directory(cache).ensure(parents=True, exist_ok=True)
             data_file(path).write_json({"signature": signature, "crop": result})
             files = sorted(cache.glob("*.json"), key=lambda file: file.stat().st_mtime, reverse=True)

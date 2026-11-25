@@ -5,16 +5,23 @@ Once assigned, a task can continue preparing while the next gets its inputs.
 """
 from concurrent.futures import Future, ThreadPoolExecutor, FIRST_COMPLETED, wait
 from contextlib import ExitStack
-from contextvars import copy_context
+from contextvars import ContextVar, copy_context
 
 from .render_progress import bind, stage
 
+_ENCODING_WORKERS = ContextVar('batch_video_encoding_workers', default=1)
+
+
+def current_encoding_workers():
+    return _ENCODING_WORKERS.get()
+
 
 class PreparationWorker:
-    def __init__(self, preparer, directory, progress, message, effects, binding, music=None, *, lanes=1):
+    def __init__(self, preparer, directory, progress, message, effects, binding, music=None, *, lanes=1, encoding_workers=1):
         self.preparer, self.directory, self.progress = preparer, directory, progress
         self.message, self.effects, self.binding = message, effects, binding
         self.music = music
+        self.encoding_workers = encoding_workers
         self.lanes = [ThreadPoolExecutor(max_workers=1, thread_name_prefix=f'TextVideoPrepare-{index+1}')
                       for index in range(lanes)]
         self.pending = None
@@ -52,6 +59,7 @@ class PreparationWorker:
                 raise Cancelled('已取消等待素材分配。')
 
         context = copy_context()
+        context.run(_ENCODING_WORKERS.set, self.encoding_workers)
         entry['future'] = lane.submit(context.run, self.prepare, job, state, token, ahead, reserve)
         self.pending = entry
 

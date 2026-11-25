@@ -29,6 +29,38 @@ AUDIO_SUFFIXES = frozenset({".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg", ".o
 _LAYER_CACHE = threading.local()
 
 
+def _compact_video_overlay(image):
+    width, height = image.width(), image.height()
+    if width < 2 or height < 2 or width % 2 or height % 2:
+        return image, 0, 0
+    if image.pixelColor(0, 0).alpha() and image.pixelColor(width-1, height-1).alpha():
+        return image, 0, 0  # Full-canvas tint or opacity.
+    from .watermark_render import alpha_bounds
+    bounds = alpha_bounds(image)
+    if bounds.isEmpty():
+        # Keep the overlay's RGBA format negotiation, with only one 4:2:0 cell.
+        return image.copy(0, 0, 2, 2), 0, 0
+    # Align the origin and edge to the chroma grid and include a clear border.
+    left = max(0, bounds.left()//2*2 - 4)
+    top = max(0, bounds.top()//2*2 - 4)
+    right = min(width, (bounds.right()+2)//2*2 + 4)
+    bottom = min(height, (bounds.bottom()+2)//2*2 + 4)
+    if (right-left)*(bottom-top)*8 >= width*height*7:
+        return image, 0, 0
+    return image.copy(left, top, right-left, bottom-top), left, top
+
+
+def _background_decoder_args(video, width, height, parallelism):
+    if parallelism < 8 or not video or video.get('codec_name') != 'h264':
+        return []
+    # The original and cached crossfade are separate H.264 inputs. Keep each
+    # decoder small when many 1080p-class jobs share the filter/encoder CPUs.
+    pixels = (video.get('width') or 0)*(video.get('height') or 0)
+    if not 0 < pixels <= 1920*1080 or width*height > 1920*1080:
+        return []
+    return ['-threads:v', str(max(1, min(2, (os.cpu_count() or 2)//parallelism)))]
+
+
 class Cancelled(Exception):
     pass
 
@@ -613,13 +645,20 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
                 stage(progress, '生成字幕')
                 from .caption_ass_stream import checking
                 with checking(cancel):write_caption_ass(path, words, value, width, height, duration)
-            elif not value.save(str(path), "PNG"):
+                prepared.append((kind, (path, value)))
+                continue
+            x = y = 0
+            if not (still or empty or preview):
+                value, x, y = _compact_video_overlay(value)
+            if not value.save(str(path), "PNG"):
                 raise RuntimeError("文字图层保存失败。")
-            prepared.append((kind, (path,value) if kind=='caption' else path))
+            prepared.append((kind, (path, x, y)))
         if reserve_assignment is None:
             music = prepare_music()
         stage(progress, '组装画面与音轨')
         args = [ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", *filter_thread_args(workers)]
+        from .export_preparation import current_encoding_workers
+        decoder_args = _background_decoder_args(media['video'], width, height, current_encoding_workers()) if not preview else []
         if not media.get("_background_trim") and adaptation and adaptation["repeating"] and (not adaptation["fade"] or
                 media["audio"] and settings["keep_audio"] and not voice_path):
             args += ["-stream_loop", str(adaptation["loops"])]
@@ -630,7 +669,7 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
             args += ["-framerate", str(FPS), "-i", image_path]
         else:
             from .background_trim import input_for
-            args += ["-i", input_for(job["path"], media, duration*(adaptation["speed"] if adaptation else 1.))]
+            args += [*decoder_args, "-i", input_for(job["path"], media, duration*(adaptation["speed"] if adaptation else 1.))]
         from .background_visual import control as background_control
         bottom = background_control(settings)
         static_composition = (still and bottom['visual_animation'] == 'none'
@@ -651,7 +690,7 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
                 settings, adaptation, fps, cancel, report, leases=leases)
             prefix = adaptation["clip_duration"] - adaptation["fade"]
             cycle_loops = max(0, math.ceil((duration-prefix)/cycle_duration)-1)
-            args += ["-stream_loop", str(cycle_loops), "-i", str(cycle)]
+            args += ["-stream_loop", str(cycle_loops), *decoder_args, "-i", str(cycle)]
             next_index += 1
             filters = [f"[0:v]{base_filter(width,height,settings,adaptation,fps)},trim=duration={prefix:.9f}[prefix]",
                        f"[1:v]settb=AVTB,setpts=PTS-STARTPTS,trim=duration={duration-prefix:.9f}[cycles]",
@@ -716,9 +755,10 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
             else:
                 # Each generated PNG is immutable. Framesync holds the decoded overlay
                 # on the main stream's clock, including when a visibility window is used.
-                args += ["-i", str(path)]
+                image_path, x, y = path
+                args += ["-i", str(image_path)]
                 enabled = f":enable='{layer_timing.expression(control, duration)}'" if kind == 'timed_image' else ''
-                filters.append(f"[{background}][{next_index}:v]overlay=0:0:format=auto:"
+                filters.append(f"[{background}][{next_index}:v]overlay={x}:{y}:format=auto:"
                                f"eof_action=repeat:repeatlast=1{enabled}[{label}]")
                 next_index += 1
             if gated:

@@ -132,7 +132,7 @@ def execute_parallel_batch(store, state, ids, cancel, progress, message, done, p
         with MusicPreparationSession(cancel, workers) as music, \
                 ThreadPoolExecutor(max_workers=workers, thread_name_prefix='TextVideoEncode') as executor, \
                 PreparationWorker(preparer, store.directory, progress, message, node_effects, elevenlabs_binding,
-                                  music, lanes=prepare_workers) as preparation:
+                                  music, lanes=prepare_workers, encoding_workers=workers) as preparation:
             try:
                 while (remaining or pending or preparation.count) and not cancel.is_set():
                     buffer_waiting=False
