@@ -150,12 +150,91 @@ class ShadowBlurTests(unittest.TestCase):
         for mode in ('pop', 'lzx_word_pop'):
             with self.subTest(mode=mode):
                 primitive = dict(start=0., end=2., motion=mode, motion_ms=500, out='pop', out_ms=200,
-                                 blur=18., shadow_offset=(30., -12.))
+                                 blur=18., glyph_offset=(30., -12.))
                 for when in (0., .09, .275, .5, 1.9):
                     size, dx, dy, _alpha, blur = motion_at(primitive, when)
                     self.assertAlmostEqual(30+dx, size*30)
                     self.assertAlmostEqual(-12+dy, -size*12)
                     self.assertEqual(blur, 18., 'Qt applies the scale when drawing the blur surface')
+
+    def test_short_highlighted_word_keeps_same_scale_as_shadow_after_color_switch(self):
+        layer = apply_style(new_caption(), PREFIX+'黄线框高亮_逐词弹出')
+        layer.update(caption_display_mode='word', caption_words=12, caption_per_line=4,
+                     font_min=50, font_max=120, width=93, height=28, outline_width=0,
+                     shadow_enabled=True, shadow_color='#000000', shadow_blur=4,
+                     shadow_x=0, shadow_y=2, shadow_opacity=75, background_enabled=False)
+        layer = normalize_layers([layer])[0]
+        words = [dict(text='o', start=.10, end=.15), dict(text='láska', start=.40, end=.95)]
+        primitives, _ = make_primitives(words, layer, 1080, 1920, 1.5)
+        shadow = next(item for item in primitives if item['z'] == -2 and item['start'] == .10)
+        for when in (.14, .15, .17, .26):
+            foreground = next(item for item in primitives if item['z'] == 0 and item['start'] <= when < item['end'])
+            self.assertAlmostEqual(motion_at(foreground, when)[0], motion_at(shadow, when)[0], places=6)
+
+    def test_ass_scales_soft_outline_border_trail_and_word_glow(self):
+        layer = new_caption()
+        layer.update(font_min=90, font_max=90, width=95, height=80, outline_width=10,
+                     shadow_enabled=False, background_enabled=False,
+                     caption_effects={'anim_in_type':'pop','pop_start':.5,'pop_peak':1.2,
+                         'anim_in_duration':.3,'speed_trail_enabled':True,'speed_trail_step':12,
+                         'stroke_expand_enabled':True,'stroke_expand_layers':1,'stroke_expand_step':6,
+                         'stroke_expand_feather':10})
+        words = [dict(text='o', start=0., end=1.4)]
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/'stroke.ass'
+            for position in ('center', 'outside'):
+                with self.subTest(position=position):
+                    value = normalize_layers([dict(layer, outline_position=position, outline_blur=20 if position=='outside' else 0)])[0]
+                    write_caption_ass(path, words, value, 1080, 640, 1.5)
+                    rows = path.read_text('utf8').splitlines()
+                    foreground = next(row for row in rows if row.startswith('Dialogue: 0,'))
+                    self.assertIn('\\bord5.000' if position=='center' else '\\bord0.000', foreground)
+                    self.assertTrue(any('\\blur5.000' in row for row in rows if row.startswith('Dialogue: -2,')))
+                    if position == 'outside':
+                        outline = next(row for row in rows if row.startswith('Dialogue: -1,'))
+                        self.assertIn('\\blur10.000', outline)
+                    primitives, _ = make_primitives(words, value, 1080, 640, 1.5)
+                    trail = next(p for p in primitives if p.get('glyph_offset'))
+                    self.assertAlmostEqual(motion_at(trail, 0.)[1], -.5*trail['glyph_offset'][0])
+
+            style = {'anim_in_type':'holy_glow', 'holy_glow_radius':20,
+                     'anim_out_type':'pop', 'anim_out_duration':.3}
+            value = normalize_layers([dict(layer, caption_effects=style, outline_width=0)])[0]
+            write_caption_ass(path, words, value, 1080, 640, 1.5)
+            glow = next(row for row in path.read_text('utf8').splitlines() if row.startswith('Dialogue: -2,'))
+            self.assertIn('\\blur20.000', glow)
+            self.assertIn('\\blur10.000\\bord10.000', glow)
+
+    @unittest.skipUnless(os.environ.get('NODE_FFMPEG'), 'Set NODE_FFMPEG for native renderer check')
+    def test_rendered_word_glow_shrinks_with_pop_exit(self):
+        import numpy as np
+
+        layer = new_caption()
+        layer.update(font_min=140, font_max=140, width=90, height=68, outline_width=0,
+                     color='#ffffff', shadow_enabled=False, background_enabled=False, caption_hold_ms=0,
+                     caption_effects={'anim_in_type':'holy_glow','holy_glow_color':'#ff00ff',
+                         'holy_glow_radius':30,'anim_out_type':'pop','anim_out_duration':.35})
+        layer = normalize_layers([layer])[0]
+        words = [dict(text='O', start=0., end=1.4)]
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/'glow.ass'
+            write_caption_ass(path, words, layer, 540, 480, 1.5)
+            result = subprocess.run([os.environ['NODE_FFMPEG'], '-nostdin', '-v', 'error', '-f', 'lavfi',
+                '-i', 'color=c=black:s=540x480:r=100:d=1.5', '-vf',
+                'format=rgba,ass=filename='+filter_path(path)+",select='eq(n\\,80)+eq(n\\,138)'",
+                '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'],
+                capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr.decode('utf8', 'replace'))
+            halos = []
+            for frame in np.frombuffer(result.stdout, np.uint8).reshape(2,480,540,3).astype(int):
+                red, green, blue = frame.transpose(2,0,1)
+                glow_x = np.where((red-green>6) & (blue-green>6))[1]
+                ink_x = np.where(green>210)[1]
+                self.assertGreater(len(glow_x), 0)
+                self.assertGreater(len(ink_x), 0)
+                halos.append((glow_x.max()-glow_x.min())-(ink_x.max()-ink_x.min()))
+            self.assertGreater(halos[0], 20)
+            self.assertLess(halos[1], halos[0]*.72)
 
     @unittest.skipUnless(os.environ.get('NODE_FFMPEG'), 'Set NODE_FFMPEG for native renderer check')
     def test_rendered_pop_keeps_early_shadow_close_and_softness_scaled(self):

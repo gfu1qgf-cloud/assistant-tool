@@ -35,12 +35,14 @@ def preview_key(job, state, node_bundle=None, *, preview_limit=None):
         from model.ElevenLabsTimings import artifact_files
         for metadata in artifact_files(paths[1]): paths.extend((str(metadata), str(metadata.with_suffix('.srt'))))
     from .node_effects import active_effects, subtitle_for
-    if active_effects(settings):
+    effects = active_effects(settings)
+    if effects:
         paths.append(subtitle_for(job, paths[1]))
     from .captions import active_captions, caption_subtitle_path
     paths.extend(paths_cursor)
     uses_model = False
-    for caption in active_captions(settings["layers"]):
+    captions = active_captions(settings["layers"])
+    for caption in captions:
         try:
             subtitle = caption_subtitle_path(job,paths[1],caption)
         except FileNotFoundError:
@@ -79,7 +81,8 @@ def preview_key(job, state, node_bundle=None, *, preview_limit=None):
             fingerprints.append((str(path), None, None))
     from .text_colors import job_color_scope
     from .palette_rules import palette_scope
-    values = ["playback-v43-text-gradients", job.get("render_cache_token"), preview_limit, job_color_scope(job), palette_scope(job), settings, job.get("title", ""), job.get("body", ""),
+    cache_version = "playback-v44-caption-effects" if captions or effects else "playback-v43-text-gradients"
+    values = [cache_version, job.get("render_cache_token"), preview_limit, job_color_scope(job), palette_scope(job), settings, job.get("title", ""), job.get("body", ""),
               job.get("requires_title", False), job.get("voice_override", False), fingerprints, music, next_id]
     from .node_effects import cache_snapshot
     values.append(cache_snapshot(node_bundle, job.get('id')))

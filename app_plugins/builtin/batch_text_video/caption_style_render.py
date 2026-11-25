@@ -283,7 +283,7 @@ def make_primitives(words, layer, width, height, duration):
             sx, sy = layer['shadow_x']*scale, layer['shadow_y']*scale
             add(path,x+sx,y+sy,start,stop,
                 layer['shadow_color'],layer['shadow_opacity']/100*base_opacity,
-                z=-2,blur=layer.get('shadow_blur',style['shadow_blur'])*scale,shadow_offset=(sx,sy),**options)
+                z=-2,blur=layer.get('shadow_blur',style['shadow_blur'])*scale,glyph_effect=True,glyph_offset=(sx,sy),**options)
         if style['stroke_expand_enabled']:
             stroke_palette = colors(style['stroke_expand_colors'])
             for n in reversed(range(min(6,int(style['stroke_expand_layers'])))):
@@ -292,20 +292,24 @@ def make_primitives(words, layer, width, height, duration):
                     from .text_outline import primitive_outline
                     ring,raster=primitive_outline(path,border)
                     add(ring,x,y,start,stop,stroke_palette[n%len(stroke_palette)],
-                        .55*base_opacity,z=-2,blur=style['stroke_expand_feather']*scale,outline_path=True,
+                        .55*base_opacity,z=-2,blur=style['stroke_expand_feather']*scale,outline_path=True,glyph_effect=True,
                         origin_x=path.boundingRect().width()/2,origin_y=path.boundingRect().height()/2,**raster,**options)
                 else:
                     add(path,x,y,start,stop,stroke_palette[n%len(stroke_palette)],.55*base_opacity,z=-2,
                         border=border,border_color=stroke_palette[n%len(stroke_palette)],
-                        blur=style['stroke_expand_feather']*scale,**options)
+                        blur=style['stroke_expand_feather']*scale,glyph_effect=True,**options)
         if mode == 'holy_glow' and not context:
+            glow_color = colors(style['holy_glow_color'])[0]
             add(path,x,y,start,stop,style['holy_glow_color'],.5,z=-2,
-                border=style['holy_glow_radius']*scale,blur=style['holy_glow_radius']*scale,**options)
+                border=style['holy_glow_radius']*scale,border_color=glow_color,
+                border_opacity=QtGui.QColor(glow_color).alphaF(),
+                blur=style['holy_glow_radius']*scale,glyph_effect=True,**options)
         if style['speed_trail_enabled'] and not context:
             count = min(8,int(style['speed_trail_layers']))
             for n in range(count,0,-1):
-                add(path,x+n*style['speed_trail_step']*scale,y,start,stop,style['speed_trail_color'],
-                    style['speed_trail_opacity']/255*(1-n/(count+1))*.5,z=-2,**options)
+                trail_x = n*style['speed_trail_step']*scale
+                add(path,x+trail_x,y,start,stop,style['speed_trail_color'],
+                    style['speed_trail_opacity']/255*(1-n/(count+1))*.5,z=-2,glyph_offset=(trail_x,0),**options)
         bg_options={**options}
         if style['dyn_box_anim']:
             bg_options.update(motion='word_pop_random_pulse',pulse=style['dyn_box_anim_overshoot'],
@@ -325,10 +329,8 @@ def make_primitives(words, layer, width, height, duration):
             segments=split
         for a,b,color in segments:
             if event.get('_keyword_emphasis'): color = style['keyword_color']
-            phase = {**options,'motion':options['motion'] if abs(a-start)<.005 else 'none',
-                     'out':options['out'] if abs(b-stop)<.005 else 'none'}
             add_foreground(add,path,x,y,a,b,color,base_opacity,layer,scale,
-                {**phase,'gradient_direction':style['high_gradient_direction']
+                {**options,'motion_start':start,'motion_end':stop,'gradient_direction':style['high_gradient_direction']
                  if color==style['color_high'] else style['text_gradient_direction']})
         if style['use_underline'] and not context:
             add(rectangle(event['width'],max(1,3*scale)),x,y+event['height']+2*scale,
@@ -393,7 +395,7 @@ def ass_gradient_pieces(primitive):
 
 
 def motion_at(primitive, time):
-    elapsed = max(0,time-primitive['start'])
+    elapsed = max(0,time-primitive.get('motion_start',primitive['start']))
     seconds = max(.001,primitive.get('motion_ms',0)/1000)
     p = min(1,elapsed/seconds)
     mode = primitive['motion']
@@ -413,7 +415,7 @@ def motion_at(primitive, time):
     if mode=='char_bounce': dy = -primitive.get('bounce',20)*math.sin(math.pi*p)
     if mode=='floating': dy = primitive.get('floating_amplitude',8)*math.sin(2*math.pi*elapsed/primitive.get('floating_period',2))
     if mode=='blur_sharp': blur += primitive.get('max_blur',20)*(1-p)
-    remaining = max(0,primitive['end']-time)
+    remaining = max(0,primitive.get('motion_end',primitive['end'])-time)
     out_ms = primitive.get('out_ms',0)
     if out_ms and remaining < out_ms/1000:
         progress = 1-remaining/(out_ms/1000)
@@ -438,17 +440,17 @@ def motion_at(primitive, time):
                 alpha *= states[state]
             elif not spoken[0] <= time < spoken[1]:
                 alpha *= primitive.get('context_opacity',1)
-    if 'shadow_offset' in primitive:
-        sx, sy = primitive['shadow_offset']
+    if 'glyph_offset' in primitive:
+        sx, sy = primitive['glyph_offset']
         dx += (size-1)*sx
         dy += (size-1)*sy
     return size,dx,dy,alpha,blur
 
 
-def _ass_blur(primitive, size, blur):
-    # Qt blurs before the painter transform. libass applies blur in output
-    # coordinates, so the shadow's blur must explicitly follow glyph scale.
-    return size*blur if 'shadow_offset' in primitive else blur
+def _ass_effect_scale(primitive, size):
+    # Qt transforms blur surfaces and pens with the glyph. ASS border and blur
+    # use script pixels, so apply the same scale to glyph-attached effects.
+    return size if primitive.get('glyph_effect') else 1.
 
 
 def write_style_ass(path, words, layer, width, height, duration):
@@ -495,31 +497,34 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             # segment. Static, fading, scale, gradient and blur paths are not frames.
             enter = primitive['motion_ms']/1000
             leave = primitive['out_ms']/1000
+            motion_start = primitive.get('motion_start',primitive['start'])
+            motion_end = primitive.get('motion_end',primitive['end'])
             keyframes = {primitive['start'],primitive['end']}
             if enter and motion!='none':
                 if motion in POP_MOTIONS:
-                    keyframes.add(primitive['start']+enter*.55)
+                    keyframes.add(motion_start+enter*.55)
                 if motion == 'lzx_word_pop':
-                    keyframes.update(primitive['start']+enter*fraction for fraction in (.18,.55,.78))
-                keyframes.add(primitive['start']+enter)
+                    keyframes.update(motion_start+enter*fraction for fraction in (.18,.55,.78))
+                keyframes.add(motion_start+enter)
             if leave and primitive['out']!='none':
-                keyframes.add(primitive['end']-leave)
+                keyframes.add(motion_end-leave)
             keyframes=sorted(point for point in keyframes if primitive['start']<=point<=primitive['end'])
             if motion=='floating':
-                span=primitive['end']-primitive['start'];count=max(1,math.ceil(span*8))
+                span=motion_end-motion_start;count=max(1,math.ceil(span*8))
                 low,high=windows.span(primitive) if optimize_follow else (primitive['start'],primitive['end'])
-                first=max(0,math.floor((low-primitive['start'])*count/span)-2)
-                last=min(count,math.ceil((high-primitive['start'])*count/span)+2)
-                times=sorted({primitive['start'],primitive['end']}|{primitive['start']+span*i/count for i in range(first,last+1)})
+                first=max(0,math.floor((low-motion_start)*count/span)-2)
+                last=min(count,math.ceil((high-motion_start)*count/span)+2)
+                points={motion_start+span*i/count for i in range(first,last+1)}
+                times=sorted({primitive['start'],primitive['end']}|{point for point in points if primitive['start']<point<primitive['end']})
             else:
                 points = {primitive['start'],primitive['end']}
                 if enter and motion!='none':
-                    points.update(primitive['start']+enter*i/4 for i in range(1,5))
+                    points.update(motion_start+enter*i/4 for i in range(1,5))
                 if leave and primitive['out']!='none':
-                    points.add(primitive['end']-leave)
+                    points.add(motion_end-leave)
                 times = sorted(point for point in points if primitive['start']<=point<=primitive['end'])
             positional = motion=='floating' or motion=='char_bounce' or motion.startswith('slide_') or primitive['out'].startswith('slide_')
-            if any(primitive.get('shadow_offset', ())) and (
+            if any(primitive.get('glyph_offset', ())) and (
                     (enter and (motion in POP_MOTIONS or motion == 'lzx_word_pop')) or (leave and primitive['out'] == 'pop')):
                 times = sorted(set(times) | set(keyframes)) if positional or primitive.get('follow_track') else keyframes
                 positional = True
@@ -543,14 +548,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             else:
                 commands=command_cache.get(primitive)
             pieces=ass_gradient_pieces(primitive)
-            shadow_dx = shadow_dy = 0.
-            if primitive.get('shadow_offset') and primitive['rotation']:
+            offset_dx = offset_dy = 0.
+            if primitive.get('glyph_offset') and primitive['rotation']:
                 # libass rotates movement around \org as well as the glyph.
                 # Keep the animated part of the offset in screen coordinates.
-                sx, sy = primitive['shadow_offset']
+                sx, sy = primitive['glyph_offset']
                 angle = math.radians(primitive['rotation'])
-                shadow_dx = sx*math.cos(angle)-sy*math.sin(angle)-sx
-                shadow_dy = sx*math.sin(angle)+sy*math.cos(angle)-sy
+                offset_dx = sx*math.cos(angle)-sy*math.sin(angle)-sx
+                offset_dy = sx*math.sin(angle)+sy*math.cos(angle)-sy
             for start,end in zip(times,times[1:]):
                 candidate_segments+=1
                 if round(start*100) >= round(end*100): continue
@@ -559,18 +564,21 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     if not visible_segment(primitive,start,end): continue
                 sa,xa,ya,aa,ba = motion_at(primitive,start)
                 sb,xb,yb,_ab,_bb = motion_at(primitive,max(start,end-1e-7) if primitive.get('follow_track') or primitive.get('cursor_track') else end)
-                if shadow_dx or shadow_dy:
-                    xa, ya = xa+(sa-1)*shadow_dx, ya+(sa-1)*shadow_dy
-                    xb, yb = xb+(sb-1)*shadow_dx, yb+(sb-1)*shadow_dy
+                if offset_dx or offset_dy:
+                    xa, ya = xa+(sa-1)*offset_dx, ya+(sa-1)*offset_dy
+                    xb, yb = xb+(sb-1)*offset_dx, yb+(sb-1)*offset_dy
                 ms = max(1,round((end-start)*1000))
                 opacity = primitive['opacity']*layer['opacity']/100
                 alpha = lambda value:f'&H{round(255*(1-opacity*value)):02X}&'
                 x,y = primitive['x'],primitive['y']
+                border = primitive['border']
+                border_opacity = primitive.get('border_opacity',layer['outline_opacity']/100)
+                effect_scale = _ass_effect_scale(primitive,sa)
                 position = f'\\move({x+xa:.3f},{y+ya:.3f},{x+xb:.3f},{y+yb:.3f},0,{ms})'
                 base = (f'\\an7{position}\\org({x+primitive.get("origin_x",primitive["width"]/2):.3f},{y+primitive.get("origin_y",primitive["height"]/2):.3f})'
-                    f'\\frz{primitive["rotation"]:.3f}\\bord{primitive["border"]:.3f}'
-                    f'\\3c{_ass_color(primitive["border_color"])}\\3a{alpha(aa*layer["outline_opacity"]/100)}\\shad0'
-                    f'\\fscx{sa*100:.3f}\\fscy{sa*100:.3f}\\blur{_ass_blur(primitive,sa,ba):.3f}\\1a{alpha(aa)}')
+                    f'\\frz{primitive["rotation"]:.3f}\\bord{border*effect_scale:.3f}'
+                    f'\\3c{_ass_color(primitive["border_color"])}\\3a{alpha(aa*border_opacity)}\\shad0'
+                    f'\\fscx{sa*100:.3f}\\fscy{sa*100:.3f}\\blur{ba*effect_scale:.3f}\\1a{alpha(aa)}')
                 checkpoints=sorted({start,end}|{time for time in keyframes if start<time<end})
                 for color,clip in pieces:
                     def clip_at(time):
@@ -600,8 +608,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                             previous=checkpoint
                             continue
                         begin_ms=max(0,round((previous-start)*1000));end_ms=max(1,round((checkpoint-start)*1000))
+                        effect_scale = _ass_effect_scale(primitive,size)
+                        outline = f'\\bord{border*effect_scale:.3f}' if border and primitive.get('glyph_effect') and size!=old_size else ''
                         tags+=(f'\\t({begin_ms},{end_ms},\\fscx{size*100:.3f}\\fscy{size*100:.3f}'
-                            f'\\blur{_ass_blur(primitive,size,blur):.3f}\\1a{alpha(fade*color_alpha)}\\3a{alpha(fade*layer["outline_opacity"]/100)}{clip_at(checkpoint)})')
+                            f'\\blur{blur*effect_scale:.3f}{outline}\\1a{alpha(fade*color_alpha)}\\3a{alpha(fade*border_opacity)}{clip_at(checkpoint)})')
                         previous=checkpoint
                     tags+=f'\\1c{_ass_color(color)}\\p{drawing_scale}'
                     row = f'Dialogue: {primitive["z"]},{_ass_time(start)},{_ass_time(end)},{row_style},,0,0,0,,{{{tags}}}{commands}{{\\p0}}'
