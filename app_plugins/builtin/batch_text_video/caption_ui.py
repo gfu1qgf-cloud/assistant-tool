@@ -484,7 +484,8 @@ class CaptionProperties(QtWidgets.QWidget):
 
     def apply_effects(self, values):
         if self.loading or not self.layer: return
-        candidate={**self.layer,'caption_effects':copy.deepcopy(values['caption_effects'])}
+        candidate={**self.layer,'caption_effects':copy.deepcopy(values['caption_effects']),
+                   'color_rules':copy.deepcopy(values.get('color_rules', self.layer.get('color_rules', {})))}
         self.set_layer(candidate)
         self.changed.emit(copy.deepcopy(candidate))
 
@@ -582,6 +583,16 @@ def caption_property_panel(services=None, *, mode='batch'):
     panel.caption_properties.layout().removeWidget(typography)
     font_form=panel.text_properties.font_size_form
     font_form.insertRow(font_form.getWidgetPosition(panel.text_properties.font_size_pair)[0]+1,typography)
+    effects_editor = panel.caption_properties.effects_editor
+    depth_section = effects_editor.groups['text_depth']
+    decorations = effects_editor.pages[1]
+    decorations.body.removeWidget(depth_section)
+    decorations.sections.pop('text_depth')
+    text_sections = panel.text_properties.style_sections.sections
+    shadow = text_sections['shadow']
+    font_form.insertRow(font_form.getWidgetPosition(shadow)[0]+1, depth_section)
+    text_sections['text_depth'] = depth_section
+    panel.sections['text_depth'] = depth_section
     from .caption_appearance_ui import CaptionAppearanceEditor
     panel.caption_appearance=panel.add_bound('caption_appearance','',CaptionAppearanceEditor(),section=False)
     panel.body.removeWidget(panel.caption_appearance)

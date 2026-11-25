@@ -53,8 +53,8 @@ def uses_style_renderer(layer):
     if style['block_typography_enabled']:
         return True
     for identifier,_title,_tab,switch,fields,modes in GROUPS:
-        if identifier in {'motion','box_bounce'}:
-            continue  # basic captions already share the highlight-box renderer.
+        if identifier in {'motion','box_bounce','text_depth'}:
+            continue  # Basic captions share the highlight box and text depth.
         if switch:
             if style[switch]:
                 return True
@@ -179,6 +179,13 @@ def effects(layer, *, include_common=True):
     for key in ('opacity_bg','opacity_outline','opacity_shadow','opacity_high_bg','speed_trail_opacity'):
         if not 0 <= style[key] <= 255:
             raise ValueError('字幕透明度应为0–255：'+key)
+    if len(colors(style['text_depth_color'])) != 1:
+        raise ValueError('文字厚度的侧面请选择一个颜色。')
+    from .caption_effect_controls import number_range
+    for key in ('text_depth_size', 'text_depth_angle', 'text_depth_opacity'):
+        low, high, _decimals = number_range(key)
+        if not low <= style[key] <= high:
+            raise ValueError(f'文字厚度参数应为 {low}–{high}：{key}')
     for key in ('scrolling_opacity_context','scatter_accum_prob','ambient_glow_opacity',
                 'ambient_dark_opacity','global_mask_opacity'):
         if not 0 <= style[key] <= 1:

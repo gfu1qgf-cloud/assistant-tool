@@ -4,6 +4,7 @@ from qt_compat import QtCore, QtGui
 from .caption_styles import effects, colors
 from .caption_appearance import group_colors, active_segments, add_highlight_box, add_foreground
 from .caption_display import reveal_events, reveal_start
+from .caption_depth import add_depth
 
 
 def make_primitives(words, layer, width, height, duration):
@@ -59,6 +60,7 @@ def make_primitives(words, layer, width, height, duration):
             sx, sy = layer['shadow_x']*scale, layer['shadow_y']*scale
             add(path,x+sx,y+sy,start,stop,layer['shadow_color'],
                 layer['shadow_opacity']/100,z=-2,blur=layer.get('shadow_blur',0)*scale,glyph_effect=True,glyph_offset=(sx,sy),**options)
+        add_depth(add,path,x,y,start,stop,1,layer,style,scale,options)
         if not event.get('_character_piece') or event.get('_character_index') == 0:
             add_highlight_box(add,event,style,scale,options)
         base_color=(style['color_text'] if style['text_gradient_enabled'] and not layer.get('caption_group_colors')

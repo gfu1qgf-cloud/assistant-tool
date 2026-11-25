@@ -116,8 +116,7 @@ class ColorDialog(QtWidgets.QDialog):
         super().__init__(parent)
         self.setWindowTitle('修改当前颜色／色板');self.resize(390,300)
         root=QtWidgets.QVBoxLayout(self)
-        self.colors=EffectColorEditor(value);root.addWidget(self.colors)
-        self.colors.add_button.setVisible(multiple)
+        self.colors=EffectColorEditor(value,single=not multiple);root.addWidget(self.colors)
         self.was_list=isinstance(value,list)
         self.error=QtWidgets.QLabel();self.error.setWordWrap(True);root.addWidget(self.error)
         buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
@@ -125,7 +124,9 @@ class ColorDialog(QtWidgets.QDialog):
 
     def accept(self):
         from .caption_styles import colors
-        try:colors(self.colors.text())
+        try:
+            if len(colors(self.colors.text())) != 1 and self.colors.single:
+                raise ValueError('请选择一个颜色。')
         except ValueError as error:self.error.setText(str(error));return
         super().accept()
 
@@ -249,7 +250,8 @@ class ValueDelegate(QtWidgets.QStyledItemDelegate):
     def choose_color(self,editor,source):
         if self.editor is not editor or getattr(editor,'_choosing',False):return
         editor._choosing=True
-        dialog=ColorDialog(editor._parameter_token['before'],isinstance(source,EffectColorEditor) and editor._parameter_token['key'][1]!='caption_cursor_color',self.window)
+        multiple=isinstance(source,EffectColorEditor) and not source.single and editor._parameter_token['key'][1]!='caption_cursor_color'
+        dialog=ColorDialog(editor._parameter_token['before'],multiple,self.window)
         self.color_dialog=dialog
         domain,key=editor._parameter_token['key']
         path='caption_effects/'+key if domain=='effect' else key

@@ -42,7 +42,8 @@ def form_widget():
 
 def text_appearance(editor, *, caption=False):
     # The same controls and signals now sit beside the font section.
-    for name in ('outline', 'shadow', 'background'):
+    sections = ('outline', 'shadow', 'text_depth', 'background') if caption else ('outline', 'shadow', 'background')
+    for name in sections:
         section = editor.style_sections.sections[name]
         detach(section)
         editor.style_sections.body.addWidget(section)

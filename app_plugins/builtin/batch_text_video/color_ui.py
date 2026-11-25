@@ -4,8 +4,9 @@ from .caption_styles import colors
 
 
 class EffectColorEditor(QtWidgets.QWidget):
-    def __init__(self, value, parent=None):
+    def __init__(self, value, parent=None, *, single=False):
         super().__init__(parent)
+        self.single = single
         root = QtWidgets.QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         self.swatches = QtWidgets.QVBoxLayout()
@@ -16,6 +17,7 @@ class EffectColorEditor(QtWidgets.QWidget):
         self.add_button.setToolTip('添加渐变色或多层描边色；最多8种，顺序与画面效果一致。')
         self.add_button.clicked.connect(self.add_color)
         tools.addWidget(self.add_button)
+        self.add_button.setVisible(not single)
         self.choice_rule=None;self._setting=False
         self.advanced = QtWidgets.QToolButton()
         self.advanced.setText('色值（可选）')
@@ -75,6 +77,8 @@ class EffectColorEditor(QtWidgets.QWidget):
         self.buttons = []
         try:
             values = colors(self.text())
+            if self.single and len(values) != 1:
+                raise ValueError('请选择一个颜色。')
         except ValueError:
             self.advanced.setChecked(True)
             self.error.setText('颜色无效，请在上方色值框修正，或取消本次修改。')
@@ -100,12 +104,13 @@ class EffectColorEditor(QtWidgets.QWidget):
             button.rule_source=lambda:self.choice_rule
             button.set_color_menu(button.click,lambda:self.choose_palette('family'),lambda:self.choose_palette('palette'),lambda:edit_library(self))
             layout.addWidget(button, 1)
-            remove = QtWidgets.QToolButton()
-            remove.setText('×')
-            remove.setToolTip(f'移除第 {index + 1} 个颜色')
-            remove.setEnabled(len(values) > 1)
-            remove.clicked.connect(lambda _checked=False, index=index: self.remove_color(index))
-            layout.addWidget(remove)
+            if not self.single:
+                remove = QtWidgets.QToolButton()
+                remove.setText('×')
+                remove.setToolTip(f'移除第 {index + 1} 个颜色')
+                remove.setEnabled(len(values) > 1)
+                remove.clicked.connect(lambda _checked=False, index=index: self.remove_color(index))
+                layout.addWidget(remove)
             self.swatches.addWidget(row)
             self.buttons.append(button)
 
@@ -126,7 +131,7 @@ class EffectColorEditor(QtWidgets.QWidget):
 
     def add_color(self):
         values = colors(self.text())
-        if len(values) >= 8:
+        if self.single or len(values) >= 8:
             return
         value = self.pick(values[-1])
         if value is not None:

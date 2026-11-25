@@ -21,6 +21,8 @@ EFFECT_LABELS = {
     'holy_glow_radius':'圣光半径', 'holy_glow_color':'圣光颜色', 'blur_sharp_max':'入场模糊强度',
     'dyn_box_anim':'高亮框回弹', 'dyn_box_anim_overshoot':'高亮框回弹峰值', 'dyn_box_anim_duration':'高亮框回弹秒数',
     'use_underline':'彩色下划线', 'color_underline':'下划线颜色',
+    'text_depth_enabled':'启用文字厚度', 'text_depth_size':'厚度', 'text_depth_angle':'延伸方向',
+    'text_depth_color':'侧面颜色', 'text_depth_opacity':'侧面不透明度',
     'stroke_expand_enabled':'多层描边', 'stroke_expand_layers':'描边层数', 'stroke_expand_step':'每层外扩',
     'stroke_expand_feather':'描边柔化', 'stroke_expand_colors':'多层描边颜色',
     'speed_trail_enabled':'速度幻影', 'speed_trail_layers':'幻影层数', 'speed_trail_step':'幻影间隔',
@@ -88,7 +90,9 @@ class CaptionEffectEditor(QtWidgets.QWidget):
             for mode in choices: control.addItem(ANIMATION_LABELS[mode], mode)
             control.currentIndexChanged.connect(self.edit)
         elif key in COLOR_KEYS:
-            control = EffectColorEditor(value); control.field.textChanged.connect(self.edit)
+            control = EffectColorEditor(value,single=key == 'text_depth_color'); control.field.textChanged.connect(self.edit)
+            if control.single:
+                control.advanced.hide()
         elif type(value) is bool:
             control = QtWidgets.QCheckBox(); control.toggled.connect(self.edit)
         elif isinstance(value, (int, float)):
@@ -101,6 +105,14 @@ class CaptionEffectEditor(QtWidgets.QWidget):
         if key == 'keyword_terms':
             control.setPlaceholderText('例如：nádej, láska, hope, peace, 希望')
             control.setToolTip('逗号、分号或换行分隔关键词，最多80项。不区分大小写，忽略词首尾标点；中文无空格时可选包含匹配。关键词颜色优先于当前词染色，保留朗读时机。')
+        if key == 'text_depth_size':
+            control.setSuffix(' px')
+            control.setToolTip('以 1080 像素宽画布为基准，随实际画布缩放。')
+        elif key == 'text_depth_angle':
+            control.setSuffix('°')
+            control.setToolTip('0° 向右，90° 向下，180° 向左，270° 向上。')
+        elif key == 'text_depth_opacity':
+            control.setSuffix(' %')
         self.controls[key] = control
         return control
 
@@ -109,6 +121,7 @@ class CaptionEffectEditor(QtWidgets.QWidget):
         try:
             self.layer = copy.deepcopy(layer)
             self.setEnabled(bool(layer))
+            self.groups['text_depth'].setEnabled(bool(layer))
             if not layer: return
             style = effects(layer)
             for key, control in self.controls.items():

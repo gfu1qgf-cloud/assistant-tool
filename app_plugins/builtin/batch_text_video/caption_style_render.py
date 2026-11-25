@@ -17,6 +17,7 @@ from .shadow_render import shadow_extent, paint_blurred
 from .word_spacing import glyph_rows, glyph_row_width, glyph_row_inset, natural_space
 from .caption_appearance import group_colors, active_segments, add_highlight_box, add_foreground
 from .caption_display import display_settings, layout_glyphs, reveal_events, reveal_start
+from .caption_depth import add_depth, margin as depth_margin
 
 REVEAL = {'word_pop_random', 'word_pop_random_pulse', 'word_random_position',
           'scatter_pop', 'typewriter', 'char_bounce', 'letter_jump', 'metronome', 'lzx_word_pop'}
@@ -46,7 +47,7 @@ def groups_and_events(words, layer, width, height, duration):
         height*(layer['y']-layer['height']/2)/100,width*layer['width']/100,height*layer['height']/100)
     box = box.intersected(QtCore.QRectF(0,0,width,height))
     halo = max(layer['outline_width']+3*layer.get('outline_blur',0)+2, layer['padding'], style['high_padding'] if style['dynamic_box'] else 0,
-        shadow_extent(layer))*scale
+        shadow_extent(layer), depth_margin(layer, style))*scale
     box.adjust(halo,halo,-halo,-halo)
     if box.width() <= 1 or box.height() <= 1:
         raise TextDoesNotFit(layer['name']+'：字幕框没有足够空间。')
@@ -310,6 +311,7 @@ def make_primitives(words, layer, width, height, duration):
                 trail_x = n*style['speed_trail_step']*scale
                 add(path,x+trail_x,y,start,stop,style['speed_trail_color'],
                     style['speed_trail_opacity']/255*(1-n/(count+1))*.5,z=-2,glyph_offset=(trail_x,0),**options)
+        add_depth(add,path,x,y,start,stop,base_opacity,layer,style,scale,options)
         bg_options={**options}
         if style['dyn_box_anim']:
             bg_options.update(motion='word_pop_random_pulse',pulse=style['dyn_box_anim_overshoot'],

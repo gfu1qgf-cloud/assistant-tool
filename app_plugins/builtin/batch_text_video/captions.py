@@ -478,7 +478,7 @@ def caption_events(words, layer, width, height, duration, *, native=False):
     """Stable layout for each group; a future word is NEVER shown early."""
     from .size_modes import effective
     layer=effective(layer)
-    from .caption_styles import uses_style_renderer
+    from .caption_styles import effects, uses_style_renderer
     if uses_style_renderer(layer):
         from .caption_style_render import groups_and_events
         return groups_and_events(words,layer,width,height,duration)[0]
@@ -489,7 +489,10 @@ def caption_events(words, layer, width, height, duration, *, native=False):
                         height * (layer["y"]-layer["height"]/2)/100,
                         width*layer["width"]/100, height*layer["height"]/100).intersected(QtCore.QRectF(0,0,width,height))
     from .shadow_render import shadow_extent
-    pad = max(layer["padding"], layer["outline_width"] + 3*layer.get('outline_blur',0)+2, shadow_extent(layer)) * scale
+    from .caption_depth import margin as depth_margin
+    style = effects(layer)
+    pad = max(layer["padding"], layer["outline_width"] + 3*layer.get('outline_blur',0)+2,
+              shadow_extent(layer), depth_margin(layer, style)) * scale
     box.adjust(pad, pad, -pad, -pad)
     seed = hashlib.sha256(f"{layer['caption_seed']}|".encode() + json.dumps(words, ensure_ascii=False).encode()).digest()
     rng = random.Random(seed)
@@ -498,8 +501,6 @@ def caption_events(words, layer, width, height, duration, *, native=False):
     events = []
     count, per_line = layer["caption_words"], layer["caption_per_line"]
     # Leave room for the 108% pop peak; positions do not jump when another word enters.
-    from .caption_styles import effects
-    style = effects(layer)
     peak = max(1,style['pop_start'],style['pop_peak']) if style['anim_in_type'] == 'pop' else 1
     trusted_cues = all("cue" in word for word in words)
     from .caption_display import display_settings, layout_glyphs
