@@ -68,7 +68,7 @@ class CaptionStyleNodeTests(unittest.TestCase):
         return build_caption({"subtitles": self.asset}, {"caption": layer}, self.context)["operations"][0]
 
     def test_all_registered_styles_compile_to_identical_batch_ass(self):
-        self.assertEqual(len(STYLES), 88)
+        self.assertIn('modern:talk_coral_focus', STYLES)
         words = subtitle_words(self.asset, 3.5)
         for index, preset in enumerate(STYLES):
             with self.subTest(preset=preset):
@@ -144,7 +144,7 @@ class CaptionStyleNodeTests(unittest.TestCase):
         try:
             editor.mode.setCurrentIndex(1)
             properties = editor.panel.caption_properties
-            self.assertEqual(properties.controls["caption_preset"].count(), 88)
+            self.assertEqual(properties.controls["caption_preset"].count(), len(STYLES))
             self.assertEqual(properties.controls["caption_timing"].count(), 2)
             self.assertFalse(properties.gallery_button.isHidden())
             properties.controls["caption_preset"].setCurrentIndex(

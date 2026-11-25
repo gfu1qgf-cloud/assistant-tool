@@ -29,9 +29,9 @@ class ModernCaptionTests(unittest.TestCase):
         layer.update(values)
         return normalize_layers([layer])[0]
 
-    def test_twenty_distinct_presets_register_and_retain_user_geometry_and_rhythm(self):
-        self.assertEqual(len(PRESETS),20)
-        self.assertEqual(len(preset_choices())+2,88)
+    def test_distinct_presets_register_and_retain_user_geometry_and_rhythm(self):
+        self.assertEqual(len(PRESETS),21)
+        self.assertEqual(len(preset_choices())+2,89)
         self.assertGreaterEqual(len({v['category'] for v in PRESETS.values()}),10)
         signatures=set()
         source=self.layer('appear',x=35,y=40,width=72,height=60,caption_words=7,caption_per_line=3)
@@ -44,13 +44,13 @@ class ModernCaptionTests(unittest.TestCase):
                 self.assertEqual(layer['outline_position'],'outside')
                 self.assertNotIn('五段缩放',description(layer))
                 signatures.add(repr((effects(layer),layer['caption_display_mode'])))
-        self.assertEqual(len(signatures),20)
+        self.assertEqual(len(signatures),len(PRESETS))
         self.assertEqual(source,before)
 
     def test_all_new_presets_have_native_preview_and_ass_without_media_or_models(self):
         from app_plugins.builtin.batch_text_video.caption_gallery import sample
         qa=os.environ.get('LZX_MODERN_CAPTION_QA')
-        sheet=QtGui.QImage(1600,1100,QtGui.QImage.Format.Format_RGB32)
+        sheet=QtGui.QImage(1600,((len(PRESETS)+4)//5)*275,QtGui.QImage.Format.Format_RGB32)
         sheet.fill(QtGui.QColor('#16212b'))
         painter=QtGui.QPainter(sheet)
         try:
@@ -85,6 +85,25 @@ class ModernCaptionTests(unittest.TestCase):
                        {'keyword_terms':','.join('term'+str(i) for i in range(81))}):
             with self.subTest(values=values),self.assertRaises(ValueError):
                 effects({**self.layer(),'caption_effects':{**style,**values}})
+
+    def test_coral_word_box_moves_without_revealing_or_recoloring_text(self):
+        key = 'modern:talk_coral_focus'
+        layer = self.layer(key)
+        words = [dict(text=text, start=index*.5, end=(index+1)*.5)
+                 for index, text in enumerate(PRESETS[key]['sample'][0].split())]
+        primitives, _ = make_primitives(words, layer, 1080, 1920, 2.)
+        foreground = [item for item in primitives if item['z'] == 0]
+        self.assertEqual(len(foreground), len(words))
+        self.assertTrue(all(item['color'] == ['#ffffff'] and item['start'] == 0 and item['end'] == 2.
+                            for item in foreground))
+        boxes = [item for item in primitives if item['z'] == -3]
+        self.assertEqual([(item['start'], item['end']) for item in boxes],
+                         [(word['start'], word['end']) for word in words])
+        self.assertTrue(all(item['color'] == ['#f45754'] and item['opacity'] == 1. for item in boxes))
+        self.assertEqual([item['x'] for item in boxes], sorted({item['x'] for item in boxes}))
+        outlines = [item for item in primitives if item['z'] == -1]
+        self.assertTrue(all(item['color'] == ['#571a12'] for item in outlines))
+        self.assertEqual(len(outlines), len(words))
 
     def test_keyword_size_is_laid_out_before_painting_and_color_has_explicit_priority(self):
         words=[dict(text='hope',start=0,end=1),dict(text='ordinary',start=1,end=2)]
@@ -164,14 +183,17 @@ class ModernCaptionTests(unittest.TestCase):
             self.assertGreater(len(gallery.pending),50)
         gallery.families.setCurrentIndex(gallery.families.findData('new'))
         visible=[gallery.list.item(i) for i in range(gallery.list.count()) if not gallery.list.item(i).isHidden()]
-        self.assertEqual(len(visible),20)
+        self.assertEqual(len(visible),len(PRESETS))
         gallery.families.setCurrentIndex(gallery.families.findData('口播'))
-        self.assertEqual(sum(not gallery.list.item(i).isHidden() for i in range(gallery.list.count())),5)
+        self.assertEqual(sum(not gallery.list.item(i).isHidden() for i in range(gallery.list.count())),6)
+        gallery.search.setText('珊瑚红')
+        shown = [gallery.list.item(i) for i in range(gallery.list.count()) if not gallery.list.item(i).isHidden()]
+        self.assertEqual([item.data(QtCore.Qt.ItemDataRole.UserRole) for item in shown], ['modern:talk_coral_focus'])
         gallery.search.setText('关键词')
         self.assertEqual(sum(not gallery.list.item(i).isHidden() for i in range(gallery.list.count())),1)
 
     @unittest.skipUnless(os.environ.get('NODE_FFMPEG'),'Requires explicit real FFmpeg')
-    def test_all_twenty_presets_really_encode_including_follow_feather_inputs(self):
+    def test_all_presets_really_encode_including_follow_feather_inputs(self):
         from app_plugins.builtin.batch_text_video.caption_clip import append_caption
         words=[dict(text=t,start=i*.6,end=i*.6+.5) for i,t in enumerate(('Božia','láska','dáva','nádej'))]
         qa=os.environ.get('LZX_MODERN_CAPTION_QA')
