@@ -461,7 +461,11 @@ class CaptionProperties(QtWidgets.QWidget):
         try:
             if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
                 combo = self.controls["caption_preset"]
-                combo.setCurrentIndex(combo.findData(dialog.selected))
+                index = combo.findData(dialog.selected)
+                if index == combo.currentIndex() and index >= 0:
+                    self.choose_preset()
+                else:
+                    combo.setCurrentIndex(index)
         finally:
             dialog.deleteLater()
 

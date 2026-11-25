@@ -26,8 +26,10 @@ PRESETS = {
     PREFIX+'talk_coral_focus': {
         **preset('口播 · 珊瑚红跟词','口播',style={
             'font_family':'Open Sans','font_weight':750,'fontsize':100,
-            'color_outline':'#571A12','border_width':10,
-            'opacity_shadow':0,'shadow_blur':0,'shadow_offset_y':0,
+            'letter_spacing':-1.2,'color_text':'#FFFDF9',
+            'color_outline':'#68150D','border_width':8,
+            'color_shadow':'#36100A','opacity_shadow':245,
+            'shadow_blur':1.3,'shadow_offset_x':2,'shadow_offset_y':12,
             'dynamic_box':True,'color_high_bg':'#F45754','opacity_high_bg':255,
             'dynamic_radius':0,'high_padding':16,'high_offset_y':-1,
         },layer={'caption_words':6,'caption_per_line':5,'height':24,'word_spacing':19}),

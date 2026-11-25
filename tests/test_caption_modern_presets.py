@@ -94,7 +94,7 @@ class ModernCaptionTests(unittest.TestCase):
         primitives, _ = make_primitives(words, layer, 1080, 1920, 2.)
         foreground = [item for item in primitives if item['z'] == 0]
         self.assertEqual(len(foreground), len(words))
-        self.assertTrue(all(item['color'] == ['#ffffff'] and item['start'] == 0 and item['end'] == 2.
+        self.assertTrue(all(item['color'] == ['#fffdf9'] and item['start'] == 0 and item['end'] == 2.
                             for item in foreground))
         boxes = [item for item in primitives if item['z'] == -3]
         self.assertEqual([(item['start'], item['end']) for item in boxes],
@@ -102,8 +102,37 @@ class ModernCaptionTests(unittest.TestCase):
         self.assertTrue(all(item['color'] == ['#f45754'] and item['opacity'] == 1. for item in boxes))
         self.assertEqual([item['x'] for item in boxes], sorted({item['x'] for item in boxes}))
         outlines = [item for item in primitives if item['z'] == -1]
-        self.assertTrue(all(item['color'] == ['#571a12'] for item in outlines))
+        self.assertTrue(all(item['color'] == ['#68150d'] for item in outlines))
         self.assertEqual(len(outlines), len(words))
+        shadows = [item for item in primitives if item['z'] == -2]
+        self.assertEqual(len(shadows), len(words))
+        for face, shadow in zip(foreground, shadows):
+            self.assertEqual(shadow['color'], ['#36100a'])
+            self.assertGreater(shadow['opacity'], .9)
+            self.assertEqual((shadow['start'], shadow['end']), (face['start'], face['end']))
+            self.assertAlmostEqual(shadow['x'] - face['x'], layer['shadow_x'])
+            self.assertAlmostEqual(shadow['y'] - face['y'], layer['shadow_y'])
+            self.assertGreater(layer['shadow_y'], layer['outline_width'])
+
+    def test_gallery_reapplies_current_coral_style_without_resetting_layout(self):
+        from app_plugins.builtin.batch_text_video.caption_ui import CaptionProperties
+
+        key = 'modern:talk_coral_focus'
+        layer = self.layer(key, x=42, width=81, caption_words=7, shadow_enabled=False)
+        panel = CaptionProperties()
+        self.addCleanup(panel.deleteLater)
+        panel.set_layer(layer)
+        changes = QtTest.QSignalSpy(panel.changed)
+        with patch('app_plugins.builtin.batch_text_video.caption_gallery.CaptionGallery') as gallery:
+            gallery.return_value.selected = key
+            gallery.return_value.exec.return_value = QtWidgets.QDialog.DialogCode.Accepted
+            panel.choose_gallery()
+        self.assertEqual(changes.count(), 1)
+        updated = changes.at(0)[0]
+        self.assertTrue(updated['shadow_enabled'])
+        self.assertEqual(updated['shadow_y'], 12)
+        for field in ('x', 'width', 'caption_words'):
+            self.assertEqual(updated[field], layer[field])
 
     def test_keyword_size_is_laid_out_before_painting_and_color_has_explicit_priority(self):
         words=[dict(text='hope',start=0,end=1),dict(text='ordinary',start=1,end=2)]
