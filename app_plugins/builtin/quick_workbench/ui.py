@@ -1,401 +1,428 @@
-"""Non-modal floating file drop target and a small format-aware action panel."""
+"""A single translucent surface for an uninterrupted drag-and-drop gesture."""
 import math
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from .orbit import PADDING, RADIUS, connector, layout_orbit
 
 
-class _MoveSurface(QtWidgets.QWidget):
-    clicked = QtCore.pyqtSignal()
-
-    def __init__(self, window):
-        super().__init__(window)
-        self.workbench = window
-        self.origin = None
-        self.moving = False
-        self.setCursor(QtCore.Qt.CursorShape.OpenHandCursor)
-
-    def mousePressEvent(self, event):
-        if event.button() == QtCore.Qt.MouseButton.LeftButton:
-            self.origin = event.globalPosition().toPoint()
-            self.initial_pos = self.workbench.pos()
-            self.moving = False
-            event.accept()
-        else:
-            super().mousePressEvent(event)
-
-    def mouseMoveEvent(self, event):
-        if self.origin is not None and event.buttons() & QtCore.Qt.MouseButton.LeftButton:
-            delta = event.globalPosition().toPoint() - self.origin
-            if self.moving or delta.manhattanLength() >= QtWidgets.QApplication.startDragDistance():
-                self.moving = True
-                self.workbench.move_on_screen(self.initial_pos + delta, event.globalPosition().toPoint())
-                self.workbench.anchor = self.workbench.pos()
-            event.accept()
-        else:
-            super().mouseMoveEvent(event)
-
-    def mouseReleaseEvent(self, event):
-        if self.origin is not None and event.button() == QtCore.Qt.MouseButton.LeftButton:
-            self.origin = None
-            if not self.moving:
-                self.clicked.emit()
-            event.accept()
-        else:
-            super().mouseReleaseEvent(event)
-
-
-class _Ball(_MoveSurface):
-    def paintEvent(self, _event):
-        p = QtGui.QPainter(self)
-        p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-        p.setPen(QtGui.QPen(QtGui.QColor("#D7FFF4" if self.workbench.hot else "#659C93"), 2))
-        p.setBrush(QtGui.QColor("#008F78" if self.workbench.hot else "#075E54"))
-        p.drawEllipse(self.rect().adjusted(3, 3, -3, -3))
-        p.setPen(QtGui.QColor("white"))
-        font = p.font()
-        font.setBold(True)
-        font.setPointSizeF(17)
-        p.setFont(font)
-        p.drawText(self.rect(), QtCore.Qt.AlignmentFlag.AlignCenter, "快")
-        p.end()
-
-    def contextMenuEvent(self, event):
-        menu = QtWidgets.QMenu(self)
-        menu.addAction("打开快捷工作台", self.workbench.show_panel)
-        menu.addAction("隐藏悬浮球", lambda: self.workbench.plugin.set_visible(False))
-        menu.exec(event.globalPos())
-
-
-class _CutAnimation(QtWidgets.QWidget):
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.setFixedHeight(75)
-        self.setAccessibleName("图片切割示意动画")
-        self.axis = "horizontal"
-        self.progress = 0.0
-        self.animation = QtCore.QVariantAnimation(self)
-        self.animation.setStartValue(0.0)
-        self.animation.setEndValue(1.0)
-        self.animation.setDuration(670)
-        self.animation.valueChanged.connect(self._frame)
-        self.hide()
-
-    def play(self, axis):
-        self.axis = axis
-        self.animation.stop()
-        self.progress = 0.0
-        self.show()
-        self.animation.start()
-
-    def _frame(self, value):
-        self.progress = float(value)
-        self.update()
-
-    @staticmethod
-    def _blade(painter, center, progress):
-        angle = progress * math.tau * 2
-        teeth = []
-        for index in range(28):
-            radius = 10 if index % 2 else 13
-            phase = angle + index * math.tau / 28
-            teeth.append(center + QtCore.QPointF(radius * math.cos(phase), radius * math.sin(phase)))
-        painter.setBrush(QtGui.QColor("#D3DBE7"))
-        painter.setPen(QtGui.QPen(QtGui.QColor("#40516A"), 1.5))
-        painter.drawPolygon(QtGui.QPolygonF(teeth))
-        painter.setBrush(QtGui.QColor("#506884"))
-        painter.drawEllipse(center, 3, 3)
-
-    def paintEvent(self, _event):
-        painter = QtGui.QPainter(self)
-        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-        rect = QtCore.QRectF((self.width() - 118) / 2, 14, 118, 48)
-        vertical_line = self.axis == "horizontal"
-        shift = max(0, (self.progress - 0.72) / 0.28) * 6
-        cx, cy = rect.center().x(), rect.center().y()
-        if vertical_line:
-            first = QtCore.QRectF(rect.left() - shift, rect.top(), rect.width() / 2, rect.height())
-            second = QtCore.QRectF(cx + shift, rect.top(), rect.width() / 2, rect.height())
-            blade = QtCore.QPointF(cx, rect.top() + rect.height() * min(1, self.progress / .75))
-        else:
-            first = QtCore.QRectF(rect.left(), rect.top() - shift, rect.width(), rect.height() / 2)
-            second = QtCore.QRectF(rect.left(), cy + shift, rect.width(), rect.height() / 2)
-            blade = QtCore.QPointF(rect.left() + rect.width() * min(1, self.progress / .75), cy)
-        painter.setPen(QtGui.QPen(QtGui.QColor("#328779"), 1))
-        painter.setBrush(QtGui.QColor("#8AD4C6"))
-        painter.drawRoundedRect(first, 4, 4)
-        painter.setBrush(QtGui.QColor("#A4E1D5"))
-        painter.drawRoundedRect(second, 4, 4)
-        painter.setPen(QtCore.Qt.PenStyle.NoPen)
-        painter.setBrush(QtGui.QColor("#F5D767"))
-        painter.drawEllipse(first.topLeft() + QtCore.QPointF(12, 9), 4, 4)
-        for part in (first, second):
-            x, y = part.left(), part.bottom()
-            painter.setBrush(QtGui.QColor("#338D77"))
-            painter.drawPolygon(QtGui.QPolygonF([
-                QtCore.QPointF(x + 2, y - 3), QtCore.QPointF(x + part.width() * 0.35, y - part.height() * 0.48),
-                QtCore.QPointF(x + part.width() * 0.58, y - part.height() * 0.23),
-                QtCore.QPointF(part.right() - 2, y - 3),
-            ]))
-        if self.progress < .88:
-            self._blade(painter, blade, self.progress)
-        painter.end()
+_COPY = QtCore.Qt.DropAction.CopyAction
+_STATUS = "__status__"
+_UNAVAILABLE = "__unavailable__"
 
 
 class WorkbenchWindow(QtWidgets.QWidget):
-    BALL_SIZE = 57
-    PANEL_WIDTH = 365
-
     def __init__(self, plugin):
         flags = (QtCore.Qt.WindowType.Tool | QtCore.Qt.WindowType.FramelessWindowHint
                  | QtCore.Qt.WindowType.WindowStaysOnTopHint)
-        # No Qt owner window: the ball stays available while the main window
-        # is minimized. The plugin explicitly hides and releases it on stop.
         super().__init__(None, flags)
         self.plugin = plugin
         self.setWindowTitle("快捷工作台")
+        self.setAccessibleName("快捷工作台 · 拖拽操作")
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAcceptDrops(True)
+        self.setCursor(QtCore.Qt.CursorShape.OpenHandCursor)
         self.anchor = None
-        self.hot = False
+        self.orbit = None
         self.files = ()
+        self.visible_actions = ()
+        self.active_action = None
+        self.hover_choice = None
         self.paths = []
-        self.busy = False
-        self.expanded = False
+        self.busy = self.dragging = False
+        self.message = ""
+        self._brief = ""
+        self._press = None
+        self._moved = False
+        self._leave_timer = QtCore.QTimer(self)
+        self._leave_timer.setSingleShot(True)
+        self._leave_timer.setInterval(145)
+        self._leave_timer.timeout.connect(self._end_drag)
+        self._status_timer = QtCore.QTimer(self)
+        self._status_timer.setSingleShot(True)
+        self._status_timer.setInterval(3200)
+        self._status_timer.timeout.connect(self._dismiss_status)
+        self._motion = self._animation(170)
+        self._cut = self._animation(650)
+        self._axis = "horizontal"
+        self.setToolTip("拖住文件碰到小球，沿展开的选项移动，最后在目标上松手。")
 
-        self.ball = _Ball(self)
-        self.ball.setAccessibleName("快捷工作台悬浮球")
-        self.ball.setToolTip("把文件拖到这里，或单击打开；可拖动位置，右键可隐藏。")
-        self.ball.clicked.connect(self.show_panel)
-        self.panel = QtWidgets.QFrame(self)
-        self.panel.setObjectName("quickWorkbenchPanel")
-        layout = QtWidgets.QVBoxLayout(self.panel)
-        layout.setContentsMargins(12, 9, 12, 11)
-        layout.setSpacing(6)
+    def _animation(self, duration):
+        animation = QtCore.QVariantAnimation(self)
+        animation.setStartValue(0.0)
+        animation.setEndValue(1.0)
+        animation.setDuration(duration)
+        animation.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+        animation.valueChanged.connect(lambda _: self.update())
+        return animation
 
-        header = QtWidgets.QHBoxLayout()
-        grip = _MoveSurface(self)
-        grip.setParent(self.panel)
-        grip_layout = QtWidgets.QHBoxLayout(grip)
-        grip_layout.setContentsMargins(0, 0, 0, 0)
-        title = self._label("快捷工作台", grip)
-        title.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        font = title.font()
-        font.setBold(True)
-        title.setFont(font)
-        grip_layout.addWidget(title)
-        header.addWidget(grip, 1)
-        fold = QtWidgets.QToolButton(self.panel)
-        fold.setText("折叠")
-        fold.clicked.connect(self.show_ball)
-        header.addWidget(fold)
-        hide = QtWidgets.QToolButton(self.panel)
-        hide.setText("隐藏")
-        hide.clicked.connect(lambda: plugin.set_visible(False))
-        header.addWidget(hide)
-        layout.addLayout(header)
+    def _screen(self, point=None):
+        at = point if point is not None else self.anchor
+        return (QtGui.QGuiApplication.screenAt(at) if at is not None else None) or QtGui.QGuiApplication.primaryScreen()
 
-        inputs = QtWidgets.QHBoxLayout()
-        self.selection = self._label("把文件拖到这里", self.panel)
-        self.selection.setWordWrap(True)
-        inputs.addWidget(self.selection, 1)
-        browse = QtWidgets.QPushButton("选文件…", self.panel)
-        browse.clicked.connect(self._browse)
-        inputs.addWidget(browse)
-        layout.addLayout(inputs)
-
-        self.no_action = self._label("", self.panel)
-        self.no_action.setWordWrap(True)
-        layout.addWidget(self.no_action)
-        self.controls = {}
-        for operation in plugin.operations.values():
-            card = QtWidgets.QGroupBox(operation.title, self.panel)
-            body = QtWidgets.QVBoxLayout(card)
-            hint = self._label(operation.description, card)
-            hint.setWordWrap(True)
-            body.addWidget(hint)
-            row = QtWidgets.QHBoxLayout()
-            choice = QtWidgets.QComboBox(card)
-            for label, _options in operation.choices:
-                choice.addItem(label)
-            if operation.choices:
-                row.addWidget(choice, 1)
-            else:
-                choice.hide()
-            run = QtWidgets.QPushButton(operation.run_label, card)
-            run.clicked.connect(lambda _=False, key=operation.key: self._run(key))
-            row.addWidget(run)
-            body.addLayout(row)
-            layout.addWidget(card)
-            self.controls[operation.key] = (card, choice, run)
-
-        self.cut = _CutAnimation(self.panel)
-        layout.addWidget(self.cut)
-        self.status = self._label("", self.panel)
-        self.status.setWordWrap(True)
-        self.status.setMinimumHeight(27)
-        layout.addWidget(self.status)
-        self.open_output = QtWidgets.QPushButton("打开成品目录", self.panel)
-        self.open_output.clicked.connect(self._open_output)
-        self.open_output.hide()
-        layout.addWidget(self.open_output)
-        self.panel.hide()
-        self._render_actions()
-        self._set_hot(False)
-
-    @staticmethod
-    def _label(text, parent):
-        label = QtWidgets.QLabel(text, parent)
-        label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
-        return label
-
-    def move_on_screen(self, position, screen_point=None):
-        screen = QtGui.QGuiApplication.screenAt(screen_point or position) or self.screen()
-        if screen is not None:
-            area = screen.availableGeometry()
-            position = QtCore.QPoint(max(area.left(), min(position.x(), area.right() - self.width() + 1)),
-                                     max(area.top(), min(position.y(), area.bottom() - self.height() + 1)))
-        self.move(position)
-
-    def _default_anchor(self):
-        area = self.screen().availableGeometry()
-        return area.bottomRight() - QtCore.QPoint(self.BALL_SIZE + 23, self.BALL_SIZE + 95)
+    def _place(self, point, screen_point=None):
+        area = self._screen(screen_point if screen_point is not None else point).availableGeometry()
+        offset = RADIUS + PADDING
+        self.anchor = QtCore.QPoint(max(area.left() + offset, min(point.x(), area.right() - offset)),
+                                    max(area.top() + offset, min(point.y(), area.bottom() - offset)))
+        self._relayout()
 
     def show_ball(self):
-        self.expanded = False
-        self.panel.hide()
-        self.ball.show()
-        self.setFixedSize(self.BALL_SIZE, self.BALL_SIZE)
         if self.anchor is None:
-            self.anchor = self._default_anchor()
-        self.move_on_screen(self.anchor)
+            self.anchor = self._screen().availableGeometry().bottomRight() - QtCore.QPoint(44, 132)
+        self._place(self.anchor)
         self.show()
         self.raise_()
 
-    def show_panel(self):
-        if not self.expanded:
-            self.anchor = self.pos()
-        self.expanded = True
-        self.ball.hide()
-        self.panel.show()
-        self._fit_panel()
-        self.show()
-        self.raise_()
+    def _relayout(self):
+        if self.anchor is None:
+            return
+        if self.dragging:
+            specs = [(key, self.plugin.operations[key].choices) for key in self.visible_actions]
+            if not specs:
+                specs = [(_UNAVAILABLE, ())]
+        else:
+            specs = [(_STATUS, ())] if self._brief else []
+        # Allocate both levels once at drag-enter; only the paint changes as
+        # the pointer navigates. The ball itself never moves or loses its HWND.
+        self.orbit = layout_orbit(self.anchor, self._screen().availableGeometry(), specs)
+        self.setGeometry(self.orbit.bounds)
+        self.update()
 
-    def _fit_panel(self):
-        if self.expanded:
-            self.panel.resize(self.PANEL_WIDTH, self.panel.height())
-            self.panel.layout().activate()
-            height = self.panel.layout().totalHeightForWidth(self.PANEL_WIDTH)
-            if height < 0:
-                height = self.panel.sizeHint().height()
-            self.setFixedSize(self.PANEL_WIDTH, max(115, height))
-            self.move_on_screen(self.pos())
+    def _animate_menu(self):
+        self._motion.stop()
+        self._motion.start()
 
-    def resizeEvent(self, event):
-        self.ball.setGeometry(self.rect())
-        self.panel.setGeometry(self.rect())
-        super().resizeEvent(event)
+    def _start_drag(self, files):
+        self._leave_timer.stop()
+        self.dragging = True
+        self.files = files
+        self.active_action = self.hover_choice = None
+        self.visible_actions = tuple(key for key, operation in self.plugin.operations.items()
+                                     if not self.busy and any(operation.matches(path) for path in files))
+        self._relayout()
+        self._animate_menu()
 
-    def closeEvent(self, event):
-        self.plugin.set_visible(False)
-        event.ignore()
+    def _end_drag(self):
+        self._leave_timer.stop()
+        if self.dragging:
+            self.dragging = False
+            self.files = self.visible_actions = ()
+            self.active_action = self.hover_choice = None
+            self._relayout()
 
     @staticmethod
-    def _local_urls(event):
-        return [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile() and url.toLocalFile()]
+    def _local_files(event):
+        return tuple(dict.fromkeys(url.toLocalFile() for url in event.mimeData().urls()
+                                   if url.isLocalFile() and url.toLocalFile()))
 
-    def _set_hot(self, hot):
-        self.hot = hot
-        edge = "#11AE8C" if hot else "palette(mid)"
-        self.panel.setStyleSheet(f"#quickWorkbenchPanel {{background: palette(window); border: 2px solid {edge}; border-radius: 11px;}}")
-        self.ball.update()
+    def _global(self, event):
+        return QtCore.QPointF(self.pos()) + event.position()
+
+    def _track(self, point):
+        previous = self.active_action, self.hover_choice
+        self.hover_choice = None
+        if self.orbit.ball.contains(point):
+            self.active_action = None
+        else:
+            for key in self.visible_actions:
+                if self.orbit.actions[key].contains(point):
+                    self.active_action = key
+                    break
+            if self.active_action is not None:
+                for index, rect in enumerate(self.orbit.choices[self.active_action]):
+                    if rect.contains(point):
+                        self.hover_choice = index
+                        break
+        if previous[0] != self.active_action:
+            self._animate_menu()
+        elif previous[1] != self.hover_choice:
+            self.update()
 
     def dragEnterEvent(self, event):
-        if event.possibleActions() & QtCore.Qt.DropAction.CopyAction and self._local_urls(event):
-            self._set_hot(True)
-            event.setDropAction(QtCore.Qt.DropAction.CopyAction)
+        point = self._global(event)
+        files = self._local_files(event)
+        if files and event.possibleActions() & _COPY:
+            self._leave_timer.stop()
+            if not self.dragging or self.files != files:
+                self._start_drag(files)
+            self._track(point)
+            event.setDropAction(_COPY)
             event.accept()
         else:
             event.ignore()
 
     def dragMoveEvent(self, event):
-        if self.hot and event.possibleActions() & QtCore.Qt.DropAction.CopyAction:
-            event.setDropAction(QtCore.Qt.DropAction.CopyAction)
+        if self.dragging and event.possibleActions() & _COPY:
+            self._leave_timer.stop()
+            self._track(self._global(event))
+            event.setDropAction(_COPY)
             event.accept()
         else:
             event.ignore()
 
     def dragLeaveEvent(self, event):
-        self._set_hot(False)
+        # Windows can deliver a leave/re-enter during the one initial native
+        # resize. Grace keeps that handoff and quick diagonal moves continuous.
+        if self.dragging:
+            self._leave_timer.start()
         event.accept()
 
     def dropEvent(self, event):
-        self._set_hot(False)
-        paths = self._local_urls(event)
-        if paths and event.possibleActions() & QtCore.Qt.DropAction.CopyAction:
-            self.set_files(paths)
-            self.show_panel()
-            event.setDropAction(QtCore.Qt.DropAction.CopyAction)
+        if not self.dragging or not event.possibleActions() & _COPY:
+            self._end_drag()
+            event.ignore()
+            return
+        self._track(self._global(event))
+        key, choice, files = self.active_action, self.hover_choice, self.files
+        selected = self.plugin.operations.get(key)
+        direct = selected and not selected.choices and self.orbit.actions[key].contains(self._global(event))
+        self._end_drag()
+        if selected and (choice is not None or direct) and self._run(key, files, choice or 0):
+            event.setDropAction(_COPY)
             event.accept()
         else:
             event.ignore()
 
-    def _browse(self):
-        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "选择要处理的文件",
-                                                       str(Path(self.files[0]).parent) if self.files else "")
-        if paths:
-            self.set_files(paths)
+    def _run(self, key, files, choice):
+        if not self.plugin.start_operation(key, files, choice):
+            return False
+        settings = self.plugin.operations[key].choices
+        if key == "image_split" and settings and self.plugin.settings["animate"]:
+            self._axis = settings[choice][1]["axis"]
+            self._cut.stop()
+            self._cut.start()
+        return True
 
-    def set_files(self, paths):
-        self.files = tuple(dict.fromkeys(str(Path(path)) for path in paths if Path(path).is_absolute()))
-        if not self.busy:
-            self.cut.animation.stop()
-            self.cut.hide()
-            self.set_status("")
-        self._render_actions()
-        self._fit_panel()
-
-    def _render_actions(self):
-        count = len(self.files)
-        short_names = [Path(file).name for file in self.files[:2]]
-        names = "、".join(name if len(name) <= 22 else name[:21] + "…" for name in short_names)
-        self.selection.setText(f"{count} 个文件 · {names}" + (" 等" if count > 2 else "") if count else "把文件拖到这里")
-        self.selection.setToolTip("\n".join(short_names))
-        available = False
-        for key, (card, _choice, run) in self.controls.items():
-            compatible = sum(self.plugin.operations[key].matches(path) for path in self.files)
-            card.setVisible(bool(compatible))
-            run.setEnabled(not self.busy and bool(compatible))
-            run.setText(self.plugin.operations[key].run_label + (f" · {compatible} 张" if key == "image_split" and compatible > 1 else ""))
-            available |= bool(compatible)
-        self.no_action.setVisible(not available)
-        self.no_action.setText("这些文件暂时没有可用功能，原文件未修改。" if count else "支持拖入或选择文件，工作台会按文件类型列出功能。")
-
-    def _run(self, key):
-        _card, choice, _run = self.controls[key]
-        selected = max(0, choice.currentIndex())
-        if self.plugin.start_operation(key, self.files, selected) and key == "image_split" and self.plugin.settings["animate"]:
-            self.cut.play(self.plugin.operations[key].choices[selected][1]["axis"])
-            self._fit_panel()
+    def _dismiss_status(self):
+        self._brief = ""
+        if not self.dragging:
+            self._relayout()
 
     def set_busy(self, busy):
         self.busy = busy
-        self._render_actions()
+        self.update()
 
-    def set_status(self, message):
-        self.status.setText(message)
-        self._fit_panel()
+    def set_status(self, message, *, brief=None):
+        self.message = message
+        self._brief = brief or message
+        self.setToolTip(message)
+        self._status_timer.start()
+        if not self.dragging:
+            self._relayout()
 
     def show_result(self, result):
         self.paths = result["paths"]
         failures = result["failures"]
-        self.status.setToolTip("\n".join(failures))
-        note = ("\n" + failures[0][:120]) if failures else ""
-        self.open_output.setVisible(bool(self.paths))
-        self.set_status(result["summary"] + note)
+        brief = ("部分未完成" if failures and self.paths else "未完成") if failures else "切割完成" if result.get("completed") else "处理完成"
+        self.set_status(result["summary"] + ("\n" + "\n".join(failures[:3]) if failures else ""), brief=brief)
+
+    def hideEvent(self, event):
+        self._end_drag()
+        super().hideEvent(event)
+
+    def closeEvent(self, event):
+        self.plugin.set_visible(False)
+        event.ignore()
+
+    def mousePressEvent(self, event):
+        if self.orbit and self.orbit.ball.contains(self._global(event)) and event.button() == QtCore.Qt.MouseButton.LeftButton:
+            self._press = event.globalPosition().toPoint(), QtCore.QPoint(self.anchor)
+            self._moved = False
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._press and event.buttons() & QtCore.Qt.MouseButton.LeftButton:
+            origin, anchor = self._press
+            here = event.globalPosition().toPoint()
+            diff = here - origin
+            if self._moved or diff.manhattanLength() >= QtWidgets.QApplication.startDragDistance():
+                self._moved = True
+                self._place(anchor + diff, here)
+            event.accept()
+        else:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._press and event.button() == QtCore.Qt.MouseButton.LeftButton:
+            self._press = None
+            if not self._moved:
+                self.set_status("拖住文件 → 经过功能 → 在方向上松手", brief="拖入文件")
+            event.accept()
+        else:
+            super().mouseReleaseEvent(event)
+
+    def contextMenuEvent(self, event):
+        menu = QtWidgets.QMenu(self)
+        menu.addAction("选择文件…", self._browse).setEnabled(not self.busy)
+        if self.paths:
+            menu.addAction("打开上次成品目录", self._open_output)
+        menu.addAction("隐藏悬浮球", lambda: self.plugin.set_visible(False))
+        menu.exec(event.globalPos())
+
+    def _browse(self):
+        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "选择要处理的文件")
+        if not paths:
+            return
+        menu = QtWidgets.QMenu(self)
+        for key, operation in self.plugin.operations.items():
+            if not any(operation.matches(path) for path in paths):
+                continue
+            if operation.choices:
+                submenu = menu.addMenu(operation.title)
+                for index, (label, _choices) in enumerate(operation.choices):
+                    submenu.addAction(label, lambda _checked=False, key=key, index=index: self._run(key, paths, index))
+            else:
+                menu.addAction(operation.title, lambda _checked=False, key=key: self._run(key, paths, 0))
+        if menu.isEmpty():
+            self.set_status("这些文件暂时没有可用功能。", brief="暂无可用功能")
+        else:
+            menu.exec(self.anchor)
 
     def _open_output(self):
-        if self.paths:
-            QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(Path(self.paths[0]).parent)))
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(Path(self.paths[0]).parent)))
+
+    @staticmethod
+    def _ink(painter, color, width=1.0):
+        painter.setPen(QtGui.QPen(QtGui.QColor(color), width, QtCore.Qt.PenStyle.SolidLine,
+                                  QtCore.Qt.PenCapStyle.RoundCap, QtCore.Qt.PenJoinStyle.RoundJoin))
+
+    def _rail(self, painter, parent, child, active):
+        path = connector(parent, child, self.orbit.direction)
+        # The painted stroke forms a continuous native drop hit surface.
+        self._ink(painter, "#700B2135", 23)
+        painter.drawPath(path)
+        self._ink(painter, "#AA5FEBE0" if active else "#956882A7", 1.4)
+        painter.drawPath(path)
+
+    def _chip(self, painter, rect, text, icon="", *, active=False, muted=False):
+        center = rect.center()
+        radius = rect.height() / 2
+        painter.setPen(QtCore.Qt.PenStyle.NoPen)
+        painter.setBrush(QtGui.QColor("#384DDEDB" if active else "#1D408795"))
+        painter.drawRoundedRect(rect.adjusted(-3, -3, 3, 3), radius + 3, radius + 3)
+        fill = QtGui.QLinearGradient(rect.topLeft(), rect.bottomLeft())
+        fill.setColorAt(0, QtGui.QColor("#233D51" if active else "#1B3047"))
+        fill.setColorAt(1, QtGui.QColor("#0D312F" if active else "#101A2C"))
+        painter.setBrush(fill)
+        self._ink(painter, "#69F7D7" if active else "#527185", 1.25)
+        painter.drawRoundedRect(rect, radius, radius)
+        gutter = 10
+        if icon and rect.width() > 72:
+            point = QtCore.QPointF(rect.left() + 18, center.y())
+            self._ink(painter, "#7CF3DF" if not muted else "#8CA4B9", 1.35)
+            painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+            mini = QtCore.QRectF(point.x() - 7, point.y() - 6, 14, 12)
+            painter.drawRoundedRect(mini, 2, 2)
+            if icon == "horizontal":
+                painter.drawLine(QtCore.QPointF(point.x(), mini.top() - 2), QtCore.QPointF(point.x(), mini.bottom() + 2))
+            elif icon == "vertical":
+                painter.drawLine(QtCore.QPointF(mini.left() - 2, point.y()), QtCore.QPointF(mini.right() + 2, point.y()))
+            else:
+                painter.drawLine(QtCore.QPointF(mini.left() + 2, mini.bottom() - 2),
+                                  QtCore.QPointF(point.x(), mini.top() + 3))
+                painter.drawLine(QtCore.QPointF(point.x(), mini.top() + 3),
+                                  QtCore.QPointF(mini.right() - 2, mini.bottom() - 2))
+            gutter = 32
+        font = painter.font()
+        font.setFamilies(["Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", font.family()])
+        font.setPixelSize(14)
+        font.setBold(active)
+        painter.setFont(font)
+        self._ink(painter, "#ADC2D5" if muted else "#EBF8FF")
+        target = rect.adjusted(gutter, 0, -8, 0)
+        label = painter.fontMetrics().elidedText(text, QtCore.Qt.TextElideMode.ElideRight, max(0, round(target.width())))
+        painter.drawText(target, QtCore.Qt.AlignmentFlag.AlignVCenter | QtCore.Qt.AlignmentFlag.AlignLeft, label)
+
+    def _ball(self, painter, rect):
+        center = rect.center()
+        for offset, color in ((7, "#154DF2D8"), (4, "#244DF2D8")):
+            painter.setPen(QtCore.Qt.PenStyle.NoPen)
+            painter.setBrush(QtGui.QColor(color))
+            painter.drawEllipse(rect.adjusted(-offset, -offset, offset, offset))
+        gradient = QtGui.QRadialGradient(QtCore.QPointF(center.x() - 8, center.y() - 10), 47)
+        gradient.setColorAt(0, QtGui.QColor("#255767" if self.dragging else "#233D57"))
+        gradient.setColorAt(1, QtGui.QColor("#071021"))
+        painter.setBrush(gradient)
+        self._ink(painter, "#6BFFE2" if self.dragging else "#57989C", 1.5)
+        painter.drawEllipse(rect)
+        ring = rect.adjusted(4, 4, -4, -4)
+        painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+        self._ink(painter, "#BA53F5D7", 1.5)
+        painter.drawArc(ring, 18 * 16, 106 * 16)
+        self._ink(painter, "#C18796FF", 1.25)
+        painter.drawArc(ring, 206 * 16, 82 * 16)
+        if self._cut.state() == QtCore.QAbstractAnimation.State.Running:
+            self._saw(painter, center, float(self._cut.currentValue() or 0))
+            return
+        self._ink(painter, "#E2FFF7", 1.8)
+        x, y = center.x(), center.y()
+        points = [QtCore.QPointF(x + dx, y + dy) for dx, dy in ((-11, 0), (0, -8), (11, 0), (0, 8), (-11, 0))]
+        painter.drawPolyline(QtGui.QPolygonF(points))
+        painter.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x - 9, y + 6), QtCore.QPointF(x, y + 12), QtCore.QPointF(x + 9, y + 6)]))
+        painter.setBrush(QtGui.QColor("#76FFE1"))
+        painter.drawEllipse(QtCore.QPointF(x, y - 1), 2.2, 2.2)
+
+    def _saw(self, painter, center, phase):
+        painter.save()
+        painter.translate(center)
+        if self._axis == "vertical":
+            painter.rotate(90)
+        shift = max(0.0, (phase - .70) / .30) * 3.5
+        self._ink(painter, "#A7FFF0", 1)
+        painter.setBrush(QtGui.QColor("#438E85"))
+        for side in (-1, 1):
+            painter.drawRoundedRect(QtCore.QRectF((-10 if side < 0 else 0) + side * shift, -9, 10, 18), 2, 2)
+        if phase < .95:
+            y = -11 + min(1.0, phase / .82) * 22
+            polygon = []
+            for index in range(22):
+                angle = index * math.tau / 22 + phase * math.tau * 2
+                r = 5.7 if index % 2 else 7.4
+                polygon.append(QtCore.QPointF(math.cos(angle) * r, y + math.sin(angle) * r))
+            painter.setBrush(QtGui.QColor("#E6F0FF"))
+            self._ink(painter, "#466682")
+            painter.drawPolygon(QtGui.QPolygonF(polygon))
+            painter.drawEllipse(QtCore.QPointF(0, y), 1.5, 1.5)
+        painter.restore()
+
+    def paintEvent(self, _event):
+        if self.orbit is None:
+            return
+        painter = QtGui.QPainter(self)
+        painter.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_Source)
+        painter.fillRect(self.rect(), QtCore.Qt.GlobalColor.transparent)
+        painter.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_SourceOver)
+        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        painter.translate(-self.x(), -self.y())
+        orbit = self.orbit
+        fade = float(self._motion.currentValue() or 0) if self._motion.state() == QtCore.QAbstractAnimation.State.Running else 1.0
+        if self.dragging:
+            if self.active_action is not None:
+                rect = orbit.actions[self.active_action]
+                for child in orbit.choices[self.active_action]:
+                    self._rail(painter, rect, child, True)
+            for key, rect in orbit.actions.items():
+                self._rail(painter, orbit.ball, rect, key == self.active_action)
+            for key, rect in orbit.actions.items():
+                if key == _UNAVAILABLE:
+                    self._chip(painter, rect, "处理中，请稍候" if self.busy else "此格式暂无操作", muted=True)
+                else:
+                    self._chip(painter, rect, self.plugin.operations[key].title, "image" if key == "image_split" else "",
+                               active=key == self.active_action)
+            if self.active_action is not None:
+                painter.setOpacity(0.56 + 0.44 * fade)
+                operation = self.plugin.operations[self.active_action]
+                for i, ((label, values), child) in enumerate(zip(operation.choices, orbit.choices[self.active_action])):
+                    if self.active_action == "image_split" and child.width() < 105:
+                        label = "左右" if values.get("axis") == "horizontal" else "上下"
+                    self._chip(painter, child, label, values.get("axis", ""), active=i == self.hover_choice)
+                painter.setOpacity(1)
+        elif _STATUS in orbit.actions:
+            self._rail(painter, orbit.ball, orbit.actions[_STATUS], True)
+            self._chip(painter, orbit.actions[_STATUS], self._brief, muted=True)
+        self._ball(painter, orbit.ball)
+        painter.end()

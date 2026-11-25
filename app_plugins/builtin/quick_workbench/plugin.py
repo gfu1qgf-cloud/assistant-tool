@@ -122,14 +122,14 @@ class QuickWorkbenchPlugin:
                 resources={directory_resource(parent) for parent in {Path(path).parent for path in paths}},
             )
         except (OSError, RuntimeError, ValueError) as error:
-            self.window.set_status(f"未开始：{error}")
+            self.window.set_status(f"未开始：{error}", brief="未开始")
             return False
         self._result_seen = False
         self.handle.completed.connect(self._completed)
         self.handle.failed.connect(self._failed)
         self.handle.finished.connect(self._finished)
         self.window.set_busy(True)
-        self.window.set_status(f"已交给后台处理 {len(paths)} 个文件…")
+        self.window.set_status(f"已交给后台处理 {len(paths)} 个文件…", brief="正在处理…")
         return True
 
     def _completed(self, result):
@@ -141,7 +141,7 @@ class QuickWorkbenchPlugin:
 
     def _failed(self, message):
         if not self._result_seen and self.window is not None:
-            self.window.set_status(f"未完成：{message}；原文件未修改。")
+            self.window.set_status(f"未完成：{message}；原文件未修改。", brief="未完成")
 
     def _finished(self):
         self.handle = None

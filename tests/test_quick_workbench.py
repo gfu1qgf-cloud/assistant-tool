@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from app_plugins.builtin.quick_workbench.images import run_image_split, split_image
+from app_plugins.builtin.quick_workbench.orbit import layout_orbit
 from app_plugins.builtin.quick_workbench.plugin import CONFIG_KEY, FileOperation, QuickWorkbenchPlugin, QuickWorkbenchSettings
 from model.BackgroundTasks import BackgroundTaskManager, BackgroundTaskResultError, TaskRunContext
 from qt_compat import QtCore, QtGui, QtTest, QtWidgets
@@ -132,63 +133,107 @@ class WorkbenchQtTests(unittest.TestCase):
             QtTest.QTest.qWait(10)
         self.assertTrue(self.manager.is_settled())
 
-    def _drop(self, url):
+    def _begin(self, *urls):
         window = self.plugin.window
-        mime = QtCore.QMimeData()
-        mime.setUrls([url])
+        self.mime = QtCore.QMimeData()
+        self.mime.setUrls(urls)
+        return self._send(QtGui.QDragEnterEvent, QtCore.QPointF(window.anchor))
+
+    def _send(self, event_type, global_point):
+        window = self.plugin.window
         actions = QtCore.Qt.DropAction.CopyAction | QtCore.Qt.DropAction.MoveAction
-        point = QtCore.QPoint(25, 25)
+        point = global_point - QtCore.QPointF(window.pos())
         mouse, keys = QtCore.Qt.MouseButton.LeftButton, QtCore.Qt.KeyboardModifier.NoModifier
-        enter = QtGui.QDragEnterEvent(point, actions, mime, mouse, keys)
-        self.app.sendEvent(window, enter)
-        if enter.isAccepted():
-            self.assertTrue(window.hot)
-            drop = QtGui.QDropEvent(QtCore.QPointF(point), actions, mime, mouse, keys)
-            self.app.sendEvent(window, drop)
-            return drop.isAccepted(), drop.dropAction()
-        return False, None
+        if event_type is not QtGui.QDropEvent:
+            point = point.toPoint()
+        event = event_type(point, actions, self.mime, mouse, keys)
+        self.app.sendEvent(window, event)
+        return event
 
     def test_registry_filters_dropped_files_and_cut_animation_plays(self):
         self.assertIsNone(self.plugin.window)
         self.plugin.set_visible(True)
         window = self.plugin.window
-        self.assertFalse(window.expanded)
+        self.assertFalse(window.dragging)
         self.assertTrue(window.isWindow())
         self.assertTrue(window.windowFlags() & QtCore.Qt.WindowType.WindowStaysOnTopHint)
-        self.assertEqual(self._drop(QtCore.QUrl("https://example.invalid/image.png")), (False, None))
-        self.assertEqual(self._drop(QtCore.QUrl.fromLocalFile(str(self.source))),
-                         (True, QtCore.Qt.DropAction.CopyAction))
-        self.assertTrue(window.expanded)
-        self.assertTrue(window.controls["image_split"][0].isVisible())
-        self.assertFalse(window.controls["future"][0].isVisible())
-        window.controls["image_split"][2].click()
-        self.assertTrue(window.cut.isVisible())
-        self.assertEqual(window.cut.axis, "horizontal")
-        QtTest.QTest.qWait(35)
-        self.assertFalse(window.cut.grab().isNull())
+        self.assertFalse(self._begin(QtCore.QUrl("https://example.invalid/image.png")).isAccepted())
+        self.assertTrue(self._begin(QtCore.QUrl.fromLocalFile(str(self.source))).isAccepted())
+        self.assertTrue(window.dragging)
+        self.assertEqual(window.visible_actions, ("image_split",))
+        self.assertIsNone(window.active_action)
+        anchor, native_geometry = QtCore.QPoint(window.anchor), window.geometry()
+        self.assertIsNone(self.plugin.handle)
+        chip = window.orbit.actions["image_split"]
+        self.assertTrue(self._send(QtGui.QDragMoveEvent, chip.center()).isAccepted())
+        self.assertEqual(window.active_action, "image_split")
+        self.assertEqual(window.geometry(), native_geometry)
+        self.assertEqual(window.orbit.ball.center().toPoint(), anchor)
+        direction = window.orbit.choices["image_split"][0]
+        self.assertTrue(self._send(QtGui.QDragMoveEvent, direction.center()).isAccepted())
+        self.assertEqual(window.hover_choice, 0)
+        self.assertEqual(window.geometry(), native_geometry)
+        self.assertIsNone(self.plugin.handle)
+        self.assertFalse(window.grab().isNull())
+        event = self._send(QtGui.QDropEvent, direction.center())
+        self.assertTrue(event.isAccepted())
+        self.assertEqual(event.dropAction(), QtCore.Qt.DropAction.CopyAction)
+        self.assertFalse(window.dragging)
+        self.assertEqual(window._axis, "horizontal")
+        self.assertEqual(window._cut.state(), QtCore.QAbstractAnimation.State.Running)
         self._settle()
         self.assertTrue((self.source.parent / "image_左.png").is_file())
-        self.assertTrue(window.open_output.isVisible())
+        self.assertEqual(len(window.paths), 2)
         video = self.source.with_suffix(".mp4")
-        self.assertTrue(self._drop(QtCore.QUrl.fromLocalFile(str(video)))[0])
-        self.assertFalse(window.controls["image_split"][0].isVisible())
-        self.assertTrue(window.controls["future"][0].isVisible())
-        self.assertFalse(window.cut.isVisible())
+        self.assertTrue(self._begin(QtCore.QUrl.fromLocalFile(str(video))).isAccepted())
+        self.assertEqual(window.visible_actions, ("future",))
 
     def test_hiding_float_does_not_cancel_and_animation_can_be_disabled(self):
         self.config[CONFIG_KEY] = {"show_at_start": False, "animate": False}
         self.plugin.apply_settings(self.config)
         self.plugin.set_visible(True)
-        self._drop(QtCore.QUrl.fromLocalFile(str(self.source)))
         window = self.plugin.window
-        window.controls["image_split"][1].setCurrentIndex(1)
-        window.controls["image_split"][2].click()
-        self.assertFalse(window.cut.isVisible())
+        self._begin(QtCore.QUrl.fromLocalFile(str(self.source)))
+        self._send(QtGui.QDragMoveEvent, window.orbit.actions["image_split"].center())
+        self.assertTrue(self._send(QtGui.QDropEvent, window.orbit.choices["image_split"][1].center()).isAccepted())
+        self.assertEqual(window._cut.state(), QtCore.QAbstractAnimation.State.Stopped)
         self.plugin.set_visible(False)
         self._settle()
         self.assertFalse(window.isVisible())
         self.assertTrue((self.source.parent / "image_上.png").is_file())
         self.context.notify.assert_called_once()
+
+    def test_drop_at_first_level_or_away_never_executes_and_leave_collapses(self):
+        self.plugin.set_visible(True)
+        window = self.plugin.window
+        url = QtCore.QUrl.fromLocalFile(str(self.source))
+        self.assertTrue(self._begin(url).isAccepted())
+        self.assertFalse(self._send(QtGui.QDropEvent, QtCore.QPointF(window.anchor)).isAccepted())
+        self.assertFalse(window.dragging)
+        self.assertTrue(self._begin(url).isAccepted())
+        self.assertFalse(self._send(QtGui.QDropEvent, window.orbit.actions["image_split"].center()).isAccepted())
+        self.assertIsNone(self.plugin.handle)
+        self.assertTrue(self._begin(url).isAccepted())
+        self.app.sendEvent(window, QtGui.QDragLeaveEvent())
+        QtTest.QTest.qWait(230)
+        self.assertFalse(window.dragging)
+        self.assertEqual(window.orbit.actions, {})
+        self.assertEqual(list(self.source.parent.iterdir()), [self.source])
+
+    def test_reenter_keeps_open_branch_and_uses_one_surface(self):
+        self.plugin.set_visible(True)
+        window = self.plugin.window
+        self._begin(QtCore.QUrl.fromLocalFile(str(self.source)))
+        initial_handle = window.winId()
+        self._send(QtGui.QDragMoveEvent, window.orbit.actions["image_split"].center())
+        choice = window.orbit.choices["image_split"][1]
+        self.app.sendEvent(window, QtGui.QDragLeaveEvent())
+        self.assertTrue(self._send(QtGui.QDragEnterEvent, choice.center()).isAccepted())
+        self.assertEqual(window.hover_choice, 1)
+        self.assertEqual(window.winId(), initial_handle)
+        self.assertTrue(self._send(QtGui.QDropEvent, choice.center()).isAccepted())
+        self._settle()
+        self.assertTrue((self.source.parent / "image_下.png").is_file())
 
     def test_plugin_settings_restore_visibility_and_animation_preferences(self):
         settings = QuickWorkbenchSettings()
@@ -201,3 +246,16 @@ class WorkbenchQtTests(unittest.TestCase):
         self.assertTrue(self.plugin.window.isVisible())
         self.assertFalse(self.plugin.settings["animate"])
         settings.widget.close()
+
+    def test_layout_expands_toward_the_available_side_and_stays_on_screen(self):
+        area = QtCore.QRect(-1000, -140, 750, 470)
+        operations = [("image_split", (0, 1)), ("video", ())]
+        for xy, direction in (((-964, -102), 1), ((-287, 292), -1)):
+            with self.subTest(xy=xy):
+                point = QtCore.QPoint(*xy)
+                orbit = layout_orbit(point, area, operations)
+                self.assertEqual(orbit.direction, direction)
+                self.assertEqual(orbit.ball.center().toPoint(), point)
+                self.assertTrue(area.contains(orbit.bounds))
+                for rect in orbit.choices["image_split"]:
+                    self.assertFalse(rect.intersects(orbit.actions["image_split"]))
