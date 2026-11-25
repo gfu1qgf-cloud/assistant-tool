@@ -32,7 +32,8 @@ def material_operation(store, payload, progress):
 
 
 def run_material_job(payload, context):
-    store = InventoryStore(payload["state_path"], payload["material_root"])
+    store = InventoryStore(payload["state_path"], payload["material_root"],
+        auto_extract=payload.get("auto_extract", True), archive_canceled=context.is_canceled)
     context.report("准备复制／下载素材", None)
     result = material_operation(store, payload, context.report)
     paths = [result["path"]] if result.get("path") else []

@@ -149,8 +149,10 @@ def inventory_summary(items, now=None):
 
 
 class InventoryStore:
-    def __init__(self, path=None, material_root=None):
+    def __init__(self, path=None, material_root=None, *, auto_extract=True, archive_canceled=None):
         self.path = data_file(path or DEFAULT_INVENTORY_STATE_FILE).path
+        self.auto_extract = auto_extract is not False
+        self.archive_canceled = archive_canceled
         if material_root is None:
             material_root = (
                 DEFAULT_MATERIAL_LIBRARY_ROOT
@@ -925,6 +927,14 @@ class InventoryStore:
                                                                   "*.complete.json"))
                 else:
                     self._link_or_copy(str(downloaded), str(target))
+                if self.auto_extract:
+                    from model.InventoryArchive import finish_download, suffix
+                    archives=(tuple(p for p in target.rglob('*') if p.is_file() and suffix(p))
+                              if target.is_dir() else (target,))
+                    for archive in archives:
+                        out,_unpacked=finish_download(archive,True,log=progress_callback,cancelled=self.archive_canceled)
+                        if archive==target:
+                            target=out
                 duplicate_index.register_tree(target)
             if download_checkpoint is None:
                 data_directory(download_dir).remove()

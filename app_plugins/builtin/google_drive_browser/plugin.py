@@ -15,6 +15,7 @@ class GoogleDriveBrowserPlugin:
         self.context = self.dialog = self.ownership_dialog = self.revoke_dialog = self.audit_dialog = None
         self.clone_dialog = None
         self.sync_dialog = None
+        self.snapshots = self.snapshot_dialog = None
 
     def register(self, context):
         self.context = context
@@ -55,6 +56,21 @@ class GoogleDriveBrowserPlugin:
             tooltip='只读同步：按后缀预下载，其余按需；关闭主程序不停止后台。'))
         from .google_nodes import register_google_nodes
         register_google_nodes(context)
+        from .sheet_snapshots import SnapshotStore, register_nodes
+        self.snapshots=SnapshotStore(context.storage.directory('sheet_snapshots'))
+        register_nodes(context,self.snapshots,self.plugin_id)
+        context.register_command(PluginCommand('sheet_snapshots','表格快照…',lambda _rows:self.open_snapshots(),
+            frozenset({MAIN_MENU}),order=25,submenu=menu,
+            tooltip='明确抓取指定表格区域，锁定用于离线调试；不会写表'))
+
+    def open_snapshots(self):
+        if self.snapshot_dialog is None:
+            from .snapshot_ui import SnapshotDialog
+            self.snapshot_dialog=SnapshotDialog(self.context,self.snapshots,self.context.parent_widget)
+        self.snapshot_dialog.show()
+        self.snapshot_dialog.raise_()
+        self.snapshot_dialog.activateWindow()
+        return self.snapshot_dialog
 
     def open_dialog(self):
         if self.dialog is None:
@@ -112,6 +128,8 @@ class GoogleDriveBrowserPlugin:
     def apply_settings(self, _config): return True
     def can_close(self): return True, ''
     def stop(self):
+        if self.snapshot_dialog is not None:
+            self.snapshot_dialog.stop()
         if self.sync_dialog is not None:
             self.sync_dialog.hide()  # Never stop the independent provider on GUI shutdown.
         if self.clone_dialog is not None:

@@ -106,6 +106,10 @@ class InventorySettingsPage:
         self.sync_interval_spin.setRange(1, 1440)
         self.sync_interval_spin.setSuffix(" 分钟")
         form.addRow("检查间隔：", self.sync_interval_spin)
+        self.extract_archives = QtWidgets.QCheckBox("下载后解压到同名子目录，成功后删除原压缩包",self.widget)
+        self.extract_archives.setChecked(True)
+        self.extract_archives.setToolTip("只处理新下载的库存素材，支持 ZIP 和 TAR 系列；失败或格式不支持时保留原包。")
+        form.addRow("压缩包：",self.extract_archives)
         layout.addLayout(form)
         hint = QtWidgets.QLabel(
             "需要持续同步时，请在素材管理中勾选“持续监视网盘”。"
@@ -133,6 +137,7 @@ class InventorySettingsPage:
         )
         sync = normalize_material_sync_settings(config)
         self.sync_interval_spin.setValue(sync["interval_minutes"])
+        self.extract_archives.setChecked(sync["auto_extract"])
 
     def normalized_hotkey(self):
         return normalize_hotkey_sequence(
@@ -152,6 +157,7 @@ class InventorySettingsPage:
         )
         sync = normalize_material_sync_settings(config)
         sync["interval_minutes"] = self.sync_interval_spin.value()
+        sync["auto_extract"] = self.extract_archives.isChecked()
         update_material_sync_config(config, sync)
 
 
@@ -246,8 +252,8 @@ class InventoryPlugin:
         ))
 
     def start(self):
-        self.store = InventoryStore()
         config = self.context.load_config()
+        self.store = InventoryStore(auto_extract=normalize_material_sync_settings(config)["auto_extract"])
         try:
             self.global_hotkey = normalize_hotkey_sequence(
                 config.get(
@@ -332,6 +338,8 @@ class InventoryPlugin:
             save=False,
         )
         self.material_sync_settings = normalize_material_sync_settings(config)
+        if self.store is not None:
+            self.store.auto_extract = self.material_sync_settings["auto_extract"]
         self._configure_material_sync_timer()
         self.material_tools.apply_settings(config)
         return hotkey_registered
@@ -719,7 +727,7 @@ class InventoryPlugin:
 
     def open_manager(self, material_sources=None, source_label="剪贴板"):
         if self.store is None:
-            self.store = InventoryStore()
+            self.store = InventoryStore(auto_extract=self.material_sync_settings["auto_extract"])
         dialog = self.dialog
         if dialog is None:
             dialog = InventoryManagerDialog(

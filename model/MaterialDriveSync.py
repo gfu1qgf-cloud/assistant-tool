@@ -25,6 +25,7 @@ from model.GoogleDriveHelper import (
     retry_sleep_seconds,
 )
 from model.MaterialDuplicateIndex import MaterialDuplicateIndex
+from model.InventoryArchive import finish_download, suffix as archive_suffix
 from model.MaterialSourceDownloader import (
     GOOGLE_FOLDER_MIME,
     GOOGLE_NATIVE_PREFIX,
@@ -42,6 +43,7 @@ MATERIAL_SYNC_CONFIG_KEYS = {
     "local_dir": "material_drive_sync_local_dir",
     "material_id": "material_drive_sync_material_id",
     "interval_minutes": "material_drive_sync_interval_minutes",
+    "auto_extract": "inventory_auto_extract_archives",
 }
 
 
@@ -67,6 +69,7 @@ def normalize_material_sync_settings(config):
             config.get(MATERIAL_SYNC_CONFIG_KEYS["material_id"], "") or ""
         ).strip(),
         "interval_minutes": max(1, min(1440, interval)),
+        "auto_extract": config.get(MATERIAL_SYNC_CONFIG_KEYS["auto_extract"], True) is not False,
     }
 
 
@@ -397,7 +400,7 @@ def sync_material_drive_folder(
         })
         if not should_download:
             local_path = Path(str(previous.get("local_path") or ""))
-            if local_path.is_file():
+            if local_path.is_file() or (previous.get("archive_directory") is True and local_path.is_dir()):
                 previous["local_status"] = (
                     "duplicate" if previous.get("local_status") == "duplicate" else "present"
                 )
@@ -407,7 +410,9 @@ def sync_material_drive_folder(
             skipped += 1
             continue
         try:
-            if file_id not in force_ids:
+            parts = _download_parts(item)
+            extract = bool(settings["auto_extract"] and parts and archive_suffix(parts[-1]))
+            if file_id not in force_ids and not extract:
                 if duplicate_index is None:
                     duplicate_index = MaterialDuplicateIndex(
                         [local_root, material_root]
@@ -444,7 +449,7 @@ def sync_material_drive_folder(
             else:
                 duplicate = (
                     duplicate_index.find_same_content(target)
-                    if file_id not in force_ids else None
+                    if file_id not in force_ids and not extract else None
                 )
                 if duplicate is not None:
                     data_file(target).unlink()
@@ -461,7 +466,15 @@ def sync_material_drive_folder(
                         )
                     state["files"][file_id] = previous
                     continue
-                if duplicate_index is not None:
+                if extract:
+                    target,extracted=finish_download(target,True,log=progress_callback,cancelled=cancelled)
+                    if extracted:
+                        previous["archive_directory"]=True
+                    else:
+                        previous.pop("archive_directory",None)
+                else:
+                    previous.pop("archive_directory",None)
+                if duplicate_index is not None and target.is_file():
                     duplicate_index.register(target)
                 previous["local_path"] = str(target.resolve())
                 previous["local_status"] = "present"

@@ -1849,6 +1849,7 @@ class InventoryManagerDialog(QtWidgets.QDialog):
             return
         payload = {"state_path": str(self.store.path.resolve()),
             "material_root": str(self.store.material_root.resolve()), "name": thread.name,
+            "auto_extract": self.store.auto_extract,
             "source_paths": [str(path) for path in thread.source_paths], "material_id": thread.material_id,
             "operation": thread.operation, "profile": thread.profile,
             "use_drive_folder_name": thread.use_drive_folder_name}
