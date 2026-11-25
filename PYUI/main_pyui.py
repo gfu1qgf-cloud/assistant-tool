@@ -406,6 +406,7 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
 
         self.task_list = [] #type:list[TaskData]
         self.task_file_drop = TaskFileDropController(self, self.task_table_widget)
+        self.task_pages.page_changed.connect(self.task_file_drop.clear)
 
         self.task_table_widget.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
 
@@ -1207,6 +1208,8 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
 
         # 加载完成后立即标记异常语言，不需要再手动点击检测按钮。
         self.markTaskLanguages(languages)
+        if hasattr(self, 'task_pages'):
+            self.task_pages.set_tasks(self.task_list)
         if hasattr(self, 'plugin_host'): self.plugin_host.refresh_task_badges()
 
     def openTaskDirectoryForRow(self, row, _column):
@@ -1232,7 +1235,12 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         selection_model = self.task_table_widget.selectionModel()
         if selection_model is None:
             return []
-        return sorted({index.row() for index in selection_model.selectedRows()})
+        return sorted({index.row() for index in selection_model.selectedRows()
+                       if not self.task_table_widget.isRowHidden(index.row())})
+
+    def visibleTaskRows(self):
+        table = self.task_table_widget
+        return [row for row in range(min(table.rowCount(), len(self.task_list))) if not table.isRowHidden(row)]
 
     def showTaskContextMenu(self, position):
         index = self.task_table_widget.indexAt(position)

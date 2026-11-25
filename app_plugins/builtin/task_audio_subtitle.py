@@ -819,12 +819,14 @@ class TaskAudioSubtitlePlugin:
             self.start_subtitles(rows, dialog.values())
 
     def generate_all_audio(self, use_task_name=False, with_subtitles=True):
-        rows = range(len(getattr(self.parent, "task_list", []) or []))
-        self.start_audio(rows, with_subtitles, use_task_name)
+        self.start_audio(self._visible_task_rows(), with_subtitles, use_task_name)
 
     def generate_all_subtitles(self):
-        rows = range(len(getattr(self.parent, "task_list", []) or []))
-        self.start_subtitles(rows, self.current_subtitle_settings())
+        self.start_subtitles(self._visible_task_rows(), self.current_subtitle_settings())
+
+    def _visible_task_rows(self):
+        visible_rows = getattr(self.parent, "visibleTaskRows", None)
+        return visible_rows() if callable(visible_rows) else range(len(getattr(self.parent, "task_list", []) or []))
 
     def _target_jobs(self, rows):
         targets = self.context.task_targets(tuple(rows or ()))

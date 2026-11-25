@@ -105,6 +105,24 @@ class TaskBadgeController(QtCore.QObject):
 
     def refresh(self):
         active = {owner for owner in self.filters if self.enabled(owner)}
+        pages = getattr(self.window, "task_pages", None)
+        if pages is not None:
+            # One view owns row visibility, so switching tabs cannot undo an
+            # unread filter, and a badge update cannot reveal another page.
+            unread = None
+            if active:
+                layers = [self.layers.get(owner, {}) for owner in active]
+                unread = []
+                for row in range(self.table.rowCount()):
+                    item = self.table.item(row, 0)
+                    if item is not None:
+                        key = item.data(DIRECTORY_ROLE)
+                        if any(key in layer and layer[key].unread for layer in layers):
+                            unread.append(row)
+            pages.set_unread_rows(unread)
+            self.table.resizeColumnToContents(0)
+            self.table.viewport().update()
+            return
         for row in self.hidden_rows:
             if row < self.table.rowCount(): self.table.setRowHidden(row, False)
         self.hidden_rows.clear()

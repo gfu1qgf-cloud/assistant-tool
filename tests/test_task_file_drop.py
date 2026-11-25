@@ -11,6 +11,7 @@ from qt_compat import QtCore, QtGui, QtTest, QtWidgets
 from model.BackgroundTasks import BackgroundTaskCanceled, BackgroundTaskManager, BackgroundTaskResultError, TaskRunContext
 from model.TaskFileDrop import _rename_file, run_task_file_drop, task_drop_directory
 from PYUI.task_file_drop import TaskFileDropController
+from PYUI.task_pages import TaskPages
 
 
 def payload(project, files):
@@ -216,3 +217,23 @@ class TaskRowDropQtTests(unittest.TestCase):
         self.assertFalse(self._event(QtGui.QDropEvent, 1).isAccepted())
         self.assertTrue(self.source.exists())
         self.assertEqual(self.window.background_tasks.records(), [])
+
+    def test_page_switch_cancels_an_in_flight_drag_and_uses_new_visible_row(self):
+        self.window.task_list[1].task_type = "reels"
+        auxiliary = QtWidgets.QWidget(self.table)
+        pages = TaskPages(self.table, auxiliary)
+        pages.set_tasks(self.window.task_list)
+        pages.page_changed.connect(self.controller.clear)
+        self.assertTrue(self._event(QtGui.QDragEnterEvent, 0).isAccepted())
+        self.assertEqual(self.controller.overlay.label, "移入任务 118")
+        pages.tabs.setCurrentIndex(1)
+        self.assertFalse(self.controller.overlay.isVisible())
+        self.assertFalse(self._event(QtGui.QDropEvent, 1).isAccepted())
+        self.assertTrue(self._event(QtGui.QDragEnterEvent, 1).isAccepted())
+        self.assertEqual(self.controller.overlay.label, "移入任务 119")
+        self.assertTrue(self._event(QtGui.QDropEvent, 1).isAccepted())
+        deadline = QtCore.QDeadlineTimer(5000)
+        while not self.window.background_tasks.is_settled() and not deadline.hasExpired():
+            QtTest.QTest.qWait(10)
+        self.assertTrue(self.window.background_tasks.is_settled())
+        self.assertTrue((self.project / "reels" / "119" / self.source.name).is_file())

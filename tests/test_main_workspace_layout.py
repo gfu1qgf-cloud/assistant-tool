@@ -79,6 +79,7 @@ class MainWorkspaceLayoutTests(unittest.TestCase):
         self.assertEqual(w.main_splitter.count(), 2)
         self.assertIs(w.main_splitter.widget(1), w.tabWidget)
         self.assertIs(w.task_directory_splitter.widget(0), w.task_table_widget)
+        self.assertEqual(w.task_pages.tabs.count(), 2)
         self.assertIs(w.task_directory_splitter.widget(1), w.file_explorer_tree_view)
         self.assertIs(w.log_splitter.widget(0), w.main_splitter)
         self.assertEqual(w.log_splitter.orientation(), QtCore.Qt.Orientation.Vertical)

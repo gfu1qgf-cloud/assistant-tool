@@ -146,6 +146,8 @@ class TaskLoadController(QtCore.QObject):
         selected = set()
         if same_project:
             for index in host.task_table_widget.selectionModel().selectedRows():
+                if host.task_table_widget.isRowHidden(index.row()):
+                    continue
                 task = old_tasks[index.row()]
                 selected.add((task.task_type, task.task_id, task.source_row))
         scroll = host.task_table_widget.verticalScrollBar().value() if same_project else 0
@@ -157,12 +159,15 @@ class TaskLoadController(QtCore.QObject):
             host.refreshTaskWidget(languages=[previous_languages.get(row, 'unknown') for row in range(len(old_tasks))])
             raise
         host.loaded_project_dir = result.project
+        if not same_project and hasattr(host, "task_pages"):
+            host.task_pages.reset_scroll()
         if selected:
             flags = QtCore.QItemSelectionModel.SelectionFlag.Select | QtCore.QItemSelectionModel.SelectionFlag.Rows
             model = host.task_table_widget.model()
             selection = host.task_table_widget.selectionModel()
             for row, task in enumerate(result.tasks):
-                if (task.task_type, task.task_id, task.source_row) in selected:
+                if ((task.task_type, task.task_id, task.source_row) in selected
+                        and not host.task_table_widget.isRowHidden(row)):
                     selection.select(model.index(row, 0), flags)
         host.task_table_widget.verticalScrollBar().setValue(scroll)
         self.current = None
