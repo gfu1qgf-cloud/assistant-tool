@@ -16,7 +16,7 @@ from app_plugins.builtin.batch_text_video.layer_ui import LayerPanel
 from app_plugins.builtin.batch_text_video.store import Store
 from app_plugins.builtin.batch_text_video.captions import new_caption, write_caption_ass, filter_path
 from app_plugins.builtin.batch_text_video.caption_styles import apply_style, PREFIX
-from app_plugins.builtin.batch_text_video.caption_style_render import make_primitives, render_design
+from app_plugins.builtin.batch_text_video.caption_style_render import make_primitives, motion_at, render_design
 
 
 def component(**values):
@@ -125,7 +125,7 @@ class ShadowBlurTests(unittest.TestCase):
             write_caption_ass(path,words,layer,360,640,2.5)
             shadow = [line for line in path.read_text('utf8').splitlines() if line.startswith('Dialogue: -2,')]
             self.assertTrue(shadow)
-            self.assertTrue(all('\\blur6.000' in line for line in shadow))
+            self.assertTrue(any('\\blur6.000' in line for line in shadow))
 
     def test_basic_caption_blurs_only_separate_shadow_not_text_or_outline(self):
         layer = new_caption()
@@ -139,10 +139,61 @@ class ShadowBlurTests(unittest.TestCase):
             lines = path.read_text('utf8').splitlines()
             shadows = [line for line in lines if line.startswith('Dialogue: -2,')]
             glyphs = [line for line in lines if line.startswith('Dialogue: 0,')]
-            self.assertEqual(len(shadows),len(words))
-            self.assertTrue(all('\\blur6.000' in line for line in shadows))
+            self.assertEqual(len(shadows),len(words)*3)
+            self.assertEqual(sum('\\fscx72.000' in line and '\\blur4.320' in line for line in shadows),len(words))
+            self.assertEqual(sum('\\fscx108.000' in line and '\\blur6.480' in line for line in shadows),len(words)*2)
+            self.assertEqual(sum('\\fscx100.000' in line and '\\blur6.000' in line for line in shadows),len(words)*2)
             self.assertTrue(all('\\blur0.000' in line and '\\shad0' in line for line in glyphs))
-            self.assertTrue(all('\\fscx72' in line for line in glyphs+shadows))
+            self.assertTrue(all('\\fscx72' in line for line in glyphs))
+
+    def test_pop_shadow_offsets_follow_glyph_through_entrance_and_exit(self):
+        for mode in ('pop', 'lzx_word_pop'):
+            with self.subTest(mode=mode):
+                primitive = dict(start=0., end=2., motion=mode, motion_ms=500, out='pop', out_ms=200,
+                                 blur=18., shadow_offset=(30., -12.))
+                for when in (0., .09, .275, .5, 1.9):
+                    size, dx, dy, _alpha, blur = motion_at(primitive, when)
+                    self.assertAlmostEqual(30+dx, size*30)
+                    self.assertAlmostEqual(-12+dy, -size*12)
+                    self.assertEqual(blur, 18., 'Qt applies the scale when drawing the blur surface')
+
+    @unittest.skipUnless(os.environ.get('NODE_FFMPEG'), 'Set NODE_FFMPEG for native renderer check')
+    def test_rendered_pop_keeps_early_shadow_close_and_softness_scaled(self):
+        import numpy as np
+
+        layer = new_caption()
+        layer.update(font='Segoe UI', font_min=150, font_max=150, width=92, height=72, outline_width=0,
+                     color='#ffffff', shadow_enabled=True, shadow_color='#ff00ff', shadow_opacity=100,
+                     shadow_x=75, shadow_y=0, shadow_blur=22, caption_words=1, caption_per_line=1,
+                     caption_effects={'anim_in_type':'pop','pop_start':.3,'pop_peak':1.2,'anim_in_duration':.4})
+        words = [dict(text='O', start=0., end=1.4)]
+        width, height = 540, 480
+
+        def measure(frame):
+            red, green, blue = frame.transpose(2,0,1)
+            ink_x = np.where(green>210)[1]
+            shadow_x = np.where((red-green>4) & (blue-green>4))[1]
+            self.assertGreater(len(ink_x), 0)
+            self.assertGreater(len(shadow_x), 0)
+            return shadow_x.max()-ink_x.max(), shadow_x.max()-shadow_x.min()
+
+        for rotation in (0, 85):
+            with self.subTest(rotation=rotation), tempfile.TemporaryDirectory() as root:
+                value = normalize_layers([dict(layer, caption_effects={**layer['caption_effects'], 'rotation': rotation})])[0]
+                path = Path(root)/'pop.ass'
+                write_caption_ass(path, words, value, width, height, 1.5)
+                args = [os.environ['NODE_FFMPEG'], '-nostdin', '-v', 'error', '-f', 'lavfi',
+                        '-i', f'color=c=black:s={width}x{height}:r=100:d=1.5', '-vf',
+                        'format=rgba,ass=filename='+filter_path(path)+",select='eq(n\\,0)+eq(n\\,80)'",
+                        '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-']
+                result = subprocess.run(args, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr.decode('utf8', 'replace'))
+                early, settled = np.frombuffer(result.stdout, np.uint8).reshape(2,height,width,3).astype(int)
+                early_extent, early_width = measure(early)
+                settled_extent, settled_width = measure(settled)
+                self.assertGreater(settled_extent, 35)
+                self.assertLess(early_extent, settled_extent*.5)
+                self.assertLess(early_width, settled_width*.55)
 
     @unittest.skipUnless(os.environ.get('NODE_FFMPEG'), 'Set NODE_FFMPEG for native renderer check')
     def test_real_ffmpeg_retains_soft_colored_shadow_and_sharp_text(self):

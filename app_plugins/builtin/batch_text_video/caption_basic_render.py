@@ -56,8 +56,9 @@ def make_primitives(words, layer, width, height, duration):
         options={'motion':style['anim_in_type'] if pop>=30 else 'none',
             'motion_ms':pop,'pop_start':style['pop_start'],'pop_peak':style['pop_peak']}
         if layer['shadow_enabled']:
-            add(path,x+layer['shadow_x']*scale,y+layer['shadow_y']*scale,start,stop,layer['shadow_color'],
-                layer['shadow_opacity']/100,z=-2,blur=layer.get('shadow_blur',0)*scale,**options)
+            sx, sy = layer['shadow_x']*scale, layer['shadow_y']*scale
+            add(path,x+sx,y+sy,start,stop,layer['shadow_color'],
+                layer['shadow_opacity']/100,z=-2,blur=layer.get('shadow_blur',0)*scale,shadow_offset=(sx,sy),**options)
         if not event.get('_character_piece') or event.get('_character_index') == 0:
             add_highlight_box(add,event,style,scale,options)
         base_color=(style['color_text'] if style['text_gradient_enabled'] and not layer.get('caption_group_colors')
