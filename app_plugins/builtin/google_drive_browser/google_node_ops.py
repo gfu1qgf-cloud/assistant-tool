@@ -180,6 +180,9 @@ def sheets_op(api, operation, inputs, params, context):
                                                   fields='spreadsheetId,properties(title)'))
         return result('sheets',node.get('spreadsheetId'),{'title':(node.get('properties') or {}).get('title',name)})
     key = google_id(field(inputs,params,'resource'),'sheets')
+    if operation=='search':
+        from .sheet_table_search import cloud_search
+        return cloud_search(api.spreadsheets(),key,inputs,params,context)
     if operation in {'locate','insert_blank','insert_rows'}:
         from . import sheet_workflow_ops
         spreadsheets = api.spreadsheets()

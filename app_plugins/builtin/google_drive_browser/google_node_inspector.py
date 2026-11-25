@@ -50,10 +50,13 @@ class GoogleNodeInspector(QtWidgets.QWidget):
                 control = QtWidgets.QComboBox(self)
                 control.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
                 control.setMinimumContentsLength(10)
+                control.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,control.sizePolicy().verticalPolicy())
                 for key,label in parameter.choices:
                     control.addItem(label,key)
                 control.setCurrentIndex(max(0,control.findData(value)))
                 control.currentIndexChanged.connect(lambda _,c=control,s=setter:s(c.currentData()))
+                control.setToolTip(control.currentText())
+                control.currentTextChanged.connect(control.setToolTip)
             elif parameter.kind=='multiline':
                 control = QtWidgets.QPlainTextEdit(value,self)
                 control.setMinimumHeight(72)

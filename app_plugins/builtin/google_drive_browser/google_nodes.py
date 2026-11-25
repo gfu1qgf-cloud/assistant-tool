@@ -8,13 +8,14 @@ from httplib2 import HttpLib2Error
 
 from app_plugins.api import GoogleAuthorization, NodeDefinition, NodeParameter, NodePort, load_google_service
 from .google_node_ops import OPERATIONS
+from .sheet_table_search import SEARCH, SEARCH_PORTS
 from .ownership import RESOURCE, _http_failure
 
 OWNER = 'google_drive_browser'
 SERVICES = {'drive':('谷歌网盘','drive','v3','drive'),
             'sheets':('谷歌表格','sheets','v4','spreadsheets'),
             'docs':('谷歌文档','docs','v1','documents')}
-READ = frozenset(('list','get','read','find','locate'))
+READ = frozenset(('list','get','read','find','locate','search'))
 DESTRUCTIVE = frozenset(('trash','clear','delete_text'))
 ACCOUNT = NodeParameter('account','Google 账号',required=False)
 CONFIRM = NodeParameter('allow_delete','允许正式执行此删除','choice','no',
@@ -73,6 +74,13 @@ SPECS = (
     Spec('sheets','find','表格 · 按列查找行',
          SHEET_RANGE+(NodeParameter('column','选区内第几列','integer',1,1,5000),p('needle','精确匹配值')),
          '返回所有精确匹配的行及当前表格行号。多人协作时，行号不是稳定的任务 ID。'),
+    Spec('sheets','search','表格 · 搜索所有匹配行／列',
+         SHEET_RANGE+SEARCH+(NodeParameter('view','比对值的形式','choice','FORMATTED_VALUE',choices=(
+             ('FORMATTED_VALUE','显示值（表格里看到的文字）'),('UNFORMATTED_VALUE','原值（数字和布尔保留类型）'),
+             ('FORMULA','原始公式／输入值'))),),
+         '在指定区域一次找全匹配行或列，支持包含、全等、前后缀和空值。可只查某列／行但返回选区的整条数据。'
+         '输出绝对行列号、命中格和 A1 区域；不修改表格。',
+         SEARCH_PORTS),
     Spec('sheets','locate','表格 · 定位首末数据行／列',
          SHEET_RANGE+(
             NodeParameter('axis','扫描方向','choice','ROWS',choices=(('ROWS','逐行'),('COLUMNS','逐列'))),
@@ -177,6 +185,7 @@ def inspector(context,spec,parameters,params,changed,parent):
 
 def register_google_nodes(context):
     from .sheet_workflow_ops import assemble_cells_node, assemble_node
+    from .sheet_table_search import definitions
     for service,(title,api,version,scope) in SERVICES.items():
         for read in (True,False):
             context.register_google_authorization(GoogleAuthorization(
@@ -188,7 +197,7 @@ def register_google_nodes(context):
         inputs = tuple(NodePort.bound(parameter.key,parameter.title.split('（',1)[0],
                        'data' if parameter.key=='rows' else 'integer' if parameter.kind=='integer' else 'text')
                        for parameter in spec.params if parameter.kind in {'text','multiline'}
-                       or parameter.key in {'at_row','start_col','row_count'})
+                       or parameter.key in {'at_row','start_col','row_count','within'})
         outputs = (NodePort('data','结果数据','data'),NodePort('id','资源 ID','text'),
                    NodePort('url','资源链接','text'))+spec.extra_outputs
         context.register_node(NodeDefinition(
@@ -199,3 +208,5 @@ def register_google_nodes(context):
             description=spec.help+(' 只读；显式预览时会联网读取。' if spec.read else ' 正式运行才修改，预览不会写入。')))
     context.register_node(assemble_node(OWNER))
     context.register_node(assemble_cells_node(OWNER))
+    for definition in definitions(OWNER):
+        context.register_node(definition)

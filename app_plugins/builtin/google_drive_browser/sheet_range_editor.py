@@ -40,17 +40,15 @@ class SheetRangeEditor(QtWidgets.QWidget):
         grid = QtWidgets.QGridLayout(self.cells)
         grid.setContentsMargins(0,0,0,0)
         grid.setHorizontalSpacing(4)
-        grid.setColumnStretch(1,1)
-        grid.setColumnStretch(2,2)
-        grid.addWidget(QtWidgets.QLabel('列'),0,1)
-        grid.addWidget(QtWidgets.QLabel('行'),0,2)
+        grid.setColumnStretch(0,1)
+        grid.setColumnStretch(1,2)
         self.start_col,self.end_col = ColumnSpinBox(self.cells),ColumnSpinBox(self.cells)
         self.start_row,self.end_row = QtWidgets.QSpinBox(self.cells),QtWidgets.QSpinBox(self.cells)
         for spin in (self.start_row,self.end_row):
             spin.setRange(1,9_999_999)
             spin.setKeyboardTracking(False)
         for i,(label,col,row) in enumerate((('起始',self.start_col,self.start_row),
-                                          ('结束',self.end_col,self.end_row)),1):
+                                          ('结束',self.end_col,self.end_row))):
             # Qt reserves room for grouped numeric text even for the letter box.
             # Size both controls for what they actually display in the inspector.
             for spin,sample in ((col,'ZZZ'),(row,'9999999')):
@@ -58,9 +56,10 @@ class SheetRangeEditor(QtWidgets.QWidget):
                 policy.setHorizontalPolicy(QtWidgets.QSizePolicy.Policy.Ignored)
                 spin.setSizePolicy(policy)
                 spin.setMinimumWidth(spin.fontMetrics().horizontalAdvance(sample)+26)
-            grid.addWidget(QtWidgets.QLabel(label),i,0)
-            grid.addWidget(col,i,1)
-            grid.addWidget(row,i,2)
+            grid.addWidget(QtWidgets.QLabel(label+'列'),i*2,0)
+            grid.addWidget(QtWidgets.QLabel(label+'行'),i*2,1)
+            grid.addWidget(col,i*2+1,0)
+            grid.addWidget(row,i*2+1,1)
             col.setAccessibleName(label+'列')
             row.setAccessibleName(label+'行')
         try:

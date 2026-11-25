@@ -127,6 +127,43 @@ class GoogleOperationsTests(unittest.TestCase):
         self.assertEqual(lookup(match='blank')['row'],5)
         self.api.spreadsheets.return_value.batchUpdate.assert_not_called()
 
+    def test_search_returns_all_matching_rows_with_absolute_positions_and_full_values(self):
+        values=self.api.spreadsheets.return_value.values.return_value
+        base=dict(resource=SHEET,sheet="审'核",area='C5:F8',axis='rows',match='contains',
+                  needle='unused',case='ignore',within=2,view='FORMATTED_VALUE')
+        respond(values.get,{'values':[['待审并不是这列','done'],['甲','待审核',True],[],
+                                       ['乙','还没待审核完',0,'链接']]})
+        found=ops.sheets_op(self.api,'search',{'needle':'待审核'},base,self.run)
+        self.assertEqual(found['indices'],[6,8])
+        self.assertEqual(found['ranges'],['C6:F6','C8:F8'])
+        self.assertEqual((found['found'],found['first_index'],found['count']),(True,6,2))
+        self.assertEqual(found['values'],[['甲','待审核',True,None],['乙','还没待审核完',0,'链接']])
+        self.assertEqual([entry['cells'] for entry in found['data'].value],[['D6'],['D8']])
+        values.get.assert_called_once_with(spreadsheetId=SHEET,range="'审''核'!C5:F8",
+                                           majorDimension='ROWS',valueRenderOption='FORMATTED_VALUE')
+        with self.assertRaisesRegex(ValueError,'超出'):
+            ops.sheets_op(self.api,'search',{},dict(base,within=5),self.run)
+        values.get.assert_called_once()
+
+    def test_search_columns_supports_case_prefix_suffix_and_true_blank_cells(self):
+        values=self.api.spreadsheets.return_value.values.return_value
+        base=dict(resource=SHEET,sheet='审核',area='Z10:AC13',axis='columns',match='prefix',
+                  needle='ab',case='ignore',within=2,view='UNFORMATTED_VALUE')
+        respond(values.get,{'values':[['标题',None,False,0],['ABC',None,'about','xxAB']]})
+        find=lambda **changes:ops.sheets_op(self.api,'search',{},dict(base,**changes),self.run)
+        found=find()
+        self.assertEqual(found['indices'],[26,28])
+        self.assertEqual(found['ranges'],['Z10:Z13','AB10:AB13'])
+        self.assertEqual(found['values'],[['标题','ABC',None,None],[False,'about',None,None]])
+        self.assertEqual(find(case='sensitive')['indices'],[28])
+        self.assertEqual(find(match='suffix')['indices'],[29])
+        self.assertEqual(find(match='exact',needle='false',within=1)['indices'],[28])
+        self.assertEqual(find(match='exact',needle='0',within=1)['indices'],[29])
+        self.assertEqual(find(match='blank',within=3)['indices'],[26,27,28,29])
+        miss=find(match='exact',needle='no match')
+        self.assertEqual((miss['found'],miss['count'],miss['first_index'],miss['first_range']),(False,0,0,''))
+        self.api.spreadsheets.return_value.batchUpdate.assert_not_called()
+
     def test_insert_rows_uses_one_batch_and_preserves_formats_without_copying_values(self):
         sheets=self.api.spreadsheets.return_value
         respond(sheets.get,{'spreadsheetId':SHEET,'sheets':[{'properties':{'sheetId':0,'title':'审核','sheetType':'GRID',
@@ -217,7 +254,7 @@ class RegistrationTests(unittest.TestCase):
         nodes.register_google_nodes(self.context)
 
     def test_all_three_categories_and_two_oauth_purposes_per_service(self):
-        self.assertEqual(self.context.register_node.call_count,21)
+        self.assertEqual(self.context.register_node.call_count,25)
         self.assertEqual(self.context.register_google_authorization.call_count,6)
         self.assertEqual({d.category for key,d in self.registry.definitions.items() if key.startswith(nodes.OWNER+'.')},
                          {'谷歌网盘','谷歌表格','谷歌文档'})
@@ -276,6 +313,49 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(matrix['data'].value,[['动态'],[0]])
         with self.assertRaisesRegex(ValueError,'只接一种'):
             dispatch(api[kind],[],{'vectors':[[1]],'matrix':[[2]]},runtime)
+
+    def test_local_search_extract_and_header_records_connect_and_are_lex_callable(self):
+        from model.node_workflow.lex import catalog, dispatch
+        from model.node_workflow.graph import validate
+        api=catalog(self.registry)
+        search,extract,headers=(nodes.OWNER+'.sheets_'+name for name in ('search_local','extract','headers'))
+        fake=Mock()
+        data=[['日期','状态','链接'],['11-25','待审核','test'],['11-25','通过',None],[],['11-26','补审',False]]
+        result=dispatch(api[search],[data,'审'],{'within':2},fake)
+        self.assertEqual(result['indices'],[2,5])
+        self.assertEqual(result['data'].value[1]['cells'],['B5'])
+        picked=dispatch(api[extract],[data,[3,1]],{'axis':'columns'},fake)
+        self.assertEqual(picked['values'][1],['test','11-25'])
+        records=dispatch(api[headers],[picked['data']],{},fake)
+        self.assertEqual(records['columns'],{'链接':1,'日期':2})
+        self.assertEqual(records['records'][-1],{'链接':False,'日期':'11-26'})
+        self.assertEqual(records['row_numbers'],[2,3,5])
+        with self.assertRaisesRegex(ValueError,'重复'):
+            dispatch(api[headers],[[['状态','状态']]],{},fake)
+        with self.assertRaisesRegex(ValueError,'没有表头'):
+            dispatch(api[headers],[[['状态',''],['待审核','不应丢']]],{},fake)
+        cloud=self.registry.definitions[nodes.OWNER+'.sheets_search']
+        self.assertNotIn(cloud.kind,api)
+        self.assertTrue(spec('sheets','search').read)
+        node=new_node(cloud)
+        node['params']['account']=ACCOUNT
+        self.assertEqual(cloud.prepare(None,node['params'],None)['google']['authorization_id'],
+                         nodes.OWNER+'.node_sheets_read')
+
+        source,find,select,output=(new_node(self.registry.definitions[key]) for key in
+                                   ('core.py_json',search,extract,'core.py_output'))
+        source['params']['content']=json.dumps(data,ensure_ascii=False)
+        find['params'].update(within=2,needle='审')
+        graph=empty_graph()
+        graph.update(nodes=[source,find,select,output],output_node=output['id'],connections=[
+            [source['id'],'value',find['id'],'matrix'],[source['id'],'value',select['id'],'matrix'],
+            [find['id'],'indices',select['id'],'indices'],[select['id'],'data',output['id'],'value']])
+        self.assertEqual(validate(graph,self.registry)[0],[])
+        payload,_=prepare_job(graph,self.registry,None,None)
+        with patch.object(nodes,'load_google_service') as load:
+            native=run_data_workflow(payload,SimpleNamespace(check_canceled=Mock(),report=Mock()),registry=self.registry)
+        self.assertEqual(json.loads(native['data_json']),[data[1],data[4]])
+        load.assert_not_called()
 
     def test_graph_packs_mixed_dynamic_fields_to_mocked_sheet_insert(self):
         def create(kind,**params):
@@ -377,7 +457,7 @@ class RegistrationTests(unittest.TestCase):
         try:
             workspace.resize(1040,620)
             workspace.show()
-            for suffix in ('drive_list','sheets_read','sheets_clear'):
+            for suffix in ('drive_list','sheets_read','sheets_clear','sheets_search'):
                 kind = nodes.OWNER+'.'+suffix
                 workspace.add_node(kind)
                 workspace.inspector.parentWidget().setSizes([810,220])
@@ -399,6 +479,12 @@ class RegistrationTests(unittest.TestCase):
                     self.assertIsNotNone(editor)
                     editor.start_row.setValue(2)
                     self.assertEqual(workspace.graph['nodes'][-1]['params']['area'],'A2:D100')
+                elif suffix == 'sheets_search':
+                    self.assertIsNotNone(editor)
+                    matches=next(combo for combo in content.findChildren(QtWidgets.QComboBox)
+                                 if combo.findData('suffix')>=0)
+                    matches.setCurrentIndex(matches.findData('suffix'))
+                    self.assertEqual(workspace.graph['nodes'][-1]['params']['match'],'suffix')
         finally:
             workspace.deleteLater()
             window.deleteLater()
