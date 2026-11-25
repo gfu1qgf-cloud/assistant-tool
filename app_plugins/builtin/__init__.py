@@ -44,6 +44,7 @@ from .task_delivery import TaskDeliveryPlugin
 from .waste_reminder import WasteReminderPlugin
 from .temporary_totp import TemporaryTotpPlugin
 from .qr_tools.plugin import QRToolsPlugin
+from .quick_workbench import QuickWorkbenchPlugin
 
 __all__ = [
     "AIAgentAssistantPlugin",
@@ -76,4 +77,5 @@ __all__ = [
     "WasteReminderPlugin",
     "TemporaryTotpPlugin",
     "QRToolsPlugin",
+    "QuickWorkbenchPlugin",
 ]

@@ -44,6 +44,7 @@ from app_plugins.builtin import (
     WasteReminderPlugin,
     TemporaryTotpPlugin,
     QRToolsPlugin,
+    QuickWorkbenchPlugin,
 )
 from PYUI.main_setting_pyui import MainSettingDialog
 from PYUI.main_workspace_layout import MainWorkspaceLayout, PluginPanelScrollArea
@@ -310,6 +311,7 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         self.document_formatter_plugin = self.plugin_host.install(DocumentFormatterPlugin())
         self.temporary_totp_plugin = self.plugin_host.install(TemporaryTotpPlugin())
         self.qr_tools_plugin = self.plugin_host.install(QRToolsPlugin())
+        self.quick_workbench_plugin = self.plugin_host.install(QuickWorkbenchPlugin())
         self.ai_agent_assistant_plugin = self.plugin_host.install(AIAgentAssistantPlugin())
         self.google_drive_browser_plugin = self.plugin_host.install(GoogleDriveBrowserPlugin())
         self.sheet_monitor_plugin = self.plugin_host.install(SheetMonitorPlugin())

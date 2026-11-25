@@ -97,6 +97,7 @@ class MainPluginIntegrationTests(unittest.TestCase):
                 self.assertIn("插件", menu_titles)
                 self.assertIn("任务提交表自查", tool_titles)
                 self.assertIn("批量切分音频…", tool_titles)
+                self.assertIn("快捷工作台 · 悬浮球", tool_titles)
                 self.assertIn("库存与素材管理器", plugin_titles)
                 self.assertNotIn("素材整理…", plugin_titles)
                 self.assertNotIn("图片/视频素材分类…", plugin_titles)
