@@ -1,8 +1,16 @@
 """Build one continuous vector side for each shaped subtitle glyph path."""
-from functools import lru_cache
+from collections import OrderedDict
 import math
+from threading import Lock
 
 from qt_compat import QtCore, QtGui
+
+_CACHE_BYTES_LIMIT = 8 * 1024 * 1024
+_ENTRY_BYTES_LIMIT = _CACHE_BYTES_LIMIT // 4
+_CACHE_ENTRY_LIMIT = 256
+_SIDES = OrderedDict()
+_SIDES_BYTES = 0
+_SIDES_LOCK = Lock()
 
 
 def visible(style):
@@ -52,13 +60,31 @@ def _sweep(face, border, dx, dy):
     return body.translated(delta).united(walls).subtracted(face)
 
 
-@lru_cache(maxsize=128)
-def _cached_sweep(encoded, border, dx, dy):
-    data = QtCore.QByteArray(encoded)
-    stream = QtCore.QDataStream(data, QtCore.QIODevice.OpenModeFlag.ReadOnly)
-    face = QtGui.QPainterPath()
-    stream >> face
-    return _sweep(face, border, dx, dy)
+def _cached_sweep(face, border, dx, dy):
+    global _SIDES_BYTES
+    if face.elementCount() * 32 > _ENTRY_BYTES_LIMIT:
+        return _sweep(face, border, dx, dy)
+    data = QtCore.QByteArray()
+    stream = QtCore.QDataStream(data, QtCore.QIODevice.OpenModeFlag.WriteOnly)
+    stream << face
+    key = (bytes(data), border, dx, dy)
+    with _SIDES_LOCK:
+        hit = _SIDES.get(key)
+        if hit is not None:
+            _SIDES.move_to_end(key)
+            return QtGui.QPainterPath(hit[0])
+
+    side = _sweep(face, border, dx, dy)
+    cost = len(key[0]) + side.elementCount() * 32 + 512
+    if cost <= _ENTRY_BYTES_LIMIT:
+        with _SIDES_LOCK:
+            if key not in _SIDES:
+                _SIDES[key] = (QtGui.QPainterPath(side), cost)
+                _SIDES_BYTES += cost
+                while _SIDES_BYTES > _CACHE_BYTES_LIMIT or len(_SIDES) > _CACHE_ENTRY_LIMIT:
+                    _, (_, removed_cost) = _SIDES.popitem(last=False)
+                    _SIDES_BYTES -= removed_cost
+    return side
 
 
 def add_depth(add, path, x, y, start, stop, opacity, layer, style, scale, options):
@@ -68,13 +94,7 @@ def add_depth(add, path, x, y, start, stop, opacity, layer, style, scale, option
     angle = math.radians(style['text_depth_angle'])
     dx, dy = round(distance * math.cos(angle), 6), round(distance * math.sin(angle), 6)
     border = _edge_width(layer) * scale
-    if path.elementCount() <= 512:
-        data = QtCore.QByteArray()
-        stream = QtCore.QDataStream(data, QtCore.QIODevice.OpenModeFlag.WriteOnly)
-        stream << path
-        side = QtGui.QPainterPath(_cached_sweep(bytes(data), border, dx, dy))
-    else:
-        side = _sweep(path, border, dx, dy)
+    side = _cached_sweep(path, border, dx, dy)
     if side.isEmpty():
         return
     from .caption_styles import colors

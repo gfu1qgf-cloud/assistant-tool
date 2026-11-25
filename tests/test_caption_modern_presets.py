@@ -179,6 +179,29 @@ class ModernCaptionTests(unittest.TestCase):
         for point in ((8, 32), (34, 32), (73, 30)):
             self.assertFalse(side.contains(QtCore.QPointF(*point)), point)
 
+    def test_complex_depth_paths_are_reused_and_budgeted(self):
+        from collections import OrderedDict
+        from app_plugins.builtin.batch_text_video import caption_depth as depth
+
+        face = QtGui.QPainterPath()
+        for i in range(112):
+            face.addRect(i % 14 * 12, i // 14 * 14, 5, 5)
+        self.assertGreater(face.elementCount(), 512)
+        with patch.object(depth, '_SIDES', OrderedDict()), patch.object(depth, '_SIDES_BYTES', 0), \
+             patch.object(depth, '_sweep', wraps=depth._sweep) as sweep:
+            original = depth._cached_sweep(face, 0., 2., 3.)
+            reused = depth._cached_sweep(QtGui.QPainterPath(face), 0., 2., 3.)
+            self.assertEqual(sweep.call_count, 1)
+            self.assertEqual(reused, original)
+            reused.translate(100., 100.)
+            self.assertEqual(depth._cached_sweep(face, 0., 2., 3.), original)
+            with patch.object(depth, '_CACHE_BYTES_LIMIT', depth._SIDES_BYTES + 32):
+                depth._cached_sweep(face, 0., -2., 3.)
+                self.assertEqual(len(depth._SIDES), 1)
+                self.assertLessEqual(depth._SIDES_BYTES, depth._CACHE_BYTES_LIMIT)
+                self.assertEqual(depth._cached_sweep(face, 0., 2., 3.), original)
+                self.assertEqual(sweep.call_count, 3)
+
     def test_keyword_size_is_laid_out_before_painting_and_color_has_explicit_priority(self):
         words=[dict(text='hope',start=0,end=1),dict(text='ordinary',start=1,end=2)]
         layer=self.layer(font_min=60,font_max=60,caption_words=2,caption_per_line=2,
