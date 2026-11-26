@@ -4,7 +4,7 @@ from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets, is_qobject_deleted
 from .clipboard import clip_mime
-from .clipboard_panel import ClipboardPanel, panel_placement
+from .clipboard_panel import ClipboardPanel, clip_caption, panel_placement
 from .orbit import PADDING, connector, layout_orbit
 from .satellite_ui import SatellitePreview, circuit_lines, paint_connections, paint_ports, paint_satellite, satellite_layout
 
@@ -139,7 +139,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
             bounds = bounds.united(trace.toAlignedRect())
         if self._dashboard_open and not self.dragging:
             self._dashboard_rect, self._dashboard_bridge = panel_placement(
-                self.orbit.ball, area, len(self.plugin.clipboard_items()))
+                self.orbit.ball, area, len(self._dashboard_items()))
             bounds = bounds.united(self._dashboard_rect).united(self._dashboard_bridge.toAlignedRect())
         self.setGeometry(bounds)
         if self._dashboard_open and not self.dragging:
@@ -151,8 +151,11 @@ class WorkbenchWindow(QtWidgets.QWidget):
         if not self.dragging:
             self._clear_clip_hover()
             if self._dashboard_open:
-                self._dashboard.rebuild(self.plugin.clipboard_items(), self.plugin.settings)
+                self._dashboard.rebuild(self._dashboard_items(), self.plugin.settings)
             self._relayout()
+
+    def _dashboard_items(self):
+        return tuple(item for item in self.plugin.clipboard_items() if item.locked)
 
     def _on_main_ball(self, point):
         if self.orbit is None:
@@ -185,7 +188,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
         if self._dashboard is None:
             self._dashboard = ClipboardPanel(self)
             self._dashboard.installEventFilter(self)
-        self._dashboard.rebuild(self.plugin.clipboard_items(), self.plugin.settings)
+        self._dashboard.rebuild(self._dashboard_items(), self.plugin.settings)
         self._dashboard_open = True
         self._relayout()
 
@@ -497,14 +500,25 @@ class WorkbenchWindow(QtWidgets.QWidget):
                 return True
         return super().event(event)
 
-    def _clip_menu(self, item):
-        menu = QtWidgets.QMenu(self)
+    def _clip_menu(self, item, menu=None):
+        if menu is None:
+            menu = QtWidgets.QMenu(self)
         key = item.key
         menu.addAction("放入剪贴板", lambda: self._copy_clip(key))
         menu.addAction("解锁" if item.locked else "锁定", lambda: self.plugin.clipboard_action("lock", key))
         menu.addAction("删除（请先解锁）" if item.locked else "删除",
                        lambda: self.plugin.clipboard_action("delete", key)).setEnabled(not item.locked)
         return menu
+
+    def _add_clip_overflow(self, menu):
+        items = [clip for clip in self.plugin.clipboard_items()
+                 if not clip.locked and clip.key not in self._satellite_slots]
+        if items:
+            overflow = menu.addMenu(f"未显示的小球（{len(items)}）")
+            for item in items:
+                kind, caption = clip_caption(item)
+                label = caption[:22] + ("…" if len(caption) > 22 else "")
+                self._clip_menu(item, overflow.addMenu(f"{kind} · {label.replace('&', '&&')}"))
 
     def contextMenuEvent(self, event):
         key = self._clip_at(QtCore.QPointF(event.globalPos()))
@@ -518,6 +532,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
         menu.addAction("选择文件…", self._browse).setEnabled(not self.busy)
         if self.paths:
             menu.addAction("打开上次成品目录", self._open_output)
+        self._add_clip_overflow(menu)
         if any(not clip.locked for clip in self.plugin.clipboard_items()):
             menu.addAction("清空未锁定的剪贴板小球", lambda: self.plugin.clipboard_action("clear"))
         menu.addAction("隐藏悬浮球", lambda: self.plugin.set_visible(False))

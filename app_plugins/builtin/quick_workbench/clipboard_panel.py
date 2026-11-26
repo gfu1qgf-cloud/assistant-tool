@@ -21,7 +21,7 @@ def panel_placement(ball, area, item_count):
     return rect, bridge
 
 
-def _caption(item):
+def clip_caption(item):
     if item.kind == "files":
         label = Path(item.value[0]).name
         return ("文件", f"{label} +{len(item.value)-1}" if len(item.value) > 1 else label)
@@ -109,17 +109,12 @@ class ClipboardPanel(QtWidgets.QFrame):
         layout.setContentsMargins(0, 1, 4, 1)
         layout.setSpacing(4)
         self.scroll.setWidget(contents)
-        locked = sum(item.locked for item in items)
-        self.title.setText(f"剪贴板   /   {len(items):02d}   ·   锁定 {locked}")
-        if not settings["clipboard_persist"]:
-            retention = "仅本次会话"
-        elif settings["clipboard_locked_only"]:
-            retention = "加密保留锁定项"
-        else:
-            retention = "加密保留全部"
-        self.detail.setText(retention + ("   ·   左侧 × 删除" if items else "   ·   复制内容后显示在这里"))
-        for item in sorted(items, key=lambda value: not value.locked):
-            kind, content = _caption(item)
+        locked = [item for item in items if item.locked]
+        self.title.setText(f"已锁定   /   {len(locked):02d}")
+        retention = "加密保留锁定项" if settings["clipboard_persist"] else "仅本次会话"
+        self.detail.setText(retention + ("   ·   左侧 × 删除" if locked else "   ·   锁定小球后显示在这里"))
+        for item in locked:
+            kind, content = clip_caption(item)
             row = QtWidgets.QFrame(contents)
             row.setObjectName("clipRow")
             row.setFixedHeight(31)

@@ -488,7 +488,7 @@ class WorkbenchQtTests(unittest.TestCase):
         self.assertIn("80 × 70", preview.body.text())
         self.assertFalse(preview.bitmap.pixmap().isNull())
 
-    def test_hover_dashboard_includes_overflow_and_left_delete_confirms_locked_records(self):
+    def test_hover_dashboard_shows_only_locked_items_and_left_delete_confirms(self):
         self.config[CONFIG_KEY] = {"clipboard_limit": 24}
         self.plugin.apply_settings(self.config)
         self.plugin.set_visible(True)
@@ -498,11 +498,16 @@ class WorkbenchQtTests(unittest.TestCase):
         item = self.plugin.clipboard_items()[0]
         self.plugin.clipboard_action("lock", item.key)
         self.assertGreater(window._overflow, 0)
+        menu = QtWidgets.QMenu(window)
+        window._add_clip_overflow(menu)
+        covered = menu.actions()[0].menu()
+        self.assertTrue(covered.actions())
+        self.assertNotIn(item.value, [action.text() for action in covered.actions()])
         window._dashboard_move(window.anchor)
         QtTest.QTest.qWait(270)
         self.assertTrue(window._dashboard_open)
         self.assertTrue(window._dashboard.isVisible())
-        self.assertEqual(len(window._dashboard.rows), 24)
+        self.assertEqual(set(window._dashboard.rows), {item.key})
         self.assertTrue(window._dashboard_contains(window._dashboard_rect.center()))
         delete = window._dashboard.rows[item.key][0]
         copy = window._dashboard.rows[item.key][1]
@@ -513,6 +518,13 @@ class WorkbenchQtTests(unittest.TestCase):
         delete.click()
         self.assertEqual(len(self.plugin.clipboard_items()), 23)
         self.assertNotIn(item.key, window._dashboard.rows)
+        self.assertIn("锁定小球后", window._dashboard.detail.text())
+        another = self.plugin.clipboard_items()[0]
+        self.plugin.clipboard_action("lock", another.key)
+        self.assertEqual(set(window._dashboard.rows), {another.key})
+        window._dashboard.rows[another.key][2].click()
+        self.assertFalse(window._dashboard.rows)
+        self.assertTrue(any(clip.key == another.key and not clip.locked for clip in self.plugin.clipboard_items()))
         self.assertTrue(self._begin(QtCore.QUrl.fromLocalFile(str(self.source))).isAccepted())
         self.assertFalse(window._dashboard_open)
 
