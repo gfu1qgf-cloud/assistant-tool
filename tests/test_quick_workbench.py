@@ -13,7 +13,7 @@ from app_plugins.builtin.quick_workbench.images import run_image_split, split_im
 from app_plugins.builtin.quick_workbench.clipboard import CLIP_FILE, ClipboardHistory, clip_mime, make_clip, clip_from_mime
 from app_plugins.builtin.quick_workbench.orbit import DEFAULT_BALL_SIZE, MAX_BALL_SIZE, layout_orbit
 from app_plugins.builtin.quick_workbench.plugin import CONFIG_KEY, STATE_FILE, FileOperation, QuickWorkbenchPlugin, QuickWorkbenchSettings
-from app_plugins.builtin.quick_workbench.satellite_ui import satellite_layout, satellite_rects
+from app_plugins.builtin.quick_workbench.satellite_ui import circuit_lines, satellite_layout, satellite_rects
 from model.AppDataStorage import ApplicationStorage
 from model.BackgroundTasks import BackgroundTaskManager, BackgroundTaskResultError, TaskRunContext
 from qt_compat import QtCore, QtGui, QtTest, QtWidgets
@@ -180,6 +180,16 @@ class ClipboardHistoryTests(unittest.TestCase):
         self.assertGreaterEqual(len(spans), 7)
         self.assertLess(len({(route.stem[-1].x(), route.stem[-1].y()) for route in routes.values()}), 5)
         self.assertTrue(all(route.stem[-1] == route.twig[0] for route in routes.values()))
+        paths = list(routes.values())
+        self.assertEqual(circuit_lines(paths + paths), circuit_lines(paths))
+        for route in routes.values():
+            port = route.stem[0] - QtCore.QPointF(anchor)
+            self.assertAlmostEqual(port.x()**2 + port.y()**2, 36**2)
+            points = [*route.stem, *route.twig]
+            for first, second in zip(points, points[1:]):
+                dx, dy = abs(first.x() - second.x()), abs(first.y() - second.y())
+                self.assertTrue(min(dx, dy) < 1e-6 or abs(dx - dy) < 1e-6,
+                                f"non-45° connection: {dx}, {dy}")
         new = make_clip("text", "new")
         next_rects, _, updated = satellite_layout(anchor, area, 72, [new, *items[2:], items[0]], slots)
         for item in [*items[2:], items[0]]:

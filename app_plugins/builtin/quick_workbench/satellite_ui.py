@@ -15,17 +15,13 @@ TONES = {
 }
 
 
-_HUBS = ((61, -36), (75, 9), (57, 43))
-# Coordinates are in a rotated, screen-facing frame. Each group shares a
-# junction. Alternate short and long terminals instead of building a circle.
+# Coordinates are in a rotated, screen-facing frame. Alternate short
+# and long terminals; their circuit traces are routed separately.
 _TERMINALS = (
-    (96, -65, 0), (106, 0, 1), (93, 61, 2),
-    (145, -38, 0), (152, 28, 1), (139, 87, 2),
-    (128, -108, 0), (195, -69, 0), (198, -5, 1), (193, 63, 2),
-    (176, -111, 0), (241, -34, 1), (237, 37, 1), (186, 109, 2),
-    (100, 119, 2), (85, -142, 0), (230, -115, 0), (275, -76, 0),
-    (286, 2, 1), (273, 77, 2), (231, 106, 2), (198, 151, 2),
-    (142, 143, 2), (281, 126, 2),
+    (96, -65), (106, 0), (93, 61), (145, -38), (152, 28), (139, 87),
+    (128, -108), (195, -69), (198, -5), (193, 63), (176, -111), (241, -34),
+    (237, 37), (186, 109), (100, 119), (85, -142), (230, -115), (275, -76),
+    (286, 2), (273, 77), (231, 106), (198, 151), (142, 143), (281, 126),
 )
 
 
@@ -37,12 +33,6 @@ class SatelliteRoute:
 
 def _distance(a, b):
     return (a.x() - b.x())**2 + (a.y() - b.y())**2
-
-
-def _toward(a, b, distance):
-    dx, dy = b.x() - a.x(), b.y() - a.y()
-    span = math.hypot(dx, dy)
-    return QtCore.QPointF(a.x() + dx * distance / span, a.y() + dy * distance / span) if span else QtCore.QPointF(a)
 
 
 def _heading(anchor, area):
@@ -59,6 +49,49 @@ def _heading(anchor, area):
     return math.atan2(-.23, dx)
 
 
+def _circuit_route(center, point, radius, phase):
+    dx, dy = point.x() - center.x(), point.y() - center.y()
+    horizontal = abs(math.cos(phase)) >= abs(math.sin(phase))
+    # If a boundary fallback puts a node almost sideways, use its nearest
+    # cardinal side so the trace doesn't turn back across the main sphere.
+    if abs(dx if horizontal else dy) < radius + RADIUS + 15:
+        horizontal = abs(dx) >= abs(dy)
+    forward = -1 if (dx if horizontal else dy) < 0 else 1
+    u, v = (abs(dx), dy) if horizontal else (abs(dy), dx)
+
+    def screen(a, b):
+        return center + (QtCore.QPointF(a * forward, b) if horizontal else QtCore.QPointF(b, a * forward))
+
+    side = 0 if abs(v) < radius * .71 else (1 if v > 0 else -1)
+    rim_v = side * radius * .57
+    rim_u = math.sqrt(radius**2 - rim_v**2)
+    end = u - RADIUS + .75
+    if end < rim_u + 4:
+        # Rare diagonal near the sphere: use the exact rim intersection and
+        # an octilinear trace to the nearest point on the terminal's circle.
+        diagonal = (1 if v >= 0 else -1)
+        rim_u, rim_v = radius / math.sqrt(2), diagonal * radius / math.sqrt(2)
+        end = max(rim_u, end)
+    run = max(0, end - rim_u)
+    stem_bend = min(14, run * .45) if side else 0
+    hub_v = rim_v + side * stem_bend
+    hub_u = rim_u + stem_bend + min(12 if side else 18, max(0, run - stem_bend) * .6)
+    stem = (screen(rim_u, rim_v), screen(rim_u + stem_bend, hub_v), screen(hub_u, hub_v))
+
+    vertical = abs(v - hub_v)
+    sign = 1 if v >= hub_v else -1
+    free = max(0, end - hub_u)
+    if vertical <= free:
+        lead = min(25, (free - vertical) * .38)
+        twig = (screen(hub_u, hub_v), screen(hub_u + lead, hub_v),
+                screen(hub_u + lead + vertical, v), screen(end, v))
+    else:
+        first, last = min(23, free * .55), min(11, free * .23)
+        twig = (screen(hub_u, hub_v), screen(hub_u + first, hub_v + sign * first),
+                screen(hub_u + first, v - sign * last), screen(hub_u + first + last, v), screen(end, v))
+    return SatelliteRoute(stem, twig)
+
+
 def _available_slots(anchor, area, diameter, required):
     center = QtCore.QPointF(anchor)
     bounds = QtCore.QRectF(area.adjusted(RADIUS + 6, RADIUS + 6, -(RADIUS + 6), -(RADIUS + 6)))
@@ -70,23 +103,15 @@ def _available_slots(anchor, area, diameter, required):
     def mapped(x, y):
         return center + QtCore.QPointF((x + extra) * cs - y * sn, (x + extra) * sn + y * cs)
 
-    def add(point, hub, knee):
+    def add(point):
         if not bounds.contains(point) or _distance(point, center) < (diameter / 2 + RADIUS + 9)**2:
             return
         if any(_distance(point, preceding[0]) < 34**2 for preceding in slots):
             return
-        if not QtCore.QRectF(area).contains(hub):
-            hub = _toward(center, point, max(diameter / 2 + 12, math.sqrt(_distance(point, center)) * .55))
-        rim = _toward(center, hub, diameter / 2 + 1)
-        neck = _toward(rim, hub, 7)
-        if not QtCore.QRectF(area).contains(knee) or _distance(knee, point) < (RADIUS + 2)**2:
-            knee = _toward(hub, point, math.sqrt(_distance(hub, point)) * .52)
-        link = _toward(point, knee, RADIUS - .6)
-        slots.append((point, SatelliteRoute((rim, neck, hub), (hub, knee, link))))
+        slots.append((point, _circuit_route(center, point, diameter / 2, phase)))
 
-    for x, y, index in _TERMINALS:
-        hx, hy = _HUBS[index]
-        add(mapped(x, y), mapped(hx, hy), mapped(hx + .44 * (x - hx), hy + .75 * (y - hy)))
+    for x, y in _TERMINALS:
+        add(mapped(x, y))
         if len(slots) >= required:
             return slots
     if len(slots) < required:
@@ -95,11 +120,7 @@ def _available_slots(anchor, area, diameter, required):
         for i in range(200):
             angle = phase + i * 2.399963229728653
             reach = diameter / 2 + 51 + 27 * (i % 8) + 5 * (i % 3)
-            vx, vy = math.cos(angle), math.sin(angle)
-            node = center + QtCore.QPointF(reach * vx, reach * vy)
-            hub = center + QtCore.QPointF((diameter / 2 + 19) * vx, (diameter / 2 + 19) * vy)
-            knee = QtCore.QPointF((node.x() + hub.x()) / 2 + 8 * vy, (node.y() + hub.y()) / 2 - 8 * vx)
-            add(node, hub, knee)
+            add(center + QtCore.QPointF(reach * math.cos(angle), reach * math.sin(angle)))
             if len(slots) >= required:
                 break
     return slots
@@ -131,41 +152,68 @@ def satellite_rects(anchor, area, diameter, items):
     return satellite_layout(anchor, area, diameter, items)[0]
 
 
-def paint_connections(painter, items, routes, hot):
+def circuit_lines(routes):
+    """Union overlapping copper runs so shared trunks are painted just once."""
+    runs = {}
+    for route in routes:
+        for points in (route.stem, route.twig):
+            for start, end in zip(points, points[1:]):
+                dx, dy = end.x() - start.x(), end.y() - start.y()
+                if abs(dx) + abs(dy) < 1e-5:
+                    continue
+                if abs(dx) < 1e-5:
+                    axis, offset, span = "v", start.x(), (start.y(), end.y())
+                else:
+                    axis = 0 if abs(dy) < 1e-5 else 1 if dx * dy > 0 else -1
+                    offset, span = start.y() - axis * start.x(), (start.x(), end.x())
+                runs.setdefault((axis, round(offset, 5)), []).append(tuple(sorted(span)))
+    lines = []
+    for (axis, offset), spans in runs.items():
+        merged = []
+        for first, last in sorted(spans):
+            if merged and first <= merged[-1][1] + 1e-5:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], last))
+            else:
+                merged.append((first, last))
+        lines.extend(QtCore.QLineF(offset, first, offset, last) if axis == "v" else
+                     QtCore.QLineF(first, first * axis + offset, last, last * axis + offset)
+                     for first, last in merged)
+    return lines
+
+
+def paint_connections(painter, lines, selected):
     painter.save()
-    painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
-    stems = {}
-    for item in items:
-        route = routes.get(item.key)
-        if route is not None:
-            key = tuple((round(p.x(), 4), round(p.y(), 4)) for p in route.stem)
-            stems[key] = (route.stem, item.key == hot or stems.get(key, (None, False))[1])
     pen = QtGui.QPen()
     pen.setCapStyle(QtCore.Qt.PenCapStyle.RoundCap)
-    pen.setJoinStyle(QtCore.Qt.PenJoinStyle.RoundJoin)
-    for points, selected in stems.values():
-        pen.setWidthF(3.0 if selected else 2.55)
-        pen.setColor(QtGui.QColor("#3A63FFE4" if selected else "#1F4F9DC3"))
-        painter.setPen(pen)
-        painter.drawPolyline(QtGui.QPolygonF(points))
-        pen.setWidthF(1.15)
-        pen.setColor(QtGui.QColor("#D46AEBDD" if selected else "#99547D9B"))
-        painter.setPen(pen)
-        painter.drawPolyline(QtGui.QPolygonF(points))
-    for item in items:
-        route = routes.get(item.key)
-        if route is None:
-            continue
-        color = QtGui.QColor("#FFDA83" if item.locked else TONES[item.kind][1])
-        color.setAlpha(230 if item.key == hot else 119 if item.locked else 145)
-        pen.setColor(color)
-        pen.setWidthF(1.45 if item.key == hot else 1.1)
-        painter.setPen(pen)
-        painter.drawPolyline(QtGui.QPolygonF(route.twig))
+    groups = [(lines, (("#2436B5FF", 3.0), ("#9A65CEFF", 1.05)))]
+    if selected is not None:
+        groups.append((circuit_lines((selected,)), (("#4C43C9FF", 4.3), ("#EB98EBFF", 1.4))))
+    for segments, layers in groups:
+        for color, width in layers:
+            pen.setWidthF(width)
+            pen.setColor(QtGui.QColor(color))
+            painter.setPen(pen)
+            painter.drawLines(segments)
+    painter.restore()
+
+
+def paint_ports(painter, routes, hot):
+    ports = {}
+    for key, route in routes.items():
+        point = route.stem[0]
+        identity = (point.x(), point.y())
+        ports[identity] = (point, key == hot or ports.get(identity, (None, False))[1])
+    painter.save()
     painter.setPen(QtCore.Qt.PenStyle.NoPen)
-    for points, selected in stems.values():
-        painter.setBrush(QtGui.QColor("#83FFDD" if selected else "#708DAB"))
-        painter.drawEllipse(points[-1], 2.25, 2.25)
+    for point, active in ports.values():
+        radius = 6.0 if active else 4.6
+        glow = QtGui.QRadialGradient(point, radius)
+        glow.setColorAt(0, QtGui.QColor("#B57ADCFF" if active else "#A34BC9FF"))
+        glow.setColorAt(1, QtGui.QColor("#004BC9FF"))
+        painter.setBrush(glow)
+        painter.drawEllipse(point, radius, radius)
+        painter.setBrush(QtGui.QColor("#EEFBFF" if active else "#C3F1FF"))
+        painter.drawEllipse(point, 2 if active else 1.65, 2 if active else 1.65)
     painter.restore()
 
 

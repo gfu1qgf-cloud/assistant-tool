@@ -5,7 +5,7 @@ from pathlib import Path
 from qt_compat import QtCore, QtGui, QtWidgets, is_qobject_deleted
 from .clipboard import clip_mime
 from .orbit import PADDING, connector, layout_orbit
-from .satellite_ui import SatellitePreview, paint_connections, paint_satellite, satellite_layout
+from .satellite_ui import SatellitePreview, circuit_lines, paint_connections, paint_ports, paint_satellite, satellite_layout
 
 
 _COPY = QtCore.Qt.DropAction.CopyAction
@@ -43,6 +43,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self._moved = False
         self.satellites = {}
         self._satellite_routes = {}
+        self._satellite_lines = []
         self._satellite_slots = {}
         self._clip_hover = self._clip_press = self._clip_flash = None
         self._clip_preview = None
@@ -113,6 +114,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
             items = sorted(self.plugin.clipboard_items(), key=lambda item: not item.locked)
             self.satellites, self._satellite_routes, self._satellite_slots = satellite_layout(
                 self.anchor, area, self.diameter, items, self._satellite_slots)
+        self._satellite_lines = circuit_lines(self._satellite_routes.values())
         bounds = self.orbit.bounds
         for rect in self.satellites.values():
             bounds = bounds.united(rect.adjusted(-6, -6, 6, 6).toAlignedRect())
@@ -605,10 +607,12 @@ class WorkbenchWindow(QtWidgets.QWidget):
             self._chip(painter, orbit.actions[_STATUS], self._brief, muted=True)
         if self.satellites:
             items = self.plugin.clipboard_items()
-            paint_connections(painter, items, self._satellite_routes, self._clip_hover)
+            paint_connections(painter, self._satellite_lines, self._satellite_routes.get(self._clip_hover))
             for item in items:
                 rect = self.satellites.get(item.key)
                 if rect is not None:
                     paint_satellite(painter, item, rect, item.key == self._clip_hover, item.key == self._clip_flash)
         self._ball(painter, orbit.ball)
+        if self._satellite_routes:
+            paint_ports(painter, self._satellite_routes, self._clip_hover)
         painter.end()
