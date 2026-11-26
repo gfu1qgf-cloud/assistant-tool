@@ -12,12 +12,13 @@ from PIL import Image
 from app_plugins.builtin.quick_workbench.images import run_image_split, split_image
 from app_plugins.builtin.quick_workbench.clipboard import CLIP_FILE, ClipboardHistory, clip_mime, make_clip, clip_from_mime
 from app_plugins.builtin.quick_workbench.orbit import DEFAULT_BALL_SIZE, MAX_BALL_SIZE, layout_orbit
-from app_plugins.builtin.quick_workbench.plugin import CONFIG_KEY, STATE_FILE, FileOperation, QuickWorkbenchPlugin, QuickWorkbenchSettings
+from app_plugins.builtin.quick_workbench.plugin import CONFIG_KEY, HOTKEY_KEY, STATE_FILE, FileOperation, QuickWorkbenchPlugin, QuickWorkbenchSettings
 from app_plugins.builtin.quick_workbench.clipboard_panel import panel_placement
 from app_plugins.builtin.quick_workbench.satellite_ui import MAX_VISIBLE_TRACES, circuit_lines, satellite_layout
 from app_plugins.builtin.quick_workbench.task_progress import TaskIndicator, task_indicator
 from model.AppDataStorage import ApplicationStorage
 from model.BackgroundTasks import BackgroundTaskManager, BackgroundTaskResultError, TaskRunContext
+from model.GlobalHotkey import DEFAULT_QUICK_WORKBENCH_HOTKEY, QUICK_WORKBENCH_HOTKEY_ID, GlobalHotkeyManager
 from qt_compat import QtCore, QtGui, QtTest, QtWidgets
 
 
@@ -262,6 +263,9 @@ class WorkbenchQtTests(unittest.TestCase):
         self.source.parent.mkdir()
         Image.new("RGB", (6, 3)).save(self.source)
         self.manager = BackgroundTaskManager()
+        hotkey = patch.object(GlobalHotkeyManager, "_register_native", return_value=(True, ""))
+        hotkey.start()
+        self.addCleanup(hotkey.stop)
         self.plugin = QuickWorkbenchPlugin()
         self.plugin.register_operation(FileOperation("future", "测试视频动作", "第二种动作", frozenset({".mp4"}),
                                                     lambda *_: None, "运行"))
@@ -688,6 +692,73 @@ class WorkbenchQtTests(unittest.TestCase):
         window = self.plugin.window
         self.assertTrue(QtGui.QGuiApplication.primaryScreen().availableGeometry().contains(window.geometry()))
         self.assertEqual(state.read_json()["anchor"], [-900000, -900000])
+
+    def test_global_hotkey_reveals_a_hidden_ball_and_raises_it_when_already_visible(self):
+        screen = QtGui.QGuiApplication.primaryScreen()
+        hotkey = self.plugin.hotkey_manager
+        self.assertTrue(hotkey.is_registered)
+        self.assertEqual(hotkey.hotkey_id, QUICK_WORKBENCH_HOTKEY_ID)
+        self.assertEqual(hotkey.sequence, DEFAULT_QUICK_WORKBENCH_HOTKEY)
+        self.assertIsNone(self.plugin.window)
+        with patch.object(QtGui.QCursor, "pos", return_value=screen.geometry().center()):
+            hotkey.activated.emit()
+            window = self.plugin.window
+            self.assertTrue(window.isVisible())
+            self.assertTrue(window.windowFlags() & QtCore.Qt.WindowType.WindowStaysOnTopHint)
+            self.assertTrue(window.testAttribute(QtCore.Qt.WidgetAttribute.WA_ShowWithoutActivating))
+            self.assertEqual(window._locate_pulse.state(), QtCore.QAbstractAnimation.State.Running)
+            original = QtCore.QPoint(window.anchor)
+            with patch.object(window, "raise_") as raised:
+                hotkey.activated.emit()
+            raised.assert_called_once()
+            self.assertEqual(window.anchor, original)
+            window.grab()
+            self.assertIn("locate_ball", {call.args[0].command_id for call in self.context.register_command.call_args_list})
+        self.plugin.set_visible(False)
+        self.assertEqual(window._locate_pulse.state(), QtCore.QAbstractAnimation.State.Stopped)
+        self.plugin.stop()
+        self.assertFalse(hotkey.is_registered)
+        hotkey.activated.emit()
+        self.assertIsNone(self.plugin.window)
+
+    def test_global_hotkey_recovers_on_cursor_screen_without_moving_during_drag(self):
+        self.plugin.set_visible(True)
+        window = self.plugin.window
+        original = QtCore.QPoint(window.anchor)
+        self.plugin.remember_anchor(original)
+        other_area = QtCore.QRect(-1400, 0, 1400, 1000)
+        other = SimpleNamespace(availableGeometry=lambda: other_area)
+        original_screen = QtGui.QGuiApplication.primaryScreen()
+        to_screen = lambda point: other if other_area.contains(point) else original_screen
+        with patch.object(QtGui.QCursor, "pos", return_value=other_area.center()), \
+             patch.object(QtGui.QGuiApplication, "screenAt", side_effect=to_screen), \
+             patch.object(window, "_relayout"):
+            window.dragging = True
+            self.plugin.locate_ball()
+            self.assertEqual(window.anchor, original)
+            window.dragging = False
+            self.plugin.locate_ball()
+            self.assertTrue(other_area.contains(window.anchor))
+        self.assertEqual(self.context.storage.file(STATE_FILE).read_json()["anchor"], [original.x(), original.y()])
+
+    def test_custom_hotkey_is_saved_and_occupied_replacement_keeps_previous_key(self):
+        settings = QuickWorkbenchSettings()
+        label, editor, page = settings.hotkey_fields()[0]
+        self.assertEqual(label, "找回悬浮球")
+        self.assertEqual(page, settings.widget)
+        editor.setKeySequence(QtGui.QKeySequence("Ctrl+Shift+F10"))
+        settings.validate()
+        settings.update_config(self.config)
+        self.assertTrue(self.plugin.apply_settings(self.config))
+        self.assertEqual(self.plugin.hotkey_manager.sequence, "Ctrl+Shift+F10")
+        self.config[CONFIG_KEY][HOTKEY_KEY] = "Ctrl+Alt+I"
+        with patch.object(self.plugin.hotkey_manager, "_register_native", side_effect=[(False, "占用"), (True, "")]):
+            self.assertFalse(self.plugin.apply_settings(self.config))
+        self.plugin.update_config(self.config)
+        self.assertEqual(self.plugin.hotkey_manager.sequence, "Ctrl+Shift+F10")
+        self.assertEqual(self.config[CONFIG_KEY][HOTKEY_KEY], "Ctrl+Shift+F10")
+        self.assertIn("仍可从工具菜单找回", self.context.log.call_args.args[0])
+        settings.widget.close()
 
     def test_forced_hide_and_legacy_startup_do_not_overwrite_actual_visibility(self):
         self.config[CONFIG_KEY] = {"show_at_start": True}

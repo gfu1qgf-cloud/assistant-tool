@@ -90,6 +90,8 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self._status_timer.timeout.connect(self._dismiss_status)
         self._motion = self._animation(170)
         self._cut = self._animation(650)
+        self._locate_pulse = self._animation(1100)
+        self._locate_pulse.setEasingCurve(QtCore.QEasingCurve.Type.Linear)
         self._axis = "horizontal"
         self.setToolTip("悬停查看剪贴板；处理文件时，把文件拖到主球。")
 
@@ -113,12 +115,23 @@ class WorkbenchWindow(QtWidgets.QWidget):
                                     max(area.top() + offset, min(point.y(), area.bottom() - offset)))
         self._relayout()
 
-    def show_ball(self):
-        if self.anchor is None or QtGui.QGuiApplication.screenAt(self.anchor) is None:
-            self.anchor = self._screen().availableGeometry().bottomRight() - QtCore.QPoint(self.diameter // 2 + 17, 132)
-        self._place(self.anchor)
+    def show_ball(self, *, locate=False):
+        # A locate pressed during a drag must not move a live drop target.
+        if not (locate and (self.dragging or self._press is not None or self._clip_press is not None)):
+            anchor_screen = QtGui.QGuiApplication.screenAt(self.anchor) if self.anchor is not None else None
+            screen = self._screen(QtGui.QCursor.pos()) if locate else anchor_screen or self._screen()
+            if anchor_screen != screen:
+                self._hide_dashboard(relayout=False)
+                self._clear_clip_hover()
+                self.anchor = screen.availableGeometry().bottomRight() - QtCore.QPoint(self.diameter // 2 + 17, 132)
+            if self.anchor is None:
+                return
+            self._place(self.anchor, screen.availableGeometry().center())
         self.show()
         self.raise_()
+        if locate:
+            self._locate_pulse.stop()
+            self._locate_pulse.start()
 
     def _relayout(self):
         if self.anchor is None:
@@ -469,6 +482,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
             self._background.changed.disconnect(self._schedule_progress_refresh)
         self._progress_refresh.stop()
         self._progress_motion.stop()
+        self._locate_pulse.stop()
         self._clip_press = None
         self._hide_dashboard(relayout=False)
         self._clear_clip_hover()
@@ -733,6 +747,18 @@ class WorkbenchWindow(QtWidgets.QWidget):
         painter.drawText(tag, QtCore.Qt.AlignmentFlag.AlignCenter, progress.badge)
         painter.restore()
 
+    def _draw_locate_pulse(self, painter, rect):
+        if self._locate_pulse.state() != QtCore.QAbstractAnimation.State.Running:
+            return
+        phase = float(self._locate_pulse.currentValue() or 0)
+        fade = 1 - (phase * 2 % 1)
+        radius = 3 + (1 - fade) * 5
+        painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+        color = QtGui.QColor("#ABF7FF")
+        color.setAlphaF(0.88 * fade)
+        self._ink(painter, color, 2.2)
+        painter.drawEllipse(rect.adjusted(-radius, -radius, radius, radius))
+
     def _saw(self, painter, center, phase):
         painter.save()
         painter.translate(center)
@@ -806,6 +832,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
                 if rect is not None:
                     paint_satellite(painter, item, rect, item.key == self._clip_hover, item.key == self._clip_flash)
         self._ball(painter, orbit.ball)
+        self._draw_locate_pulse(painter, orbit.ball)
         self._draw_task_progress(painter, orbit.ball)
         if self._overflow:
             painter.setPen(QtCore.Qt.PenStyle.NoPen)

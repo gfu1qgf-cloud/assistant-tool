@@ -4,13 +4,18 @@ from pathlib import Path
 
 from app_plugins.api import PluginCommand, PluginSettingsPage, TOOLS_MENU
 from model.BackgroundTasks import directory_resource
-from qt_compat import QtCore, QtWidgets
+from model.GlobalHotkey import (
+    DEFAULT_QUICK_WORKBENCH_HOTKEY, QUICK_WORKBENCH_HOTKEY_ID,
+    GlobalHotkeyManager, hotkey_setting_changed, normalize_hotkey_sequence,
+)
+from qt_compat import QtCore, QtGui, QtWidgets
 from .clipboard import ClipboardCollection, DEFAULT_LIMIT, MAX_LIMIT, copy_clip
 from .orbit import DEFAULT_BALL_SIZE, MAX_BALL_SIZE, MIN_BALL_SIZE
 
 
 CONFIG_KEY = "quick_workbench"
 STATE_FILE = "floating_state.json"
+HOTKEY_KEY = "locate_hotkey"
 STARTUP_CHOICES = (("记住上次", "remember"), ("总是显示", "show"), ("总是隐藏", "hide"))
 
 
@@ -46,6 +51,7 @@ def _settings(config):
             "animate": value.get("animate") is not False,
             "ball_size": size, "clipboard_capture": value.get("clipboard_capture") is not False,
             "clipboard_persist_unlocked": value.get("clipboard_persist_unlocked", legacy_all) is True,
+            HOTKEY_KEY: value.get(HOTKEY_KEY, DEFAULT_QUICK_WORKBENCH_HOTKEY),
             "clipboard_limit": limit}
 
 
@@ -70,9 +76,12 @@ class QuickWorkbenchSettings:
         size_row.addWidget(self.ball_size_label)
         size_layout.addRow("悬浮球直径：", size_row)
         size_layout.addRow("启动时的悬浮球：", self.startup)
+        self.hotkey_edit = QtWidgets.QKeySequenceEdit(self.widget)
+        self.hotkey_edit.setMaximumSequenceLength(1)
+        size_layout.addRow("全局找回快捷键：", self.hotkey_edit)
         layout.addLayout(size_layout)
         layout.addWidget(self.animation)
-        text = QtWidgets.QLabel("拖动后会记住位置。可在「工具 → 快捷工作台 · 悬浮球」随时显示或隐藏。", self.widget)
+        text = QtWidgets.QLabel("拖动后会记住位置。也可从「工具 → 找回悬浮球」显示并置顶。", self.widget)
         text.setWordWrap(True)
         layout.addWidget(text)
         capture_group = QtWidgets.QGroupBox("剪贴板小球", self.widget)
@@ -101,6 +110,20 @@ class QuickWorkbenchSettings:
         self.clipboard_persist.setChecked(settings["clipboard_persist_unlocked"])
         self.clipboard_limit.setMinimum(max(1, self.locked_count()))
         self.clipboard_limit.setValue(settings["clipboard_limit"])
+        try:
+            shortcut = normalize_hotkey_sequence(settings[HOTKEY_KEY])
+        except ValueError:
+            shortcut = DEFAULT_QUICK_WORKBENCH_HOTKEY
+        self.hotkey_edit.setKeySequence(QtGui.QKeySequence(shortcut))
+
+    def hotkey_fields(self):
+        return (("找回悬浮球", self.hotkey_edit, self.widget),)
+
+    def _normalized_hotkey(self):
+        return normalize_hotkey_sequence(self.hotkey_edit.keySequence().toString(QtGui.QKeySequence.PortableText))
+
+    def validate(self):
+        self._normalized_hotkey()
 
     def update_config(self, config):
         config[CONFIG_KEY] = {"startup_mode": self.startup.currentData(), "show_at_start": self._legacy_show,
@@ -108,6 +131,7 @@ class QuickWorkbenchSettings:
                               "ball_size": self.ball_size.value(),
                               "clipboard_capture": self.clipboard_capture.isChecked(),
                               "clipboard_persist_unlocked": self.clipboard_persist.isChecked(),
+                              HOTKEY_KEY: self._normalized_hotkey(),
                               "clipboard_limit": self.clipboard_limit.value()}
 
 
@@ -123,6 +147,8 @@ class QuickWorkbenchPlugin:
         self.window = None
         self.handle = None
         self.clips = None
+        self.hotkey_manager = None
+        self.locate_hotkey = DEFAULT_QUICK_WORKBENCH_HOTKEY
         self.settings = _settings({})
         self._floating = {}
         self._saved_floating = {}
@@ -153,6 +179,10 @@ class QuickWorkbenchPlugin:
             frozenset({TOOLS_MENU}), tooltip="拖入文件，选择对应的快捷功能", order=95,
             checkable=True, checked=lambda: bool(self.window and self.window.isVisible()),
         ))
+        context.register_command(PluginCommand(
+            "locate_ball", "找回悬浮球", lambda _rows: self.locate_ball(),
+            frozenset({TOOLS_MENU}), tooltip="显示悬浮球并置顶；快捷键可在快捷工作台设置中修改。", order=96,
+        ))
         context.register_settings_page(PluginSettingsPage(
             "settings", "快捷工作台",
             lambda parent: QuickWorkbenchSettings(parent, locked_count=lambda: sum(item.locked for item in self.clipboard_items())),
@@ -161,6 +191,14 @@ class QuickWorkbenchPlugin:
 
     def start(self):
         self.apply_settings(self.context.load_config())
+        if self.hotkey_manager is None:
+            self.hotkey_manager = GlobalHotkeyManager(hotkey_id=QUICK_WORKBENCH_HOTKEY_ID)
+            self.hotkey_manager.activated.connect(self.locate_ball)
+            try:
+                self.locate_hotkey = normalize_hotkey_sequence(self.settings[HOTKEY_KEY])
+            except ValueError:
+                self.locate_hotkey = DEFAULT_QUICK_WORKBENCH_HOTKEY
+            self._register_hotkey(self.locate_hotkey)
         if self.clips is None:
             self.clips = ClipboardCollection(self.context, self._clips_changed)
             self.clips.configure(self.settings["clipboard_limit"], self.settings["clipboard_persist_unlocked"], initial=True)
@@ -208,9 +246,31 @@ class QuickWorkbenchPlugin:
         if self.clips is not None:
             self.clips.configure(self.settings["clipboard_limit"], self.settings["clipboard_persist_unlocked"])
             self.clips.listen(bool(self.window and self.window.isVisible() and self.settings["clipboard_capture"]))
+        shortcut = self.settings[HOTKEY_KEY]
+        if self.hotkey_manager is not None and hotkey_setting_changed(shortcut, self.locate_hotkey):
+            return self._register_hotkey(shortcut)
         return True
 
-    def set_visible(self, visible, *, remember=True):
+    def _register_hotkey(self, shortcut):
+        try:
+            if self.hotkey_manager.register(shortcut):
+                self.locate_hotkey = self.hotkey_manager.sequence
+                return True
+            error = self.hotkey_manager.last_error
+        except ValueError as exc:
+            error = str(exc)
+        self.context.log(f"找回悬浮球：全局快捷键无法启用（{error}）。仍可从工具菜单找回。")
+        return False
+
+    def update_config(self, config):
+        if self.hotkey_manager is not None:
+            value = config.get(CONFIG_KEY)
+            config[CONFIG_KEY] = {**(value if isinstance(value, dict) else {}), HOTKEY_KEY: self.locate_hotkey}
+
+    def locate_ball(self):
+        self.set_visible(True, locate=True)
+
+    def set_visible(self, visible, *, remember=True, locate=False):
         visible = bool(visible)
         if not visible:
             if self.window is not None:
@@ -221,7 +281,7 @@ class QuickWorkbenchPlugin:
                 self.window = WorkbenchWindow(self)
                 if "anchor" in self._floating:
                     self.window.anchor = QtCore.QPoint(*self._floating["anchor"])
-            self.window.show_ball()
+            self.window.show_ball(locate=locate)
         if remember:
             self._floating["visible"] = visible
             self._save_floating()
@@ -302,6 +362,11 @@ class QuickWorkbenchPlugin:
         return True, ""
 
     def stop(self):
+        if self.hotkey_manager is not None:
+            self.hotkey_manager.activated.disconnect(self.locate_ball)
+            self.hotkey_manager.close()
+            self.hotkey_manager.deleteLater()
+            self.hotkey_manager = None
         if self.window is not None:
             self.window.hide()
             self.window.deleteLater()
