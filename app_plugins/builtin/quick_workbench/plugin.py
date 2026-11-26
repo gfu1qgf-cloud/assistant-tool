@@ -41,11 +41,12 @@ def _settings(config):
         mode = "remember"
     limit = value.get("clipboard_limit", DEFAULT_LIMIT)
     limit = max(1, min(MAX_LIMIT, limit)) if type(limit) is int else DEFAULT_LIMIT
+    legacy_all = value.get("clipboard_persist") is True and value.get("clipboard_locked_only") is not True
     return {"startup_mode": mode, "show_at_start": value.get("show_at_start") is True,
             "animate": value.get("animate") is not False,
             "ball_size": size, "clipboard_capture": value.get("clipboard_capture") is not False,
-            "clipboard_persist": value.get("clipboard_persist") is True, "clipboard_limit": limit,
-            "clipboard_locked_only": value.get("clipboard_locked_only", value.get("clipboard_persist") is not True) is True}
+            "clipboard_persist_unlocked": value.get("clipboard_persist_unlocked", legacy_all) is True,
+            "clipboard_limit": limit}
 
 
 class QuickWorkbenchSettings:
@@ -77,16 +78,13 @@ class QuickWorkbenchSettings:
         capture_group = QtWidgets.QGroupBox("剪贴板小球", self.widget)
         capture_form = QtWidgets.QFormLayout(capture_group)
         self.clipboard_capture = QtWidgets.QCheckBox("悬浮球显示时收集新复制的内容", capture_group)
-        self.clipboard_persist = QtWidgets.QCheckBox("跨重启保留（仅在本机加密保存）", capture_group)
-        self.clipboard_locked_only = QtWidgets.QCheckBox("只保留锁定的小球", capture_group)
+        self.clipboard_persist = QtWidgets.QCheckBox("也跨重启保留未锁定的小球", capture_group)
         self.clipboard_limit = QtWidgets.QSpinBox(capture_group)
         self.clipboard_limit.setRange(1, MAX_LIMIT)
         capture_form.addRow(self.clipboard_capture)
         capture_form.addRow(self.clipboard_persist)
-        capture_form.addRow(self.clipboard_locked_only)
-        self.clipboard_persist.toggled.connect(self.clipboard_locked_only.setEnabled)
         capture_form.addRow("最多小球：", self.clipboard_limit)
-        note = QtWidgets.QLabel("取消跨重启保留会清除已保存的副本。数量不能低于已锁定条目数。", capture_group)
+        note = QtWidgets.QLabel("锁定后自动在本机加密保存，解锁后默认不跨重启保留。数量不能低于锁定项数。", capture_group)
         note.setWordWrap(True)
         capture_form.addRow(note)
         layout.addWidget(capture_group)
@@ -100,9 +98,7 @@ class QuickWorkbenchSettings:
         self.animation.setChecked(settings["animate"])
         self.ball_size.setValue(settings["ball_size"])
         self.clipboard_capture.setChecked(settings["clipboard_capture"])
-        self.clipboard_persist.setChecked(settings["clipboard_persist"])
-        self.clipboard_locked_only.setChecked(settings["clipboard_locked_only"])
-        self.clipboard_locked_only.setEnabled(self.clipboard_persist.isChecked())
+        self.clipboard_persist.setChecked(settings["clipboard_persist_unlocked"])
         self.clipboard_limit.setMinimum(max(1, self.locked_count()))
         self.clipboard_limit.setValue(settings["clipboard_limit"])
 
@@ -111,8 +107,7 @@ class QuickWorkbenchSettings:
                               "animate": self.animation.isChecked(),
                               "ball_size": self.ball_size.value(),
                               "clipboard_capture": self.clipboard_capture.isChecked(),
-                              "clipboard_persist": self.clipboard_persist.isChecked(),
-                              "clipboard_locked_only": self.clipboard_locked_only.isChecked(),
+                              "clipboard_persist_unlocked": self.clipboard_persist.isChecked(),
                               "clipboard_limit": self.clipboard_limit.value()}
 
 
@@ -168,8 +163,7 @@ class QuickWorkbenchPlugin:
         self.apply_settings(self.context.load_config())
         if self.clips is None:
             self.clips = ClipboardCollection(self.context, self._clips_changed)
-            self.clips.configure(self.settings["clipboard_limit"], self.settings["clipboard_persist"],
-                                 locked_only=self.settings["clipboard_locked_only"], initial=True)
+            self.clips.configure(self.settings["clipboard_limit"], self.settings["clipboard_persist_unlocked"], initial=True)
         self._read_floating_state()
         mode = self.settings["startup_mode"]
         visible = self._floating.get("visible", self.settings["show_at_start"]) if mode == "remember" else mode == "show"
@@ -212,8 +206,7 @@ class QuickWorkbenchPlugin:
         if self.window is not None:
             self.window.set_ball_size(self.settings["ball_size"])
         if self.clips is not None:
-            self.clips.configure(self.settings["clipboard_limit"], self.settings["clipboard_persist"],
-                                 locked_only=self.settings["clipboard_locked_only"])
+            self.clips.configure(self.settings["clipboard_limit"], self.settings["clipboard_persist_unlocked"])
             self.clips.listen(bool(self.window and self.window.isVisible() and self.settings["clipboard_capture"]))
         return True
 
@@ -260,8 +253,8 @@ class QuickWorkbenchPlugin:
             changed = history.clear_unlocked()
         else:
             return False
-        if changed:
-            self.clips.updated()
+        if changed and not self.clips.updated(immediate=operation in {"lock", "delete_confirmed"}):
+            self.context.notify("快捷工作台", "加密记录未能更新。请检查数据目录是否可写。", critical=True)
         return changed
 
     def start_operation(self, key, files, choice):

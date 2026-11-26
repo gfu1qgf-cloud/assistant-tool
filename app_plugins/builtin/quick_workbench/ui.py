@@ -7,6 +7,7 @@ from .clipboard import clip_mime
 from .clipboard_panel import ClipboardPanel, clip_caption, panel_placement
 from .orbit import PADDING, connector, layout_orbit
 from .satellite_ui import SatellitePreview, circuit_lines, paint_connections, paint_ports, paint_satellite, satellite_layout
+from .task_progress import TaskIndicator, task_indicator
 
 
 _COPY = QtCore.Qt.DropAction.CopyAction
@@ -53,6 +54,16 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self._dashboard_rect = QtCore.QRect()
         self._dashboard_bridge = QtCore.QRectF()
         self._overflow = 0
+        self._background = getattr(getattr(plugin, "context", None), "background_tasks", None)
+        self._task_progress = TaskIndicator()
+        self._progress_phase = 0
+        self._progress_refresh = QtCore.QTimer(self)
+        self._progress_refresh.setSingleShot(True)
+        self._progress_refresh.setInterval(85)
+        self._progress_refresh.timeout.connect(self._refresh_task_progress)
+        self._progress_motion = QtCore.QTimer(self)
+        self._progress_motion.setInterval(50)
+        self._progress_motion.timeout.connect(self._advance_progress_arc)
         self._dashboard_show = QtCore.QTimer(self)
         self._dashboard_show.setInterval(220)
         self._dashboard_show.setSingleShot(True)
@@ -139,7 +150,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
             bounds = bounds.united(trace.toAlignedRect())
         if self._dashboard_open and not self.dragging:
             self._dashboard_rect, self._dashboard_bridge = panel_placement(
-                self.orbit.ball, area, len(self._dashboard_items()))
+                self.orbit.ball, area, len(self._dashboard_items()), self._task_progress.active)
             bounds = bounds.united(self._dashboard_rect).united(self._dashboard_bridge.toAlignedRect())
         self.setGeometry(bounds)
         if self._dashboard_open and not self.dragging:
@@ -151,7 +162,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
         if not self.dragging:
             self._clear_clip_hover()
             if self._dashboard_open:
-                self._dashboard.rebuild(self._dashboard_items(), self.plugin.settings)
+                self._dashboard.rebuild(self._dashboard_items())
             self._relayout()
 
     def _dashboard_items(self):
@@ -188,7 +199,8 @@ class WorkbenchWindow(QtWidgets.QWidget):
         if self._dashboard is None:
             self._dashboard = ClipboardPanel(self)
             self._dashboard.installEventFilter(self)
-        self._dashboard.rebuild(self._dashboard_items(), self.plugin.settings)
+        self._dashboard.rebuild(self._dashboard_items())
+        self._dashboard.set_task_indicator(self._task_progress)
         self._dashboard_open = True
         self._relayout()
 
@@ -416,7 +428,47 @@ class WorkbenchWindow(QtWidgets.QWidget):
             brief = "未检测到人脸"
         self.set_status(result["summary"] + ("\n" + "\n".join(failures[:3]) if failures else ""), brief=brief)
 
+    def _schedule_progress_refresh(self, _task_id):
+        if not self._progress_refresh.isActive():
+            self._progress_refresh.start()
+
+    def _refresh_task_progress(self):
+        current = task_indicator(self._background.active_progress())
+        previous = self._task_progress
+        self._task_progress = current
+        if current.spinning:
+            if not self._progress_motion.isActive():
+                self._progress_phase = 0
+                self._progress_motion.start()
+        else:
+            self._progress_motion.stop()
+        if current != previous:
+            if self._dashboard_open:
+                self._dashboard.set_task_indicator(current)
+                if current.active != previous.active:
+                    self._relayout()
+            self._update_ball_progress()
+
+    def _update_ball_progress(self):
+        if self.orbit is not None:
+            rect = self.orbit.ball.adjusted(-10, -10, 10, 10).translated(-self.x(), -self.y())
+            self.update(rect.toAlignedRect())
+
+    def _advance_progress_arc(self):
+        self._progress_phase = (self._progress_phase + 15) % 360
+        self._update_ball_progress()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._background is not None:
+            self._background.changed.connect(self._schedule_progress_refresh)
+            self._refresh_task_progress()
+
     def hideEvent(self, event):
+        if self._background is not None:
+            self._background.changed.disconnect(self._schedule_progress_refresh)
+        self._progress_refresh.stop()
+        self._progress_motion.stop()
         self._clip_press = None
         self._hide_dashboard(relayout=False)
         self._clear_clip_hover()
@@ -651,6 +703,36 @@ class WorkbenchWindow(QtWidgets.QWidget):
         painter.drawEllipse(QtCore.QPointF(x, y - 1), 2.2, 2.2)
         painter.restore()
 
+    def _draw_task_progress(self, painter, rect):
+        progress = self._task_progress
+        if not progress.active:
+            return
+        painter.save()
+        ring = rect.adjusted(-3, -3, 3, 3)
+        painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+        self._ink(painter, "#526ECFEF", 2)
+        painter.drawEllipse(ring)
+        if progress.running:
+            self._ink(painter, "#9DFBFF", 2.5)
+            if progress.spinning:
+                painter.drawArc(ring, (90 - self._progress_phase) * 16, -70 * 16)
+            elif progress.percent:
+                painter.drawArc(ring, 90 * 16, -round(360 * 16 * progress.percent / 100))
+        font = painter.font()
+        font.setBold(True)
+        font.setPixelSize(max(10, min(15, round(rect.width() / 6))))
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        width = max(20, metrics.horizontalAdvance(progress.badge) + 8)
+        height = metrics.height() + 1
+        tag = QtCore.QRectF(rect.center().x() - width / 2, rect.bottom() - height + 2, width, height)
+        painter.setPen(QtCore.Qt.PenStyle.NoPen)
+        painter.setBrush(QtGui.QColor("#ED0C2335"))
+        painter.drawRoundedRect(tag, 5, 5)
+        self._ink(painter, "#D7FCFF")
+        painter.drawText(tag, QtCore.Qt.AlignmentFlag.AlignCenter, progress.badge)
+        painter.restore()
+
     def _saw(self, painter, center, phase):
         painter.save()
         painter.translate(center)
@@ -724,10 +806,12 @@ class WorkbenchWindow(QtWidgets.QWidget):
                 if rect is not None:
                     paint_satellite(painter, item, rect, item.key == self._clip_hover, item.key == self._clip_flash)
         self._ball(painter, orbit.ball)
+        self._draw_task_progress(painter, orbit.ball)
         if self._overflow:
             painter.setPen(QtCore.Qt.PenStyle.NoPen)
             painter.setBrush(QtGui.QColor("#D916293F"))
-            tag = QtCore.QRectF(self.anchor.x() + 6, self.anchor.y() + self.diameter / 2 - 12, 27, 15)
+            tag_y = orbit.ball.top() - 2 if self._task_progress.active else orbit.ball.bottom() - 12
+            tag = QtCore.QRectF(self.anchor.x() + 6, tag_y, 27, 15)
             painter.drawRoundedRect(tag, 6, 6)
             self._ink(painter, "#B4D9F2")
             font = painter.font()

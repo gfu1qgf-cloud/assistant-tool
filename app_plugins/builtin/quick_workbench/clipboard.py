@@ -1,4 +1,4 @@
-"""A small local clipboard history, with opt-in Windows-user encryption."""
+"""Local clipboard history with encrypted retention for pinned items."""
 from base64 import b64decode, b64encode
 from dataclasses import dataclass, replace
 import hashlib
@@ -199,8 +199,8 @@ class ClipboardCollection(QtCore.QObject):
         self.changed = changed
         self.history = ClipboardHistory()
         self.clipboard = QtWidgets.QApplication.clipboard()
-        self.listening = self.persist = self.dirty = False
-        self.locked_only = False
+        self.listening = self.persist_unlocked = False
+        self._saved = ()
         self.save_timer = QtCore.QTimer(self)
         self.save_timer.setSingleShot(True)
         self.save_timer.setInterval(320)
@@ -219,44 +219,55 @@ class ClipboardCollection(QtCore.QObject):
         if self.listening and self.history.add(clip_from_mime(self.clipboard.mimeData())):
             self.updated()
 
-    def configure(self, limit, persist, *, locked_only=False, initial=False):
-        previous = self.persist
-        self.persist = persist
-        self.locked_only = locked_only
+    def configure(self, limit, persist_unlocked, *, initial=False):
+        self.persist_unlocked = persist_unlocked
         self.history.limit = limit
-        file = self.context.storage.file(CLIP_FILE)
-        try:
-            if persist and initial:
+        if initial:
+            try:
+                file = self.context.storage.file(CLIP_FILE)
                 if file.exists() and file.path.stat().st_size <= MAX_TOTAL_BYTES * 2:
-                    self.history.load(_dpapi(file.read_bytes(), decrypt=True), locked_only=locked_only)
-            elif not persist and (initial or previous):
-                self.save_timer.stop()
-                self.dirty = False
-                file.unlink(missing_ok=True)
-        except (OSError, RuntimeError, ValueError):
-            self.context.log("快捷工作台：无法读取或清理加密剪贴板记录。")
+                    disk = ClipboardHistory()
+                    disk.limit = MAX_LIMIT
+                    disk.load(_dpapi(file.read_bytes(), decrypt=True))
+                    self._saved = tuple((item.key, item.locked) for item in disk.items)
+                    self.history.items = [item for item in disk.items if item.locked or persist_unlocked]
+            except (OSError, RuntimeError, ValueError):
+                self.context.log("快捷工作台：无法读取加密剪贴板记录。")
         self.history.limit = max(limit, sum(item.locked for item in self.history.items))
         self.history.trim()
-        self.updated(save=not initial)
+        self.updated()
 
-    def updated(self, *, save=True):
+    def _signature(self):
+        return tuple((item.key, item.locked) for item in self.history.items if item.locked or self.persist_unlocked)
+
+    def updated(self, *, immediate=False):
+        saved = True
+        if self._signature() != self._saved:
+            if immediate:
+                saved = self.flush()
+            else:
+                self.save_timer.start()
         self.changed()
-        if save and self.persist:
-            self.dirty = True
-            self.save_timer.start()
+        return saved
 
     def flush(self):
         self.save_timer.stop()
-        if not self.dirty or not self.persist:
-            return
+        current = self._signature()
+        if current == self._saved:
+            return True
         try:
             file = self.context.storage.file(CLIP_FILE)
-            file.write_bytes(_dpapi(self.history.serialized(locked_only=self.locked_only)))
+            if current:
+                file.write_bytes(_dpapi(self.history.serialized(locked_only=not self.persist_unlocked)))
+            else:
+                file.unlink(missing_ok=True)
         except (OSError, RuntimeError, ValueError):
             # Do not log content and never fall back to plaintext.
             self.context.log("快捷工作台：剪贴板记录未能加密保存。")
+            return False
         else:
-            self.dirty = False
+            self._saved = current
+            return True
 
     def stop(self):
         self.listen(False)

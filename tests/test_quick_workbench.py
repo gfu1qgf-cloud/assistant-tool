@@ -15,6 +15,7 @@ from app_plugins.builtin.quick_workbench.orbit import DEFAULT_BALL_SIZE, MAX_BAL
 from app_plugins.builtin.quick_workbench.plugin import CONFIG_KEY, STATE_FILE, FileOperation, QuickWorkbenchPlugin, QuickWorkbenchSettings
 from app_plugins.builtin.quick_workbench.clipboard_panel import panel_placement
 from app_plugins.builtin.quick_workbench.satellite_ui import MAX_VISIBLE_TRACES, circuit_lines, satellite_layout
+from app_plugins.builtin.quick_workbench.task_progress import TaskIndicator, task_indicator
 from model.AppDataStorage import ApplicationStorage
 from model.BackgroundTasks import BackgroundTaskManager, BackgroundTaskResultError, TaskRunContext
 from qt_compat import QtCore, QtGui, QtTest, QtWidgets
@@ -231,6 +232,24 @@ class _FakeClipboard(QtCore.QObject):
         self.dataChanged.emit()
 
 
+class TaskIndicatorTests(unittest.TestCase):
+    def test_reports_a_real_worker_percentage_not_a_queue_average(self):
+        rows = [
+            {"status": "running", "title": "加载素材", "stage": "检查", "percent": None},
+            {"status": "running", "title": "合成片段", "stage": "编码", "percent": 42},
+            {"status": "queued", "title": "上传成品", "stage": "排队中", "percent": 0},
+        ]
+        self.assertEqual(task_indicator(rows), TaskIndicator(2, 1, "合成片段", "编码", 42))
+        queued = task_indicator(rows[2:])
+        self.assertEqual(queued.badge, "排队")
+        self.assertFalse(queued.spinning)
+        self.assertIsNone(queued.percent)
+        self.assertFalse(task_indicator([]).active)
+        rows[1]["status"] = "canceling"
+        self.assertTrue(task_indicator(rows).spinning)
+        self.assertIsNone(task_indicator(rows[1:]).percent)
+
+
 class WorkbenchQtTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -251,6 +270,7 @@ class WorkbenchQtTests(unittest.TestCase):
             load_config=lambda: self.config, register_command=Mock(), register_settings_page=Mock(),
             update_command=Mock(), submit_background_task=lambda **kwargs: self.manager.submit(owner="quick_workbench", **kwargs),
             notify=Mock(), log=Mock(), storage=ApplicationStorage(self.temp.name).for_plugin("quick_workbench"),
+            background_tasks=self.manager,
         )
         self.plugin.register(self.context)
         self.plugin.start()
@@ -278,6 +298,57 @@ class WorkbenchQtTests(unittest.TestCase):
             QtTest.QTest.qWait(10)
         self.assertTrue(self.manager.is_settled())
 
+    def _wait_until(self, condition):
+        deadline = QtCore.QDeadlineTimer(2000)
+        while not condition() and not deadline.hasExpired():
+            QtTest.QTest.qWait(10)
+        self.assertTrue(condition())
+
+    def test_host_background_task_drives_orb_and_hover_status(self):
+        self.plugin.set_visible(True)
+        window = self.plugin.window
+        self._clipboard_text("临时小球不进入侧面板")
+        window._open_dashboard()
+        idle_height = window._dashboard.height()
+        advance, finish = threading.Event(), threading.Event()
+
+        def render(_payload, ctx):
+            ctx.report("检查媒体")
+            advance.wait(8)
+            ctx.report("正在编码", 42)
+            finish.wait(8)
+            return {}
+
+        try:
+            self.manager.submit(owner="unrelated_plugin", title="后台合成 <示例>", runner=render)
+            self._wait_until(lambda: window._task_progress.stage == "检查媒体")
+            self.assertTrue(window._progress_motion.isActive())
+            initial_phase = window._progress_phase
+            self._wait_until(lambda: window._progress_phase != initial_phase)
+            self.assertGreater(window._dashboard.height(), idle_height)
+            self.assertIn("后台", window._dashboard.task_caption.text())
+            self.assertFalse(window._dashboard.rows)
+            self.plugin.set_visible(False)
+            self.assertFalse(window._progress_motion.isActive())
+            self.assertFalse(window._progress_refresh.isActive())
+            self.plugin.set_visible(True)
+            self.assertTrue(window._progress_motion.isActive())
+            window._open_dashboard()
+            advance.set()
+            self._wait_until(lambda: window._task_progress.percent == 42)
+            self.assertFalse(window._progress_motion.isActive())
+            self.assertIn("42%", window._dashboard.task_caption.text())
+            self.assertIn("正在编码", window._dashboard.task_detail.text())
+            self.assertIn("&lt;示例&gt;", window._dashboard.task_detail.toolTip())
+            self.assertFalse(window.grab().isNull())
+            finish.set()
+            self._settle()
+            self._wait_until(lambda: not window._task_progress.active)
+            self.assertEqual(window._dashboard.height(), idle_height)
+            self.assertTrue(window._dashboard.task_caption.isHidden())
+        finally:
+            advance.set()
+            finish.set()
     def _begin(self, *urls):
         window = self.plugin.window
         self.mime = QtCore.QMimeData()
@@ -437,7 +508,7 @@ class WorkbenchQtTests(unittest.TestCase):
         menu.actions()[0].trigger()
         self.assertEqual(self.fake_clipboard.mimeData().text(), item.value)
         self.assertEqual(len(self.plugin.clipboard_items()), 2)
-        self.assertFalse(self.context.storage.file(CLIP_FILE).exists())
+        self.assertEqual(self.context.storage.file(CLIP_FILE).exists(), os.name == "nt")
 
     def test_satellite_drag_transfers_file_urls_without_moving_the_ball_or_copying_to_clipboard(self):
         self.plugin.set_visible(True)
@@ -530,43 +601,53 @@ class WorkbenchQtTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "DPAPI needs Windows")
     def test_save_only_locked_records_and_remove_them_across_restart(self):
-        self.config[CONFIG_KEY] = {"clipboard_persist": True, "clipboard_locked_only": True}
-        self.plugin.apply_settings(self.config)
         self.plugin.set_visible(True)
         self._clipboard_text("remember this")
         item = self.plugin.clipboard_items()[0]
+        file = self.context.storage.file(CLIP_FILE)
+        self.assertFalse(file.exists())
         self.plugin.clipboard_action("lock", item.key)
+        encrypted = file.read_bytes()
+        self.assertNotIn(item.value.encode(), encrypted)
         self._clipboard_text("discard this after restart")
         self.assertEqual(len(self.plugin.clipboard_items()), 2)
+        self.assertFalse(self.plugin.clips.save_timer.isActive())
+        self.assertEqual(file.read_bytes(), encrypted)
         self._restart()
         self.assertEqual([value.value for value in self.plugin.clipboard_items()], [item.value])
         self.plugin.window._open_dashboard()
         button = self.plugin.window._dashboard.rows[item.key][0]
         button.click()
         button.click()
+        self.assertFalse(file.exists())
         self._restart()
         self.assertFalse(self.plugin.clipboard_items())
 
     @unittest.skipUnless(os.name == "nt", "DPAPI needs Windows")
-    def test_persistence_opt_in_restores_locks_and_disable_removes_disk_copy(self):
+    def test_legacy_opt_in_restores_unlocked_and_disabling_preserves_pins(self):
         self.config[CONFIG_KEY] = {"clipboard_persist": True}
         self.plugin.apply_settings(self.config)
         self.plugin.set_visible(True)
         self._clipboard_text("保存到加密记录")
         item = self.plugin.clipboard_items()[0]
         self.plugin.clipboard_action("lock", item.key)
+        self._clipboard_text("仅在额外保留开启时恢复")
         self.plugin.clips.flush()
         file = self.context.storage.file(CLIP_FILE)
         data = file.read_bytes()
         self.assertNotIn(item.value.encode(), data)
         self._restart()
-        self.assertEqual([(item.value, item.locked) for item in self.plugin.clipboard_items()], [("保存到加密记录", True)])
-        self.config[CONFIG_KEY]["clipboard_persist"] = False
+        self.assertEqual({(item.value, item.locked) for item in self.plugin.clipboard_items()},
+                         {("保存到加密记录", True), ("仅在额外保留开启时恢复", False)})
+        self.config[CONFIG_KEY]["clipboard_persist_unlocked"] = False
         self.plugin.apply_settings(self.config)
-        self.assertFalse(file.exists())
         self.plugin.set_visible(False)
         self._clipboard_text("hidden does not capture")
-        self.assertEqual(len(self.plugin.clipboard_items()), 1)
+        self.assertEqual(len(self.plugin.clipboard_items()), 2)
+        self._restart()
+        self.assertEqual([(item.value, item.locked) for item in self.plugin.clipboard_items()], [("保存到加密记录", True)])
+        self.plugin.clipboard_action("lock", item.key)
+        self.assertFalse(file.exists())
         self._restart()
         self.assertFalse(self.plugin.clipboard_items())
         self.assertFalse(file.exists())

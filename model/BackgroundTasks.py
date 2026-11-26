@@ -364,6 +364,13 @@ class BackgroundTaskManager(QtCore.QObject):
         self._assert_main_thread()
         return {key: row['status'] for key, row in self._records.items() if not row.get('discarded')}
 
+    def active_progress(self):
+        """Lightweight display snapshot; never scans completed jobs or copies logs."""
+        self._assert_main_thread()
+        fields = ("id", "title", "status", "stage", "percent")
+        return tuple({field: self._records[key][field] for field in fields}
+                     for key in (*self._workers, *self._queue) if self._records[key]["status"] in ACTIVE)
+
     def waiting_reason(self, task_id):
         spec = self._specs.get(task_id)
         if not spec:

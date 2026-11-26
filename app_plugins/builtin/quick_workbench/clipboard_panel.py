@@ -1,12 +1,14 @@
 """Compact hover dashboard, embedded in the existing floating window."""
+from html import escape
 from pathlib import Path
 
 from qt_compat import QtCore, QtWidgets
 
 
-def panel_placement(ball, area, item_count):
+def panel_placement(ball, area, item_count, has_tasks=False):
     width = min(294, max(100, area.width() - 18))
-    height = min(55 + max(1, min(6, item_count)) * 35, max(85, area.height() - 18))
+    height = min(55 + max(1, min(6, item_count)) * 35 + (39 if has_tasks else 0),
+                 max(85, area.height() - 18))
     right = area.right() - ball.right()
     left = ball.left() - area.left()
     extend_right = right >= width + 14 or right >= left
@@ -42,6 +44,8 @@ class ClipboardPanel(QtWidgets.QFrame):
         #clipDashboard { background: #111D30; border: 1px solid #506D91; border-radius: 9px; }
         #clipTitle { color:#B6E7FF; font-weight:600; }
         #clipDetail { color:#879DB8; font-size:11px; }
+        #taskCaption { color:#8FF0F9; font-weight:600; }
+        #taskDetail { color:#B6CDE4; font-size:11px; }
         #clipRow { background:#1A2B43; border-radius:5px; }
         #clipCopy { color:#DAE9FA; text-align:left; border:none; padding:3px; }
         #clipCopy:hover { color:white; background:#2B4A63; border-radius:3px; }
@@ -70,7 +74,22 @@ class ClipboardPanel(QtWidgets.QFrame):
         QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {background:transparent;}
         """)
         self.shell.addWidget(self.scroll, 1)
+        self.task_caption = self._label("taskCaption")
+        self.task_detail = self._label("taskDetail")
+        self.task_detail.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+        for label in (self.task_caption, self.task_detail):
+            self.shell.addWidget(label)
+            label.hide()
         self.hide()
+
+    def set_task_indicator(self, indicator):
+        percent = f" · {indicator.percent}%" if indicator.percent is not None else ""
+        self.task_caption.setText(indicator.caption + percent)
+        description = " · ".join(" ".join(part.split()) for part in (indicator.title, indicator.stage) if part)
+        self.task_detail.setText(description)
+        self.task_detail.setToolTip(f"<qt>{escape(description)}</qt>" if description else "")
+        self.task_caption.setVisible(indicator.active)
+        self.task_detail.setVisible(indicator.active)
 
     def _label(self, name, parent=None):
         label = QtWidgets.QLabel(parent=self if parent is None else parent)
@@ -96,7 +115,7 @@ class ClipboardPanel(QtWidgets.QFrame):
             return
         self.window.plugin.clipboard_action("delete_confirmed" if item.locked else "delete", item.key)
 
-    def rebuild(self, items, settings):
+    def rebuild(self, items):
         scroll = self.scroll.verticalScrollBar().value()
         self.confirm_key = None
         self.rows.clear()
@@ -111,7 +130,7 @@ class ClipboardPanel(QtWidgets.QFrame):
         self.scroll.setWidget(contents)
         locked = [item for item in items if item.locked]
         self.title.setText(f"已锁定   /   {len(locked):02d}")
-        retention = "加密保留锁定项" if settings["clipboard_persist"] else "仅本次会话"
+        retention = "锁定项自动加密保留"
         self.detail.setText(retention + ("   ·   左侧 × 删除" if locked else "   ·   锁定小球后显示在这里"))
         for item in locked:
             kind, content = clip_caption(item)
