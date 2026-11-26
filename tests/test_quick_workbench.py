@@ -1,4 +1,5 @@
 import hashlib
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -9,8 +10,10 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from app_plugins.builtin.quick_workbench.images import run_image_split, split_image
+from app_plugins.builtin.quick_workbench.clipboard import CLIP_FILE, ClipboardHistory, clip_mime, make_clip, clip_from_mime
 from app_plugins.builtin.quick_workbench.orbit import DEFAULT_BALL_SIZE, MAX_BALL_SIZE, layout_orbit
 from app_plugins.builtin.quick_workbench.plugin import CONFIG_KEY, STATE_FILE, FileOperation, QuickWorkbenchPlugin, QuickWorkbenchSettings
+from app_plugins.builtin.quick_workbench.satellite_ui import satellite_rects
 from model.AppDataStorage import ApplicationStorage
 from model.BackgroundTasks import BackgroundTaskManager, BackgroundTaskResultError, TaskRunContext
 from qt_compat import QtCore, QtGui, QtTest, QtWidgets
@@ -128,6 +131,61 @@ class ImageSplitTests(unittest.TestCase):
             self.assertEqual(_digest(source), original)
 
 
+class ClipboardHistoryTests(unittest.TestCase):
+    def test_limit_duplicates_lock_and_eviction(self):
+        history = ClipboardHistory()
+        self.assertEqual(history.limit, 10)
+        history.limit = 2
+        one, two, three, four = [make_clip("text", text) for text in ("one", "two", "three", "four")]
+        self.assertTrue(history.add(one))
+        self.assertFalse(history.add(one))
+        self.assertTrue(history.toggle_lock(one.key))
+        self.assertFalse(history.delete(one.key))
+        self.assertTrue(history.add(two))
+        self.assertTrue(history.add(three))
+        self.assertEqual([item.value for item in history.items], ["three", "one"])
+        history.toggle_lock(three.key)
+        self.assertFalse(history.add(four))
+        history.toggle_lock(one.key)
+        self.assertTrue(history.delete(one.key))
+        self.assertTrue(history.add(four))
+
+    def test_private_and_known_secrets_are_not_collected(self):
+        mime = QtCore.QMimeData()
+        mime.setText("password: test-secret")
+        self.assertIsNone(clip_from_mime(mime))
+        mime.setText("not intended for history")
+        mime.setData('application/x-qt-windows-mime;value="ExcludeClipboardContentFromMonitorProcessing"', b"1")
+        self.assertIsNone(clip_from_mime(mime))
+
+    def test_satellites_stay_on_screen_near_a_corner_without_overlapping(self):
+        area = QtCore.QRect(-1000, -140, 800, 560)
+        items = [make_clip("text", str(i)) for i in range(24)]
+        orbit = satellite_rects(area.bottomRight() - QtCore.QPoint(54, 50), area, 72, items)
+        self.assertEqual(len(orbit), 24)
+        rects = list(orbit.values())
+        for index, rect in enumerate(rects):
+            self.assertTrue(area.contains(rect.toAlignedRect()))
+            for other in rects[:index]:
+                distance = rect.center() - other.center()
+                self.assertGreaterEqual(distance.x()**2 + distance.y()**2, (rect.width() + 5)**2)
+
+
+class _FakeClipboard(QtCore.QObject):
+    dataChanged = QtCore.pyqtSignal()
+
+    def __init__(self):
+        super().__init__()
+        self.mime = None
+
+    def mimeData(self):
+        return self.mime
+
+    def setMimeData(self, mime):
+        self.mime = mime
+        self.dataChanged.emit()
+
+
 class WorkbenchQtTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -151,7 +209,15 @@ class WorkbenchQtTests(unittest.TestCase):
         )
         self.plugin.register(self.context)
         self.plugin.start()
+        self.fake_clipboard = _FakeClipboard()
+        self._use_fake_clipboard()
         self.addCleanup(self._close)
+
+    def _use_fake_clipboard(self):
+        listening = self.plugin.clips.listening
+        self.plugin.clips.listen(False)
+        self.plugin.clips.clipboard = self.fake_clipboard
+        self.plugin.clips.listen(listening)
 
     def _close(self):
         if not self.manager.is_settled():
@@ -291,6 +357,115 @@ class WorkbenchQtTests(unittest.TestCase):
         self.plugin = QuickWorkbenchPlugin()
         self.plugin.register(self.context)
         self.plugin.start()
+        self._use_fake_clipboard()
+
+    def _clipboard_text(self, text):
+        mime = QtCore.QMimeData()
+        mime.setText(text)
+        self.fake_clipboard.setMimeData(mime)
+
+    def _hover_clip(self, item):
+        window = self.plugin.window
+        point = window.satellites[item.key].center()
+        event = QtGui.QMouseEvent(QtCore.QEvent.Type.MouseMove, point - QtCore.QPointF(window.pos()), point,
+                                 QtCore.Qt.MouseButton.NoButton, QtCore.Qt.MouseButton.NoButton, QtCore.Qt.KeyboardModifier.NoModifier)
+        self.app.sendEvent(window, event)
+        QtTest.QTest.qWait(260)
+        self.assertTrue(window._clip_preview.isVisible())
+        return window._clip_preview
+
+    def test_clipboard_text_hover_click_and_right_menu_with_lock(self):
+        self.plugin.set_visible(True)
+        self._clipboard_text("你好<这是文字，不是 HTML>")
+        item = self.plugin.clipboard_items()[0]
+        self.assertEqual(item.kind, "text")
+        preview = self._hover_clip(item)
+        self.assertEqual(preview.body.text(), item.value)
+        self.assertEqual(preview.body.textFormat(), QtCore.Qt.TextFormat.PlainText)
+        window = self.plugin.window
+        menu = window._clip_menu(item)
+        self.assertEqual([action.text() for action in menu.actions()], ["放入剪贴板", "锁定", "删除"])
+        menu.actions()[1].trigger()
+        self.assertTrue(self.plugin.clipboard_items()[0].locked)
+        self.assertFalse(self.plugin.clipboard_action("delete", item.key))
+        self._clipboard_text("second")
+        menu.actions()[0].trigger()
+        self.assertEqual(self.fake_clipboard.mimeData().text(), item.value)
+        self.assertEqual(len(self.plugin.clipboard_items()), 2)
+        self.assertFalse(self.context.storage.file(CLIP_FILE).exists())
+
+    def test_satellite_drag_transfers_file_urls_without_moving_the_ball_or_copying_to_clipboard(self):
+        self.plugin.set_visible(True)
+        mime = QtCore.QMimeData()
+        mime.setUrls([QtCore.QUrl.fromLocalFile(str(self.source))])
+        self.fake_clipboard.setMimeData(mime)
+        item = self.plugin.clipboard_items()[0]
+        self.assertEqual(clip_mime(item).urls()[0].toLocalFile(), self.source.as_posix())
+        window = self.plugin.window
+        start = window.satellites[item.key].center()
+        anchor = QtCore.QPoint(window.anchor)
+        stop = start - QtCore.QPointF(30, 30)
+        mouse = QtCore.Qt.MouseButton
+        keys = QtCore.Qt.KeyboardModifier.NoModifier
+        copy = Mock()
+        with patch.object(window, "_drag_clip") as drag, patch.object(window, "_copy_clip", copy):
+            for kind, point, button, buttons in (
+                (QtCore.QEvent.Type.MouseButtonPress, start, mouse.LeftButton, mouse.LeftButton),
+                (QtCore.QEvent.Type.MouseMove, stop, mouse.NoButton, mouse.LeftButton),
+                (QtCore.QEvent.Type.MouseButtonRelease, stop, mouse.LeftButton, mouse.NoButton),
+            ):
+                self.app.sendEvent(window, QtGui.QMouseEvent(kind, point - QtCore.QPointF(window.pos()), point, button, buttons, keys))
+            drag.assert_called_once_with(item.key)
+            copy.assert_not_called()
+        self.assertEqual(window.anchor, anchor)
+        self.assertIs(self.fake_clipboard.mimeData(), mime)
+
+    def test_files_preview_without_opening_them_and_bitmap_thumbnail(self):
+        self.plugin.set_visible(True)
+        mime = QtCore.QMimeData()
+        missing = self.source.with_name("并不存在.mp4")
+        mime.setUrls([QtCore.QUrl.fromLocalFile(str(missing)), QtCore.QUrl.fromLocalFile(str(self.source))])
+        self.fake_clipboard.setMimeData(mime)
+        item = self.plugin.clipboard_items()[0]
+        self.assertEqual(item.kind, "files")
+        preview = self._hover_clip(item)
+        self.assertIn("并不存在.mp4", preview.body.text())
+        self.assertIn("2 项", preview.title.text())
+        self.assertFalse(missing.exists())
+        mime = QtCore.QMimeData()
+        image = QtGui.QImage(80, 70, QtGui.QImage.Format.Format_RGBA8888)
+        image.fill(QtGui.QColor("#34B9D0"))
+        mime.setImageData(image)
+        self.fake_clipboard.setMimeData(mime)
+        newest = self.plugin.clipboard_items()[0]
+        self.assertEqual(newest.kind, "image")
+        preview = self._hover_clip(newest)
+        self.assertIn("80 × 70", preview.body.text())
+        self.assertFalse(preview.bitmap.pixmap().isNull())
+
+    @unittest.skipUnless(os.name == "nt", "DPAPI needs Windows")
+    def test_persistence_opt_in_restores_locks_and_disable_removes_disk_copy(self):
+        self.config[CONFIG_KEY] = {"clipboard_persist": True}
+        self.plugin.apply_settings(self.config)
+        self.plugin.set_visible(True)
+        self._clipboard_text("保存到加密记录")
+        item = self.plugin.clipboard_items()[0]
+        self.plugin.clipboard_action("lock", item.key)
+        self.plugin.clips.flush()
+        file = self.context.storage.file(CLIP_FILE)
+        data = file.read_bytes()
+        self.assertNotIn(item.value.encode(), data)
+        self._restart()
+        self.assertEqual([(item.value, item.locked) for item in self.plugin.clipboard_items()], [("保存到加密记录", True)])
+        self.config[CONFIG_KEY]["clipboard_persist"] = False
+        self.plugin.apply_settings(self.config)
+        self.assertFalse(file.exists())
+        self.plugin.set_visible(False)
+        self._clipboard_text("hidden does not capture")
+        self.assertEqual(len(self.plugin.clipboard_items()), 1)
+        self._restart()
+        self.assertFalse(self.plugin.clipboard_items())
+        self.assertFalse(file.exists())
 
     def test_manual_show_drag_and_hide_survive_plugin_restarts(self):
         self.plugin.set_visible(True)

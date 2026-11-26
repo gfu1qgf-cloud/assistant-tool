@@ -5,6 +5,7 @@ from pathlib import Path
 from app_plugins.api import PluginCommand, PluginSettingsPage, TOOLS_MENU
 from model.BackgroundTasks import directory_resource
 from qt_compat import QtCore, QtWidgets
+from .clipboard import ClipboardCollection, DEFAULT_LIMIT, MAX_LIMIT, copy_clip
 from .orbit import DEFAULT_BALL_SIZE, MAX_BALL_SIZE, MIN_BALL_SIZE
 
 
@@ -38,14 +39,18 @@ def _settings(config):
     mode = value.get("startup_mode")
     if mode not in ("remember", "show", "hide"):
         mode = "remember"
+    limit = value.get("clipboard_limit", DEFAULT_LIMIT)
+    limit = max(1, min(MAX_LIMIT, limit)) if type(limit) is int else DEFAULT_LIMIT
     return {"startup_mode": mode, "show_at_start": value.get("show_at_start") is True,
             "animate": value.get("animate") is not False,
-            "ball_size": size}
+            "ball_size": size, "clipboard_capture": value.get("clipboard_capture") is not False,
+            "clipboard_persist": value.get("clipboard_persist") is True, "clipboard_limit": limit}
 
 
 class QuickWorkbenchSettings:
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, locked_count=lambda: 0):
         self.widget = QtWidgets.QWidget(parent)
+        self.locked_count = locked_count
         layout = QtWidgets.QVBoxLayout(self.widget)
         self.startup = QtWidgets.QComboBox(self.widget)
         for label, value in STARTUP_CHOICES:
@@ -68,6 +73,19 @@ class QuickWorkbenchSettings:
         text = QtWidgets.QLabel("拖动后会记住位置。可在「工具 → 快捷工作台 · 悬浮球」随时显示或隐藏。", self.widget)
         text.setWordWrap(True)
         layout.addWidget(text)
+        capture_group = QtWidgets.QGroupBox("剪贴板小球", self.widget)
+        capture_form = QtWidgets.QFormLayout(capture_group)
+        self.clipboard_capture = QtWidgets.QCheckBox("悬浮球显示时收集新复制的内容", capture_group)
+        self.clipboard_persist = QtWidgets.QCheckBox("跨重启保留（仅在本机加密保存）", capture_group)
+        self.clipboard_limit = QtWidgets.QSpinBox(capture_group)
+        self.clipboard_limit.setRange(1, MAX_LIMIT)
+        capture_form.addRow(self.clipboard_capture)
+        capture_form.addRow(self.clipboard_persist)
+        capture_form.addRow("最多小球：", self.clipboard_limit)
+        note = QtWidgets.QLabel("取消跨重启保留会清除已保存的副本。数量不能低于已锁定条目数。", capture_group)
+        note.setWordWrap(True)
+        capture_form.addRow(note)
+        layout.addWidget(capture_group)
         layout.addStretch()
         self.load_config({})
 
@@ -77,11 +95,18 @@ class QuickWorkbenchSettings:
         self._legacy_show = settings["show_at_start"]
         self.animation.setChecked(settings["animate"])
         self.ball_size.setValue(settings["ball_size"])
+        self.clipboard_capture.setChecked(settings["clipboard_capture"])
+        self.clipboard_persist.setChecked(settings["clipboard_persist"])
+        self.clipboard_limit.setMinimum(max(1, self.locked_count()))
+        self.clipboard_limit.setValue(settings["clipboard_limit"])
 
     def update_config(self, config):
         config[CONFIG_KEY] = {"startup_mode": self.startup.currentData(), "show_at_start": self._legacy_show,
                               "animate": self.animation.isChecked(),
-                              "ball_size": self.ball_size.value()}
+                              "ball_size": self.ball_size.value(),
+                              "clipboard_capture": self.clipboard_capture.isChecked(),
+                              "clipboard_persist": self.clipboard_persist.isChecked(),
+                              "clipboard_limit": self.clipboard_limit.value()}
 
 
 class QuickWorkbenchPlugin:
@@ -95,6 +120,7 @@ class QuickWorkbenchPlugin:
 
         self.window = None
         self.handle = None
+        self.clips = None
         self.settings = _settings({})
         self._floating = {}
         self._saved_floating = {}
@@ -125,10 +151,17 @@ class QuickWorkbenchPlugin:
             frozenset({TOOLS_MENU}), tooltip="拖入文件，选择对应的快捷功能", order=95,
             checkable=True, checked=lambda: bool(self.window and self.window.isVisible()),
         ))
-        context.register_settings_page(PluginSettingsPage("settings", "快捷工作台", QuickWorkbenchSettings, order=221))
+        context.register_settings_page(PluginSettingsPage(
+            "settings", "快捷工作台",
+            lambda parent: QuickWorkbenchSettings(parent, locked_count=lambda: sum(item.locked for item in self.clipboard_items())),
+            order=221,
+        ))
 
     def start(self):
         self.apply_settings(self.context.load_config())
+        if self.clips is None:
+            self.clips = ClipboardCollection(self.context, self._clips_changed)
+            self.clips.configure(self.settings["clipboard_limit"], self.settings["clipboard_persist"], initial=True)
         self._read_floating_state()
         mode = self.settings["startup_mode"]
         visible = self._floating.get("visible", self.settings["show_at_start"]) if mode == "remember" else mode == "show"
@@ -170,6 +203,9 @@ class QuickWorkbenchPlugin:
         self.settings = _settings(config)
         if self.window is not None:
             self.window.set_ball_size(self.settings["ball_size"])
+        if self.clips is not None:
+            self.clips.configure(self.settings["clipboard_limit"], self.settings["clipboard_persist"])
+            self.clips.listen(bool(self.window and self.window.isVisible() and self.settings["clipboard_capture"]))
         return True
 
     def set_visible(self, visible, *, remember=True):
@@ -187,7 +223,35 @@ class QuickWorkbenchPlugin:
         if remember:
             self._floating["visible"] = visible
             self._save_floating()
+        if self.clips is not None:
+            self.clips.listen(visible and self.settings["clipboard_capture"])
         self.context.update_command("toggle_ball", checked=visible)
+
+    def _clips_changed(self):
+        if self.window is not None and self.window.isVisible():
+            self.window.refresh_satellites()
+
+    def clipboard_items(self):
+        return self.clips.history.items if self.clips is not None else ()
+
+    def clipboard_action(self, operation, key=None):
+        if self.clips is None:
+            return False
+        history = self.clips.history
+        if operation == "copy":
+            item = history.get(key)
+            return bool(item and copy_clip(item, self.clips.clipboard))
+        if operation == "lock":
+            changed = history.toggle_lock(key)
+        elif operation == "delete":
+            changed = history.delete(key)
+        elif operation == "clear":
+            changed = history.clear_unlocked()
+        else:
+            return False
+        if changed:
+            self.clips.updated()
+        return changed
 
     def start_operation(self, key, files, choice):
         if self.handle is not None:
@@ -238,4 +302,8 @@ class QuickWorkbenchPlugin:
             self.window.hide()
             self.window.deleteLater()
             self.window = None
+        if self.clips is not None:
+            self.clips.stop()
+            self.clips.deleteLater()
+            self.clips = None
         return True

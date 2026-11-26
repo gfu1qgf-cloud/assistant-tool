@@ -2,8 +2,10 @@
 import math
 from pathlib import Path
 
-from qt_compat import QtCore, QtGui, QtWidgets
+from qt_compat import QtCore, QtGui, QtWidgets, is_qobject_deleted
+from .clipboard import clip_mime
 from .orbit import PADDING, connector, layout_orbit
+from .satellite_ui import SatellitePreview, paint_satellite, satellite_rects
 
 
 _COPY = QtCore.Qt.DropAction.CopyAction
@@ -23,6 +25,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setAcceptDrops(True)
+        self.setMouseTracking(True)
         self.setCursor(QtCore.Qt.CursorShape.OpenHandCursor)
         self.anchor = None
         self.diameter = plugin.settings["ball_size"]
@@ -38,6 +41,17 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self._brief = ""
         self._press = None
         self._moved = False
+        self.satellites = {}
+        self._clip_hover = self._clip_press = self._clip_flash = None
+        self._clip_preview = None
+        self._clip_timer = QtCore.QTimer(self)
+        self._clip_timer.setInterval(210)
+        self._clip_timer.setSingleShot(True)
+        self._clip_timer.timeout.connect(self._show_clip_preview)
+        self._flash_timer = QtCore.QTimer(self)
+        self._flash_timer.setInterval(240)
+        self._flash_timer.setSingleShot(True)
+        self._flash_timer.timeout.connect(self._end_clip_flash)
         self._leave_timer = QtCore.QTimer(self)
         self._leave_timer.setSingleShot(True)
         self._leave_timer.setInterval(145)
@@ -90,14 +104,85 @@ class WorkbenchWindow(QtWidgets.QWidget):
         # Allocate both levels once at drag-enter; only the paint changes as
         # the pointer navigates. The ball itself never moves or loses its HWND.
         self.orbit = layout_orbit(self.anchor, self._screen().availableGeometry(), specs, self.diameter)
-        self.setGeometry(self.orbit.bounds)
+        area = self._screen().availableGeometry()
+        self.satellites = {}
+        if not self.dragging and not self._brief:
+            items = sorted(self.plugin.clipboard_items(), key=lambda item: not item.locked)
+            self.satellites = satellite_rects(self.anchor, area, self.diameter, items)
+        bounds = self.orbit.bounds
+        for rect in self.satellites.values():
+            bounds = bounds.united(rect.adjusted(-6, -6, 6, 6).toAlignedRect())
+        self.setGeometry(bounds)
         self.update()
+
+    def refresh_satellites(self):
+        if not self.dragging:
+            self._clear_clip_hover()
+            self._relayout()
+
+    def _clip_at(self, point):
+        for key, rect in self.satellites.items():
+            delta = point - rect.center()
+            if delta.x()**2 + delta.y()**2 <= (rect.width() / 2)**2:
+                return key
+        return None
+
+    def _clear_clip_hover(self):
+        if self._clip_hover is not None:
+            self._clip_hover = None
+            self.update()
+        self._clip_timer.stop()
+        if self._clip_preview is not None:
+            self._clip_preview.hide()
+
+    def _show_clip_preview(self):
+        rect = self.satellites.get(self._clip_hover)
+        if not self.isVisible() or rect is None:
+            return
+        item = next((clip for clip in self.plugin.clipboard_items() if clip.key == self._clip_hover), None)
+        if item is not None:
+            if self._clip_preview is None:
+                self._clip_preview = SatellitePreview(self)
+            QtWidgets.QToolTip.hideText()
+            self._clip_preview.open_for(item, rect, self._screen(rect.center().toPoint()).availableGeometry())
+
+    def _end_clip_flash(self):
+        self._clip_flash = None
+        self.update()
+
+    def _copy_clip(self, key):
+        if self.plugin.clipboard_action("copy", key):
+            self._clip_flash = key
+            self._flash_timer.start()
+            self.update()
+
+    def _drag_clip(self, key):
+        item = next((clip for clip in self.plugin.clipboard_items() if clip.key == key), None)
+        rect = self.satellites.get(key)
+        mime = clip_mime(item) if item is not None else None
+        if mime is None or rect is None:
+            return
+        self._clear_clip_hover()
+        local = rect.translated(-self.x(), -self.y()).adjusted(-4, -4, 4, 4).toAlignedRect()
+        icon = self.grab(local)
+        drag = QtGui.QDrag(self)
+        drag.setMimeData(mime)
+        if not icon.isNull():
+            drag.setPixmap(icon)
+            drag.setHotSpot(QtCore.QPoint(local.width() // 2, local.height() // 2))
+        # Standard copy drag: the source app must not delete/move a real file.
+        try:
+            drag.exec(_COPY, _COPY)
+        finally:
+            if not is_qobject_deleted(drag):
+                drag.deleteLater()
 
     def _animate_menu(self):
         self._motion.stop()
         self._motion.start()
 
     def _start_drag(self, files):
+        self._clear_clip_hover()
         self._leave_timer.stop()
         self.dragging = True
         self.files = files
@@ -158,7 +243,8 @@ class WorkbenchWindow(QtWidgets.QWidget):
     def dragEnterEvent(self, event):
         point = self._global(event)
         files = self._local_files(event)
-        if files and event.possibleActions() & _COPY:
+        on_ball = self.orbit and self.orbit.ball.adjusted(-4, -4, 4, 4).contains(point)
+        if files and event.possibleActions() & _COPY and (self.dragging or on_ball):
             self._leave_timer.stop()
             if not self.dragging or self.files != files:
                 self._start_drag(files)
@@ -220,6 +306,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self.update()
 
     def set_status(self, message, *, brief=None):
+        self._clear_clip_hover()
         self.message = message
         self._brief = brief or message
         self.setToolTip(message)
@@ -236,6 +323,8 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self.set_status(result["summary"] + ("\n" + "\n".join(failures[:3]) if failures else ""), brief=brief)
 
     def hideEvent(self, event):
+        self._clip_press = None
+        self._clear_clip_hover()
         self._end_drag()
         super().hideEvent(event)
 
@@ -244,7 +333,14 @@ class WorkbenchWindow(QtWidgets.QWidget):
         event.ignore()
 
     def mousePressEvent(self, event):
+        if event.button() == QtCore.Qt.MouseButton.LeftButton:
+            clip = self._clip_at(QtCore.QPointF(event.globalPosition()))
+            if clip:
+                self._clip_press = (clip, event.globalPosition().toPoint())
+                event.accept()
+                return
         if self.orbit and self.orbit.ball.contains(self._global(event)) and event.button() == QtCore.Qt.MouseButton.LeftButton:
+            self._clear_clip_hover()
             self._press = event.globalPosition().toPoint(), QtCore.QPoint(self.anchor)
             self._moved = False
             event.accept()
@@ -252,6 +348,13 @@ class WorkbenchWindow(QtWidgets.QWidget):
             super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        if self._clip_press and event.buttons() & QtCore.Qt.MouseButton.LeftButton:
+            key, origin = self._clip_press
+            if (event.globalPosition().toPoint() - origin).manhattanLength() >= QtWidgets.QApplication.startDragDistance():
+                self._clip_press = None
+                self._drag_clip(key)
+            event.accept()
+            return
         if self._press and event.buttons() & QtCore.Qt.MouseButton.LeftButton:
             origin, anchor = self._press
             here = event.globalPosition().toPoint()
@@ -260,10 +363,23 @@ class WorkbenchWindow(QtWidgets.QWidget):
                 self._moved = True
                 self._place(anchor + diff, here)
             event.accept()
-        else:
-            super().mouseMoveEvent(event)
+            return
+        key = self._clip_at(QtCore.QPointF(event.globalPosition()))
+        if key != self._clip_hover:
+            self._clear_clip_hover()
+            self._clip_hover = key
+            if key is not None:
+                self._clip_timer.start()
+                self.update()
+        super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if self._clip_press is not None and event.button() == QtCore.Qt.MouseButton.LeftButton:
+            (key, _origin), self._clip_press = self._clip_press, None
+            if key == self._clip_at(QtCore.QPointF(event.globalPosition())):
+                self._copy_clip(key)
+            event.accept()
+            return
         if self._press and event.button() == QtCore.Qt.MouseButton.LeftButton:
             self._press = None
             if self._moved:
@@ -274,11 +390,38 @@ class WorkbenchWindow(QtWidgets.QWidget):
         else:
             super().mouseReleaseEvent(event)
 
+    def leaveEvent(self, event):
+        self._clear_clip_hover()
+        super().leaveEvent(event)
+
+    def event(self, event):
+        if event.type() == QtCore.QEvent.Type.ToolTip and getattr(self, "satellites", None):
+            if self._clip_at(QtCore.QPointF(event.globalPos())):
+                return True
+        return super().event(event)
+
+    def _clip_menu(self, item):
+        menu = QtWidgets.QMenu(self)
+        key = item.key
+        menu.addAction("放入剪贴板", lambda: self._copy_clip(key))
+        menu.addAction("解锁" if item.locked else "锁定", lambda: self.plugin.clipboard_action("lock", key))
+        menu.addAction("删除（请先解锁）" if item.locked else "删除",
+                       lambda: self.plugin.clipboard_action("delete", key)).setEnabled(not item.locked)
+        return menu
+
     def contextMenuEvent(self, event):
+        key = self._clip_at(QtCore.QPointF(event.globalPos()))
+        self._clear_clip_hover()
+        item = next((clip for clip in self.plugin.clipboard_items() if clip.key == key), None)
+        if item is not None:
+            self._clip_menu(item).exec(event.globalPos())
+            return
         menu = QtWidgets.QMenu(self)
         menu.addAction("选择文件…", self._browse).setEnabled(not self.busy)
         if self.paths:
             menu.addAction("打开上次成品目录", self._open_output)
+        if any(not clip.locked for clip in self.plugin.clipboard_items()):
+            menu.addAction("清空未锁定的剪贴板小球", lambda: self.plugin.clipboard_action("clear"))
         menu.addAction("隐藏悬浮球", lambda: self.plugin.set_visible(False))
         menu.exec(event.globalPos())
 
@@ -453,5 +596,10 @@ class WorkbenchWindow(QtWidgets.QWidget):
         elif _STATUS in orbit.actions:
             self._rail(painter, orbit.ball, orbit.actions[_STATUS], True)
             self._chip(painter, orbit.actions[_STATUS], self._brief, muted=True)
+        if self.satellites:
+            for item in self.plugin.clipboard_items():
+                rect = self.satellites.get(item.key)
+                if rect is not None:
+                    paint_satellite(painter, item, rect, item.key == self._clip_hover, item.key == self._clip_flash)
         self._ball(painter, orbit.ball)
         painter.end()
