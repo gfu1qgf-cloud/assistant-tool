@@ -13,7 +13,7 @@ from app_plugins.builtin.quick_workbench.images import run_image_split, split_im
 from app_plugins.builtin.quick_workbench.clipboard import CLIP_FILE, ClipboardHistory, clip_mime, make_clip, clip_from_mime
 from app_plugins.builtin.quick_workbench.orbit import DEFAULT_BALL_SIZE, MAX_BALL_SIZE, layout_orbit
 from app_plugins.builtin.quick_workbench.plugin import CONFIG_KEY, STATE_FILE, FileOperation, QuickWorkbenchPlugin, QuickWorkbenchSettings
-from app_plugins.builtin.quick_workbench.satellite_ui import satellite_rects
+from app_plugins.builtin.quick_workbench.satellite_ui import satellite_layout, satellite_rects
 from model.AppDataStorage import ApplicationStorage
 from model.BackgroundTasks import BackgroundTaskManager, BackgroundTaskResultError, TaskRunContext
 from qt_compat import QtCore, QtGui, QtTest, QtWidgets
@@ -169,6 +169,22 @@ class ClipboardHistoryTests(unittest.TestCase):
             for other in rects[:index]:
                 distance = rect.center() - other.center()
                 self.assertGreaterEqual(distance.x()**2 + distance.y()**2, (rect.width() + 5)**2)
+
+    def test_asymmetrical_routes_branch_and_keep_existing_slot_assignments(self):
+        area = QtCore.QRect(0, 0, 1280, 810)
+        anchor = area.center()
+        items = [make_clip("text", f"item {n}") for n in range(10)]
+        rects, routes, slots = satellite_layout(anchor, area, 72, items)
+        self.assertEqual(len(rects), 10)
+        spans = {round((rect.center() - QtCore.QPointF(anchor)).manhattanLength()) for rect in rects.values()}
+        self.assertGreaterEqual(len(spans), 7)
+        self.assertLess(len({(route.stem[-1].x(), route.stem[-1].y()) for route in routes.values()}), 5)
+        self.assertTrue(all(route.stem[-1] == route.twig[0] for route in routes.values()))
+        new = make_clip("text", "new")
+        next_rects, _, updated = satellite_layout(anchor, area, 72, [new, *items[2:], items[0]], slots)
+        for item in [*items[2:], items[0]]:
+            self.assertEqual(rects[item.key], next_rects[item.key])
+        self.assertEqual(updated[new.key], slots[items[1].key])
 
 
 class _FakeClipboard(QtCore.QObject):

@@ -5,7 +5,7 @@ from pathlib import Path
 from qt_compat import QtCore, QtGui, QtWidgets, is_qobject_deleted
 from .clipboard import clip_mime
 from .orbit import PADDING, connector, layout_orbit
-from .satellite_ui import SatellitePreview, paint_satellite, satellite_rects
+from .satellite_ui import SatellitePreview, paint_connections, paint_satellite, satellite_layout
 
 
 _COPY = QtCore.Qt.DropAction.CopyAction
@@ -42,6 +42,8 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self._press = None
         self._moved = False
         self.satellites = {}
+        self._satellite_routes = {}
+        self._satellite_slots = {}
         self._clip_hover = self._clip_press = self._clip_flash = None
         self._clip_preview = None
         self._clip_timer = QtCore.QTimer(self)
@@ -106,12 +108,17 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self.orbit = layout_orbit(self.anchor, self._screen().availableGeometry(), specs, self.diameter)
         area = self._screen().availableGeometry()
         self.satellites = {}
+        self._satellite_routes = {}
         if not self.dragging and not self._brief:
             items = sorted(self.plugin.clipboard_items(), key=lambda item: not item.locked)
-            self.satellites = satellite_rects(self.anchor, area, self.diameter, items)
+            self.satellites, self._satellite_routes, self._satellite_slots = satellite_layout(
+                self.anchor, area, self.diameter, items, self._satellite_slots)
         bounds = self.orbit.bounds
         for rect in self.satellites.values():
             bounds = bounds.united(rect.adjusted(-6, -6, 6, 6).toAlignedRect())
+        for route in self._satellite_routes.values():
+            trace = QtGui.QPolygonF((*route.stem, *route.twig)).boundingRect().adjusted(-4, -4, 4, 4)
+            bounds = bounds.united(trace.toAlignedRect())
         self.setGeometry(bounds)
         self.update()
 
@@ -597,7 +604,9 @@ class WorkbenchWindow(QtWidgets.QWidget):
             self._rail(painter, orbit.ball, orbit.actions[_STATUS], True)
             self._chip(painter, orbit.actions[_STATUS], self._brief, muted=True)
         if self.satellites:
-            for item in self.plugin.clipboard_items():
+            items = self.plugin.clipboard_items()
+            paint_connections(painter, items, self._satellite_routes, self._clip_hover)
+            for item in items:
                 rect = self.satellites.get(item.key)
                 if rect is not None:
                     paint_satellite(painter, item, rect, item.key == self._clip_hover, item.key == self._clip_flash)
