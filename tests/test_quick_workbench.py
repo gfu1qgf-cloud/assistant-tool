@@ -10,7 +10,8 @@ from PIL import Image
 
 from app_plugins.builtin.quick_workbench.images import run_image_split, split_image
 from app_plugins.builtin.quick_workbench.orbit import DEFAULT_BALL_SIZE, MAX_BALL_SIZE, layout_orbit
-from app_plugins.builtin.quick_workbench.plugin import CONFIG_KEY, FileOperation, QuickWorkbenchPlugin, QuickWorkbenchSettings
+from app_plugins.builtin.quick_workbench.plugin import CONFIG_KEY, STATE_FILE, FileOperation, QuickWorkbenchPlugin, QuickWorkbenchSettings
+from model.AppDataStorage import ApplicationStorage
 from model.BackgroundTasks import BackgroundTaskManager, BackgroundTaskResultError, TaskRunContext
 from qt_compat import QtCore, QtGui, QtTest, QtWidgets
 
@@ -135,7 +136,8 @@ class WorkbenchQtTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.source = Path(self.temp.name) / "image.png"
+        self.source = Path(self.temp.name) / "pictures" / "image.png"
+        self.source.parent.mkdir()
         Image.new("RGB", (6, 3)).save(self.source)
         self.manager = BackgroundTaskManager()
         self.plugin = QuickWorkbenchPlugin()
@@ -145,7 +147,7 @@ class WorkbenchQtTests(unittest.TestCase):
         self.context = SimpleNamespace(
             load_config=lambda: self.config, register_command=Mock(), register_settings_page=Mock(),
             update_command=Mock(), submit_background_task=lambda **kwargs: self.manager.submit(owner="quick_workbench", **kwargs),
-            notify=Mock(),
+            notify=Mock(), log=Mock(), storage=ApplicationStorage(self.temp.name).for_plugin("quick_workbench"),
         )
         self.plugin.register(self.context)
         self.plugin.start()
@@ -269,10 +271,10 @@ class WorkbenchQtTests(unittest.TestCase):
 
     def test_plugin_settings_restore_visibility_and_animation_preferences(self):
         settings = QuickWorkbenchSettings()
-        self.assertFalse(settings.startup.isChecked())
+        self.assertEqual(settings.startup.currentData(), "remember")
         self.assertTrue(settings.animation.isChecked())
         self.assertEqual(settings.ball_size.value(), DEFAULT_BALL_SIZE)
-        settings.startup.setChecked(True)
+        settings.startup.setCurrentIndex(settings.startup.findData("show"))
         settings.animation.setChecked(False)
         settings.ball_size.setValue(90)
         settings.update_config(self.config)
@@ -283,6 +285,64 @@ class WorkbenchQtTests(unittest.TestCase):
         settings.load_config(self.config)
         self.assertEqual(settings.ball_size_label.text(), "90 px")
         settings.widget.close()
+
+    def _restart(self):
+        self.plugin.stop()
+        self.plugin = QuickWorkbenchPlugin()
+        self.plugin.register(self.context)
+        self.plugin.start()
+
+    def test_manual_show_drag_and_hide_survive_plugin_restarts(self):
+        self.plugin.set_visible(True)
+        window = self.plugin.window
+        before = QtCore.QPoint(window.anchor)
+        end = before - QtCore.QPoint(70, 55)
+        mouse = QtCore.Qt.MouseButton
+        keys = QtCore.Qt.KeyboardModifier.NoModifier
+        start_local = QtCore.QPointF(before - window.pos())
+        press = QtGui.QMouseEvent(QtCore.QEvent.Type.MouseButtonPress, start_local, QtCore.QPointF(before),
+                                  mouse.LeftButton, mouse.LeftButton, keys)
+        self.app.sendEvent(window, press)
+        move = QtGui.QMouseEvent(QtCore.QEvent.Type.MouseMove, QtCore.QPointF(end - window.pos()), QtCore.QPointF(end),
+                                 mouse.NoButton, mouse.LeftButton, keys)
+        self.app.sendEvent(window, move)
+        state = self.context.storage.file(STATE_FILE)
+        self.assertEqual(state.read_json(), {"visible": True})
+        release = QtGui.QMouseEvent(QtCore.QEvent.Type.MouseButtonRelease, QtCore.QPointF(end - window.pos()),
+                                    QtCore.QPointF(end), mouse.LeftButton, mouse.NoButton, keys)
+        self.app.sendEvent(window, release)
+        self.assertEqual(state.read_json(), {"visible": True, "anchor": [end.x(), end.y()]})
+        self._restart()
+        self.assertTrue(self.plugin.window.isVisible())
+        self.assertEqual(self.plugin.window.anchor, end)
+        self.plugin.set_visible(False)
+        self._restart()
+        self.assertIsNone(self.plugin.window)
+        self.plugin.set_visible(True)
+        self.assertEqual(self.plugin.window.anchor, end)
+
+    def test_missing_display_restores_to_available_screen_without_overwriting_old_anchor(self):
+        state = self.context.storage.file(STATE_FILE)
+        state.write_json({"visible": True, "anchor": [-900000, -900000]})
+        self._restart()
+        window = self.plugin.window
+        self.assertTrue(QtGui.QGuiApplication.primaryScreen().availableGeometry().contains(window.geometry()))
+        self.assertEqual(state.read_json()["anchor"], [-900000, -900000])
+
+    def test_forced_hide_and_legacy_startup_do_not_overwrite_actual_visibility(self):
+        self.config[CONFIG_KEY] = {"show_at_start": True}
+        self._restart()
+        self.assertTrue(self.plugin.window.isVisible())
+        self.plugin.set_visible(False)
+        self._restart()
+        self.assertIsNone(self.plugin.window)
+        self.config[CONFIG_KEY]["startup_mode"] = "show"
+        self._restart()
+        self.assertTrue(self.plugin.window.isVisible())
+        self.config[CONFIG_KEY]["startup_mode"] = "hide"
+        self._restart()
+        self.assertIsNone(self.plugin.window)
+        self.assertFalse(self.context.storage.file(STATE_FILE).read_json()["visible"])
 
     def test_face_action_drop_and_size_change_wait_for_the_current_drag(self):
         self.plugin.set_visible(True)

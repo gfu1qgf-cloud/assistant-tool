@@ -21,6 +21,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self.setAccessibleName("快捷工作台 · 拖拽操作")
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(QtCore.Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setAcceptDrops(True)
         self.setCursor(QtCore.Qt.CursorShape.OpenHandCursor)
         self.anchor = None
@@ -71,7 +72,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self._relayout()
 
     def show_ball(self):
-        if self.anchor is None:
+        if self.anchor is None or QtGui.QGuiApplication.screenAt(self.anchor) is None:
             self.anchor = self._screen().availableGeometry().bottomRight() - QtCore.QPoint(self.diameter // 2 + 17, 132)
         self._place(self.anchor)
         self.show()
@@ -265,7 +266,9 @@ class WorkbenchWindow(QtWidgets.QWidget):
     def mouseReleaseEvent(self, event):
         if self._press and event.button() == QtCore.Qt.MouseButton.LeftButton:
             self._press = None
-            if not self._moved:
+            if self._moved:
+                self.plugin.remember_anchor(self.anchor)
+            else:
                 self.set_status("拖住文件 → 经过功能 → 在方向上松手", brief="拖入文件")
             event.accept()
         else:

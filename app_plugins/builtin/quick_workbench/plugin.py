@@ -9,6 +9,8 @@ from .orbit import DEFAULT_BALL_SIZE, MAX_BALL_SIZE, MIN_BALL_SIZE
 
 
 CONFIG_KEY = "quick_workbench"
+STATE_FILE = "floating_state.json"
+STARTUP_CHOICES = (("记住上次", "remember"), ("总是显示", "show"), ("总是隐藏", "hide"))
 
 
 @dataclass(frozen=True)
@@ -33,7 +35,11 @@ def _settings(config):
         value = {}
     size = value.get("ball_size", DEFAULT_BALL_SIZE)
     size = max(MIN_BALL_SIZE, min(MAX_BALL_SIZE, size)) if type(size) is int else DEFAULT_BALL_SIZE
-    return {"show_at_start": value.get("show_at_start") is True, "animate": value.get("animate") is not False,
+    mode = value.get("startup_mode")
+    if mode not in ("remember", "show", "hide"):
+        mode = "remember"
+    return {"startup_mode": mode, "show_at_start": value.get("show_at_start") is True,
+            "animate": value.get("animate") is not False,
             "ball_size": size}
 
 
@@ -41,7 +47,9 @@ class QuickWorkbenchSettings:
     def __init__(self, parent=None):
         self.widget = QtWidgets.QWidget(parent)
         layout = QtWidgets.QVBoxLayout(self.widget)
-        self.startup = QtWidgets.QCheckBox("启动时显示悬浮球", self.widget)
+        self.startup = QtWidgets.QComboBox(self.widget)
+        for label, value in STARTUP_CHOICES:
+            self.startup.addItem(label, value)
         self.animation = QtWidgets.QCheckBox("播放图片切割动画", self.widget)
         size_layout = QtWidgets.QFormLayout()
         size_row = QtWidgets.QHBoxLayout()
@@ -54,10 +62,10 @@ class QuickWorkbenchSettings:
         size_row.addWidget(self.ball_size, 1)
         size_row.addWidget(self.ball_size_label)
         size_layout.addRow("悬浮球直径：", size_row)
+        size_layout.addRow("启动时的悬浮球：", self.startup)
         layout.addLayout(size_layout)
-        layout.addWidget(self.startup)
         layout.addWidget(self.animation)
-        text = QtWidgets.QLabel("也可以随时在「工具 → 快捷工作台 · 悬浮球」显示或隐藏。", self.widget)
+        text = QtWidgets.QLabel("拖动后会记住位置。可在「工具 → 快捷工作台 · 悬浮球」随时显示或隐藏。", self.widget)
         text.setWordWrap(True)
         layout.addWidget(text)
         layout.addStretch()
@@ -65,12 +73,14 @@ class QuickWorkbenchSettings:
 
     def load_config(self, config):
         settings = _settings(config)
-        self.startup.setChecked(settings["show_at_start"])
+        self.startup.setCurrentIndex(self.startup.findData(settings["startup_mode"]))
+        self._legacy_show = settings["show_at_start"]
         self.animation.setChecked(settings["animate"])
         self.ball_size.setValue(settings["ball_size"])
 
     def update_config(self, config):
-        config[CONFIG_KEY] = {"show_at_start": self.startup.isChecked(), "animate": self.animation.isChecked(),
+        config[CONFIG_KEY] = {"startup_mode": self.startup.currentData(), "show_at_start": self._legacy_show,
+                              "animate": self.animation.isChecked(),
                               "ball_size": self.ball_size.value()}
 
 
@@ -86,6 +96,8 @@ class QuickWorkbenchPlugin:
         self.window = None
         self.handle = None
         self.settings = _settings({})
+        self._floating = {}
+        self._saved_floating = {}
         self.operations = {}
         self.register_operation(FileOperation(
             "image_split", "图片切割", "从中间切成两张 PNG，另存到原图目录，原图保留。",
@@ -117,8 +129,42 @@ class QuickWorkbenchPlugin:
 
     def start(self):
         self.apply_settings(self.context.load_config())
-        if self.settings["show_at_start"]:
-            self.set_visible(True)
+        self._read_floating_state()
+        mode = self.settings["startup_mode"]
+        visible = self._floating.get("visible", self.settings["show_at_start"]) if mode == "remember" else mode == "show"
+        self.set_visible(visible, remember=False)
+
+    def _read_floating_state(self):
+        state = {}
+        try:
+            value = self.context.storage.file(STATE_FILE).read_json()
+        except FileNotFoundError:
+            value = None
+        except (OSError, ValueError, RuntimeError) as error:
+            value = None
+            self.context.log(f"快捷工作台：无法读取悬浮球状态，使用默认位置。{error}")
+        if isinstance(value, dict):
+            if type(value.get("visible")) is bool:
+                state["visible"] = value["visible"]
+            anchor = value.get("anchor")
+            if isinstance(anchor, list) and len(anchor) == 2 and all(type(n) is int and abs(n) < 2**30 for n in anchor):
+                state["anchor"] = anchor
+        self._floating = state
+        self._saved_floating = dict(state)
+
+    def _save_floating(self):
+        if self._floating == self._saved_floating:
+            return
+        try:
+            self.context.storage.file(STATE_FILE).write_json(self._floating)
+        except (OSError, ValueError, RuntimeError) as error:
+            self.context.log(f"快捷工作台：无法保存悬浮球状态。{error}")
+        else:
+            self._saved_floating = dict(self._floating)
+
+    def remember_anchor(self, anchor):
+        self._floating["anchor"] = [anchor.x(), anchor.y()]
+        self._save_floating()
 
     def apply_settings(self, config):
         self.settings = _settings(config)
@@ -126,7 +172,8 @@ class QuickWorkbenchPlugin:
             self.window.set_ball_size(self.settings["ball_size"])
         return True
 
-    def set_visible(self, visible):
+    def set_visible(self, visible, *, remember=True):
+        visible = bool(visible)
         if not visible:
             if self.window is not None:
                 self.window.hide()
@@ -134,7 +181,12 @@ class QuickWorkbenchPlugin:
             from .ui import WorkbenchWindow
             if self.window is None:
                 self.window = WorkbenchWindow(self)
+                if "anchor" in self._floating:
+                    self.window.anchor = QtCore.QPoint(*self._floating["anchor"])
             self.window.show_ball()
+        if remember:
+            self._floating["visible"] = visible
+            self._save_floating()
         self.context.update_command("toggle_ball", checked=visible)
 
     def start_operation(self, key, files, choice):
