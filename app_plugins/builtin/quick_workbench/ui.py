@@ -4,6 +4,7 @@ from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets, is_qobject_deleted
 from .clipboard import clip_mime
+from .clipboard_panel import ClipboardPanel, panel_placement
 from .orbit import PADDING, connector, layout_orbit
 from .satellite_ui import SatellitePreview, circuit_lines, paint_connections, paint_ports, paint_satellite, satellite_layout
 
@@ -47,6 +48,19 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self._satellite_slots = {}
         self._clip_hover = self._clip_press = self._clip_flash = None
         self._clip_preview = None
+        self._dashboard = None
+        self._dashboard_open = False
+        self._dashboard_rect = QtCore.QRect()
+        self._dashboard_bridge = QtCore.QRectF()
+        self._overflow = 0
+        self._dashboard_show = QtCore.QTimer(self)
+        self._dashboard_show.setInterval(220)
+        self._dashboard_show.setSingleShot(True)
+        self._dashboard_show.timeout.connect(self._open_dashboard)
+        self._dashboard_close = QtCore.QTimer(self)
+        self._dashboard_close.setInterval(300)
+        self._dashboard_close.setSingleShot(True)
+        self._dashboard_close.timeout.connect(self._close_dashboard_if_outside)
         self._clip_timer = QtCore.QTimer(self)
         self._clip_timer.setInterval(210)
         self._clip_timer.setSingleShot(True)
@@ -66,7 +80,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self._motion = self._animation(170)
         self._cut = self._animation(650)
         self._axis = "horizontal"
-        self.setToolTip("拖住文件碰到小球，沿展开的选项移动，最后在目标上松手。")
+        self.setToolTip("悬停查看剪贴板；处理文件时，把文件拖到主球。")
 
     def _animation(self, duration):
         animation = QtCore.QVariantAnimation(self)
@@ -103,31 +117,98 @@ class WorkbenchWindow(QtWidgets.QWidget):
             if not specs:
                 specs = [(_UNAVAILABLE, ())]
         else:
-            specs = [(_STATUS, ())] if self._brief else []
+            specs = [(_STATUS, ())] if self._brief and not self._dashboard_open else []
         # Allocate both levels once at drag-enter; only the paint changes as
         # the pointer navigates. The ball itself never moves or loses its HWND.
         self.orbit = layout_orbit(self.anchor, self._screen().availableGeometry(), specs, self.diameter)
         area = self._screen().availableGeometry()
         self.satellites = {}
         self._satellite_routes = {}
-        if not self.dragging and not self._brief:
+        self._overflow = 0
+        if not self.dragging and not self._brief and not self._dashboard_open:
             items = sorted(self.plugin.clipboard_items(), key=lambda item: not item.locked)
             self.satellites, self._satellite_routes, self._satellite_slots = satellite_layout(
                 self.anchor, area, self.diameter, items, self._satellite_slots)
+            self._overflow = len(items) - len(self.satellites)
         self._satellite_lines = circuit_lines(self._satellite_routes.values())
         bounds = self.orbit.bounds
         for rect in self.satellites.values():
             bounds = bounds.united(rect.adjusted(-6, -6, 6, 6).toAlignedRect())
         for route in self._satellite_routes.values():
-            trace = QtGui.QPolygonF((*route.stem, *route.twig)).boundingRect().adjusted(-4, -4, 4, 4)
+            trace = QtGui.QPolygonF(route.points).boundingRect().adjusted(-4, -4, 4, 4)
             bounds = bounds.united(trace.toAlignedRect())
+        if self._dashboard_open and not self.dragging:
+            self._dashboard_rect, self._dashboard_bridge = panel_placement(
+                self.orbit.ball, area, len(self.plugin.clipboard_items()))
+            bounds = bounds.united(self._dashboard_rect).united(self._dashboard_bridge.toAlignedRect())
         self.setGeometry(bounds)
+        if self._dashboard_open and not self.dragging:
+            self._dashboard.setGeometry(self._dashboard_rect.translated(-self.pos()))
+            self._dashboard.show()
         self.update()
 
     def refresh_satellites(self):
         if not self.dragging:
             self._clear_clip_hover()
+            if self._dashboard_open:
+                self._dashboard.rebuild(self.plugin.clipboard_items(), self.plugin.settings)
             self._relayout()
+
+    def _on_main_ball(self, point):
+        if self.orbit is None:
+            return False
+        delta = QtCore.QPointF(point) - self.orbit.ball.center()
+        return delta.x()**2 + delta.y()**2 <= (self.diameter / 2)**2
+
+    def _dashboard_contains(self, point):
+        return self._on_main_ball(point) or self._dashboard_rect.contains(point) or self._dashboard_bridge.contains(QtCore.QPointF(point))
+
+    def _dashboard_move(self, point):
+        if self.dragging:
+            return
+        if self._dashboard_open:
+            if self._dashboard_contains(point):
+                self._dashboard_close.stop()
+            elif not self._dashboard_close.isActive():
+                self._dashboard_close.start()
+        elif self._on_main_ball(point):
+            if not self._dashboard_show.isActive():
+                self._dashboard_show.start()
+        else:
+            self._dashboard_show.stop()
+
+    def _open_dashboard(self):
+        if not self.isVisible() or self.dragging or self._press or self._clip_press or self._dashboard_open:
+            return
+        self._clear_clip_hover()
+        QtWidgets.QToolTip.hideText()
+        if self._dashboard is None:
+            self._dashboard = ClipboardPanel(self)
+            self._dashboard.installEventFilter(self)
+        self._dashboard.rebuild(self.plugin.clipboard_items(), self.plugin.settings)
+        self._dashboard_open = True
+        self._relayout()
+
+    def _hide_dashboard(self, *, relayout=True):
+        self._dashboard_show.stop()
+        self._dashboard_close.stop()
+        if self._dashboard_open:
+            self._dashboard_open = False
+            self._dashboard.hide()
+            if relayout:
+                self._relayout()
+
+    def _close_dashboard_if_outside(self):
+        if self._dashboard_open and not self._dashboard_contains(QtGui.QCursor.pos()):
+            self._hide_dashboard()
+
+    def eventFilter(self, watched, event):
+        if watched is self._dashboard:
+            if event.type() == QtCore.QEvent.Type.Enter:
+                self._dashboard_close.stop()
+            elif event.type() == QtCore.QEvent.Type.Leave and self._dashboard_open:
+                self._dashboard_close.start()
+        return super().eventFilter(watched, event)
 
     def _clip_at(self, point):
         for key, rect in self.satellites.items():
@@ -192,6 +273,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
 
     def _start_drag(self, files):
         self._clear_clip_hover()
+        self._hide_dashboard(relayout=False)
         self._leave_timer.stop()
         self.dragging = True
         self.files = files
@@ -333,6 +415,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
 
     def hideEvent(self, event):
         self._clip_press = None
+        self._hide_dashboard(relayout=False)
         self._clear_clip_hover()
         self._end_drag()
         super().hideEvent(event)
@@ -350,6 +433,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
                 return
         if self.orbit and self.orbit.ball.contains(self._global(event)) and event.button() == QtCore.Qt.MouseButton.LeftButton:
             self._clear_clip_hover()
+            self._hide_dashboard()
             self._press = event.globalPosition().toPoint(), QtCore.QPoint(self.anchor)
             self._moved = False
             event.accept()
@@ -374,6 +458,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
             event.accept()
             return
         key = self._clip_at(QtCore.QPointF(event.globalPosition()))
+        self._dashboard_move(event.globalPosition().toPoint())
         if key != self._clip_hover:
             self._clear_clip_hover()
             self._clip_hover = key
@@ -401,11 +486,14 @@ class WorkbenchWindow(QtWidgets.QWidget):
 
     def leaveEvent(self, event):
         self._clear_clip_hover()
+        self._dashboard_show.stop()
+        if self._dashboard_open:
+            self._dashboard_close.start()
         super().leaveEvent(event)
 
     def event(self, event):
-        if event.type() == QtCore.QEvent.Type.ToolTip and getattr(self, "satellites", None):
-            if self._clip_at(QtCore.QPointF(event.globalPos())):
+        if event.type() == QtCore.QEvent.Type.ToolTip and hasattr(self, "satellites"):
+            if self._dashboard_open or self._clip_at(QtCore.QPointF(event.globalPos())):
                 return True
         return super().event(event)
 
@@ -421,6 +509,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
     def contextMenuEvent(self, event):
         key = self._clip_at(QtCore.QPointF(event.globalPos()))
         self._clear_clip_hover()
+        self._dashboard_show.stop()
         item = next((clip for clip in self.plugin.clipboard_items() if clip.key == key), None)
         if item is not None:
             self._clip_menu(item).exec(event.globalPos())
@@ -602,6 +691,13 @@ class WorkbenchWindow(QtWidgets.QWidget):
                         label = "左右" if values.get("axis") == "horizontal" else "上下"
                     self._chip(painter, child, label, values.get("axis", ""), active=i == self.hover_choice)
                 painter.setOpacity(1)
+        elif self._dashboard_open:
+            painter.setPen(QtCore.Qt.PenStyle.NoPen)
+            painter.setBrush(QtGui.QColor("#861B4163"))
+            painter.drawRoundedRect(self._dashboard_bridge, 5, 5)
+            self._ink(painter, "#A864CFFF", 1.1)
+            painter.drawLine(QtCore.QLineF(self._dashboard_bridge.left(), self.anchor.y(),
+                                          self._dashboard_bridge.right(), self.anchor.y()))
         elif _STATUS in orbit.actions:
             self._rail(painter, orbit.ball, orbit.actions[_STATUS], True)
             self._chip(painter, orbit.actions[_STATUS], self._brief, muted=True)
@@ -613,6 +709,16 @@ class WorkbenchWindow(QtWidgets.QWidget):
                 if rect is not None:
                     paint_satellite(painter, item, rect, item.key == self._clip_hover, item.key == self._clip_flash)
         self._ball(painter, orbit.ball)
+        if self._overflow:
+            painter.setPen(QtCore.Qt.PenStyle.NoPen)
+            painter.setBrush(QtGui.QColor("#D916293F"))
+            tag = QtCore.QRectF(self.anchor.x() + 6, self.anchor.y() + self.diameter / 2 - 12, 27, 15)
+            painter.drawRoundedRect(tag, 6, 6)
+            self._ink(painter, "#B4D9F2")
+            font = painter.font()
+            font.setPixelSize(10)
+            painter.setFont(font)
+            painter.drawText(tag, QtCore.Qt.AlignmentFlag.AlignCenter, f"+{self._overflow}")
         if self._satellite_routes:
             paint_ports(painter, self._satellite_routes, self._clip_hover)
         painter.end()

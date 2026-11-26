@@ -151,9 +151,9 @@ class ClipboardHistory:
                 return True
         return False
 
-    def delete(self, key):
+    def delete(self, key, *, confirm_locked=False):
         item = self.get(key)
-        if item is None or item.locked:
+        if item is None or (item.locked and not confirm_locked):
             return False
         self.items.remove(item)
         return True
@@ -163,20 +163,22 @@ class ClipboardHistory:
         self.items = [item for item in self.items if item.locked]
         return len(self.items) != old_count
 
-    def serialized(self):
+    def serialized(self, *, locked_only=False):
         return json.dumps({"version": 1, "items": [
             {"kind": entry.kind, "locked": entry.locked,
              "value": b64encode(entry.value).decode("ascii") if entry.kind == "image" else entry.value}
-            for entry in self.items
+            for entry in self.items if entry.locked or not locked_only
         ]}, ensure_ascii=True).encode("utf-8")
 
-    def load(self, content):
+    def load(self, content, *, locked_only=False):
         data = json.loads(content)
         if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("items"), list):
             raise ValueError("不支持的剪贴板存储格式。")
         restored = []
         for entry in data["items"][:MAX_LIMIT]:
             if not isinstance(entry, dict):
+                continue
+            if locked_only and entry.get("locked") is not True:
                 continue
             kind, value = entry.get("kind"), entry.get("value")
             if kind == "image":
@@ -198,6 +200,7 @@ class ClipboardCollection(QtCore.QObject):
         self.history = ClipboardHistory()
         self.clipboard = QtWidgets.QApplication.clipboard()
         self.listening = self.persist = self.dirty = False
+        self.locked_only = False
         self.save_timer = QtCore.QTimer(self)
         self.save_timer.setSingleShot(True)
         self.save_timer.setInterval(320)
@@ -216,15 +219,16 @@ class ClipboardCollection(QtCore.QObject):
         if self.listening and self.history.add(clip_from_mime(self.clipboard.mimeData())):
             self.updated()
 
-    def configure(self, limit, persist, *, initial=False):
+    def configure(self, limit, persist, *, locked_only=False, initial=False):
         previous = self.persist
         self.persist = persist
+        self.locked_only = locked_only
         self.history.limit = limit
         file = self.context.storage.file(CLIP_FILE)
         try:
             if persist and initial:
                 if file.exists() and file.path.stat().st_size <= MAX_TOTAL_BYTES * 2:
-                    self.history.load(_dpapi(file.read_bytes(), decrypt=True))
+                    self.history.load(_dpapi(file.read_bytes(), decrypt=True), locked_only=locked_only)
             elif not persist and (initial or previous):
                 self.save_timer.stop()
                 self.dirty = False
@@ -247,7 +251,7 @@ class ClipboardCollection(QtCore.QObject):
             return
         try:
             file = self.context.storage.file(CLIP_FILE)
-            file.write_bytes(_dpapi(self.history.serialized()))
+            file.write_bytes(_dpapi(self.history.serialized(locked_only=self.locked_only)))
         except (OSError, RuntimeError, ValueError):
             # Do not log content and never fall back to plaintext.
             self.context.log("快捷工作台：剪贴板记录未能加密保存。")

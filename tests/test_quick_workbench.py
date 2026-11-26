@@ -13,7 +13,8 @@ from app_plugins.builtin.quick_workbench.images import run_image_split, split_im
 from app_plugins.builtin.quick_workbench.clipboard import CLIP_FILE, ClipboardHistory, clip_mime, make_clip, clip_from_mime
 from app_plugins.builtin.quick_workbench.orbit import DEFAULT_BALL_SIZE, MAX_BALL_SIZE, layout_orbit
 from app_plugins.builtin.quick_workbench.plugin import CONFIG_KEY, STATE_FILE, FileOperation, QuickWorkbenchPlugin, QuickWorkbenchSettings
-from app_plugins.builtin.quick_workbench.satellite_ui import circuit_lines, satellite_layout, satellite_rects
+from app_plugins.builtin.quick_workbench.clipboard_panel import panel_placement
+from app_plugins.builtin.quick_workbench.satellite_ui import MAX_VISIBLE_TRACES, circuit_lines, satellite_layout
 from model.AppDataStorage import ApplicationStorage
 from model.BackgroundTasks import BackgroundTaskManager, BackgroundTaskResultError, TaskRunContext
 from qt_compat import QtCore, QtGui, QtTest, QtWidgets
@@ -161,16 +162,28 @@ class ClipboardHistoryTests(unittest.TestCase):
     def test_satellites_stay_on_screen_near_a_corner_without_overlapping(self):
         area = QtCore.QRect(-1000, -140, 800, 560)
         items = [make_clip("text", str(i)) for i in range(24)]
-        orbit = satellite_rects(area.bottomRight() - QtCore.QPoint(54, 50), area, 72, items)
-        self.assertEqual(len(orbit), 24)
+        anchor = area.bottomRight() - QtCore.QPoint(54, 50)
+        orbit, routes, _ = satellite_layout(anchor, area, 72, items)
+        self.assertGreaterEqual(len(orbit), 10)
+        self.assertLessEqual(len(orbit), MAX_VISIBLE_TRACES)
         rects = list(orbit.values())
         for index, rect in enumerate(rects):
             self.assertTrue(area.contains(rect.toAlignedRect()))
             for other in rects[:index]:
                 distance = rect.center() - other.center()
                 self.assertGreaterEqual(distance.x()**2 + distance.y()**2, (rect.width() + 5)**2)
+        self.assert_no_circuit_crossing(routes)
 
-    def test_asymmetrical_routes_branch_and_keep_existing_slot_assignments(self):
+    def assert_no_circuit_crossing(self, routes):
+        paths = [circuit_lines((route,)) for route in routes.values()]
+        for i, group in enumerate(paths):
+            for other in paths[:i]:
+                for a in group:
+                    for b in other:
+                        crossing, _ = a.intersects(b)
+                        self.assertNotEqual(crossing, QtCore.QLineF.IntersectionType.BoundedIntersection)
+
+    def test_asymmetrical_routes_use_separate_rim_ports_and_keep_existing_slots(self):
         area = QtCore.QRect(0, 0, 1280, 810)
         anchor = area.center()
         items = [make_clip("text", f"item {n}") for n in range(10)]
@@ -178,23 +191,29 @@ class ClipboardHistoryTests(unittest.TestCase):
         self.assertEqual(len(rects), 10)
         spans = {round((rect.center() - QtCore.QPointF(anchor)).manhattanLength()) for rect in rects.values()}
         self.assertGreaterEqual(len(spans), 7)
-        self.assertLess(len({(route.stem[-1].x(), route.stem[-1].y()) for route in routes.values()}), 5)
-        self.assertTrue(all(route.stem[-1] == route.twig[0] for route in routes.values()))
-        paths = list(routes.values())
-        self.assertEqual(circuit_lines(paths + paths), circuit_lines(paths))
+        ports = [route.points[0] for route in routes.values()]
+        self.assertEqual(len({(p.x(), p.y()) for p in ports}), 10)
+        self.assert_no_circuit_crossing(routes)
         for route in routes.values():
-            port = route.stem[0] - QtCore.QPointF(anchor)
+            port = route.points[0] - QtCore.QPointF(anchor)
             self.assertAlmostEqual(port.x()**2 + port.y()**2, 36**2)
-            points = [*route.stem, *route.twig]
-            for first, second in zip(points, points[1:]):
-                dx, dy = abs(first.x() - second.x()), abs(first.y() - second.y())
-                self.assertTrue(min(dx, dy) < 1e-6 or abs(dx - dy) < 1e-6,
-                                f"non-45° connection: {dx}, {dy}")
+            if len(route.points) == 3:
+                first, second = route.points[1:]
+                self.assertLess(min(abs(first.x() - second.x()), abs(first.y() - second.y())), 1e-6)
         new = make_clip("text", "new")
         next_rects, _, updated = satellite_layout(anchor, area, 72, [new, *items[2:], items[0]], slots)
         for item in [*items[2:], items[0]]:
             self.assertEqual(rects[item.key], next_rects[item.key])
         self.assertEqual(updated[new.key], slots[items[1].key])
+
+    def test_dashboard_opens_to_right_when_possible_and_stays_within_screen(self):
+        area = QtCore.QRect(-1920, 0, 1920, 1000)
+        for x, want_right in ((-1450, True), (-85, False)):
+            ball = QtCore.QRectF(x, 880, 72, 72)
+            rect, bridge = panel_placement(ball, area, 24)
+            self.assertTrue(area.contains(rect))
+            self.assertEqual(rect.center().x() > ball.center().x(), want_right)
+            self.assertTrue(bridge.contains(QtCore.QPointF(bridge.center().x(), ball.center().y())))
 
 
 class _FakeClipboard(QtCore.QObject):
@@ -468,6 +487,53 @@ class WorkbenchQtTests(unittest.TestCase):
         preview = self._hover_clip(newest)
         self.assertIn("80 × 70", preview.body.text())
         self.assertFalse(preview.bitmap.pixmap().isNull())
+
+    def test_hover_dashboard_includes_overflow_and_left_delete_confirms_locked_records(self):
+        self.config[CONFIG_KEY] = {"clipboard_limit": 24}
+        self.plugin.apply_settings(self.config)
+        self.plugin.set_visible(True)
+        for i in range(24):
+            self._clipboard_text(f"clip #{i}")
+        window = self.plugin.window
+        item = self.plugin.clipboard_items()[0]
+        self.plugin.clipboard_action("lock", item.key)
+        self.assertGreater(window._overflow, 0)
+        window._dashboard_move(window.anchor)
+        QtTest.QTest.qWait(270)
+        self.assertTrue(window._dashboard_open)
+        self.assertTrue(window._dashboard.isVisible())
+        self.assertEqual(len(window._dashboard.rows), 24)
+        self.assertTrue(window._dashboard_contains(window._dashboard_rect.center()))
+        delete = window._dashboard.rows[item.key][0]
+        copy = window._dashboard.rows[item.key][1]
+        self.assertLess(delete.geometry().left(), copy.geometry().left())
+        delete.click()
+        self.assertEqual(delete.text(), "确定")
+        self.assertEqual(len(self.plugin.clipboard_items()), 24)
+        delete.click()
+        self.assertEqual(len(self.plugin.clipboard_items()), 23)
+        self.assertNotIn(item.key, window._dashboard.rows)
+        self.assertTrue(self._begin(QtCore.QUrl.fromLocalFile(str(self.source))).isAccepted())
+        self.assertFalse(window._dashboard_open)
+
+    @unittest.skipUnless(os.name == "nt", "DPAPI needs Windows")
+    def test_save_only_locked_records_and_remove_them_across_restart(self):
+        self.config[CONFIG_KEY] = {"clipboard_persist": True, "clipboard_locked_only": True}
+        self.plugin.apply_settings(self.config)
+        self.plugin.set_visible(True)
+        self._clipboard_text("remember this")
+        item = self.plugin.clipboard_items()[0]
+        self.plugin.clipboard_action("lock", item.key)
+        self._clipboard_text("discard this after restart")
+        self.assertEqual(len(self.plugin.clipboard_items()), 2)
+        self._restart()
+        self.assertEqual([value.value for value in self.plugin.clipboard_items()], [item.value])
+        self.plugin.window._open_dashboard()
+        button = self.plugin.window._dashboard.rows[item.key][0]
+        button.click()
+        button.click()
+        self._restart()
+        self.assertFalse(self.plugin.clipboard_items())
 
     @unittest.skipUnless(os.name == "nt", "DPAPI needs Windows")
     def test_persistence_opt_in_restores_locks_and_disable_removes_disk_copy(self):
