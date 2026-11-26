@@ -520,18 +520,15 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             'audio': ('音频', audio_widget),
             'duration': ('时长', voice_widget),
         })
-        self.layer_panel = LayerPanel(self.state["settings"]["layers"], self.store.directory,settings=self.state["settings"], services=self.context)
+        self.layer_panel = LayerPanel(self.state["settings"]["layers"], self.store.directory,
+                                      settings=self.state["settings"], services=self.context, full_height_catalog=True)
         self.layer_panel.set_pool_state(self.state)
         self.layer_scroll = QtWidgets.QScrollArea()
         self.layer_scroll.setWidgetResizable(True)
         self.layer_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.layer_scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.layer_scroll.setWidget(self.layer_panel)
-        catalog_scroll = QtWidgets.QScrollArea()
-        catalog_scroll.setWidgetResizable(True)
-        catalog_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        catalog_scroll.setWidget(self.layer_panel.catalog)
-        self.layer_tab_index = self.tabs.addTab(catalog_scroll,'图层')
+        self.layer_tab_index = self.tabs.addTab(self.layer_panel.catalog, '图层')
         self.right_tabs = QtWidgets.QTabWidget()
         self.right_tabs.addTab(self.layer_scroll,'控件属性')
         self.right_tabs.addTab(self.project_tabs, '项目设置')

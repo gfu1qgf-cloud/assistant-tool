@@ -68,7 +68,7 @@ class LayerPanel(QtWidgets.QWidget):
         from .layer_clipboard_ui import paste_component
         return paste_component(self)
 
-    def __init__(self, layers, directory, parent=None, settings=None, services=None, inspector_mode="batch"):
+    def __init__(self, layers, directory, parent=None, settings=None, services=None, inspector_mode="batch", *, full_height_catalog=False):
         super().__init__(parent)
         self.directory = directory
         self.settings = copy.deepcopy(settings or {})
@@ -85,7 +85,8 @@ class LayerPanel(QtWidgets.QWidget):
         self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Preferred)
         self.catalog = VisualDropArea(self._can_import_visuals, self.add_images)
         layout = QtWidgets.QVBoxLayout(self.catalog)
-        layout.setContentsMargins(0,0,0,0)
+        margin = 4 if full_height_catalog else 0
+        layout.setContentsMargins(margin, margin, margin, margin)
         tools = QtWidgets.QHBoxLayout()
         self.add_button = QtWidgets.QPushButton("添加图片…")
         menu = QtWidgets.QMenu(self.add_button)
@@ -119,15 +120,16 @@ class LayerPanel(QtWidgets.QWidget):
         self.list.setObjectName("batch_video_layers")
         self.list.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._component_menu)
-        self.list.setMinimumHeight(125)
-        self.list.setMaximumHeight(200)
+        self.list.setMinimumHeight(64 if full_height_catalog else 125)
+        if not full_height_catalog:
+            self.list.setMaximumHeight(200)
         self.list.setIconSize(QtCore.QSize(28, 28))
         self.list.setTextElideMode(QtCore.Qt.TextElideMode.ElideRight)
         self.list.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.currentRowChanged.connect(self.select_layer)
         self.list.itemChanged.connect(self._item_changed)
         self.list.model().rowsMoved.connect(self._reordered)
-        layout.addWidget(self.list)
+        layout.addWidget(self.list, 1 if full_height_catalog else 0)
         self.background_button = QtWidgets.QPushButton("底层背景 · 视觉控件")
         self.background_button.setCheckable(True)
         self.background_button.setToolTip("点击调整底层背景的动画；全局背景池在项目设置中选择。")

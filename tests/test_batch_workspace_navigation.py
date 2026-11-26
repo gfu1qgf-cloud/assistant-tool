@@ -50,7 +50,7 @@ class WorkspaceNavigationTests(unittest.TestCase):
         self.assertEqual(dialog.project_selector.currentData(), 'default')
         self.assertEqual(dialog.navigation.findChildren(QtWidgets.QPushButton), [])
         dialog.show_design()
-        self.assertTrue(dialog.tabs.currentWidget().isAncestorOf(dialog.layer_panel.catalog))
+        self.assertIs(dialog.tabs.currentWidget(), dialog.layer_panel.catalog)
         self.assertEqual(dialog.right_tabs.currentIndex(), 0)
         view = next(action.menu() for action in dialog.menu_bar.actions() if action.text() == '视图')
         next(action for action in view.actions() if action.text() == '资源池').trigger()
@@ -84,6 +84,33 @@ class WorkspaceNavigationTests(unittest.TestCase):
         self.assertEqual(dialog.project_selector.currentData(), self.other_id)
         self.assertEqual(dialog.quick_export_button.text(), '导出当前1条')
         self.assertEqual(dialog.render_queue_panel.start_button.text(), '开始导出已勾选')
+
+    def test_layer_catalog_uses_available_height_and_scrolls_only_the_rows(self):
+        dialog = self.dialog
+        dialog.show_design()
+        panel = dialog.layer_panel
+        catalog = panel.catalog
+        start_label = panel.add_button
+        footer = catalog.layout().itemAt(catalog.layout().count()-1).widget()
+        for index in range(30):
+            panel.list.addItem(f'测试图层 {index + 1}')
+
+        heights = []
+        for sizes in ([310, 330], [570, 100]):
+            dialog.left_column.setSizes(sizes)
+            self.app.processEvents()
+            self.assertLessEqual(start_label.y(), 12)
+            self.assertLessEqual(panel.list.y() - start_label.geometry().bottom(), 14)
+            self.assertLessEqual(panel.background_button.y() - panel.list.geometry().bottom(), 14)
+            self.assertLessEqual(catalog.height() - footer.geometry().bottom(), 12)
+            self.assertGreater(panel.list.verticalScrollBar().maximum(), 0)
+            panel.list.scrollToBottom()
+            self.assertEqual(panel.list.verticalScrollBar().value(), panel.list.verticalScrollBar().maximum())
+            self.assertLessEqual(start_label.y(), 12)
+            heights.append((catalog.height(), panel.list.height()))
+        self.assertGreater(heights[1][1], 200)
+        self.assertGreater(heights[1][1], heights[0][1])
+        self.assertEqual(heights[1][0]-heights[0][0], heights[1][1]-heights[0][1])
 
     def test_pool_actions_target_the_visible_pool_after_a_queue_click(self):
         dialog = self.dialog
