@@ -1,4 +1,5 @@
 """Private plugin data. No credentials and no writes to the host configuration."""
+from contextlib import contextmanager
 import copy
 from datetime import datetime
 import json
@@ -87,29 +88,69 @@ def add_paths(items, paths, music=False):
 class Store:
     def __init__(self, directory=None):
         self.directory = data_directory(directory or APP_ROOT / "BatchTextVideo").path
+        from .project_database import DATABASE_NAME
         self.path = self.directory / "state.json"
+        self.database = data_file(self.directory / DATABASE_NAME)
+        self._database_transaction = None
 
-    def load(self):
+    @contextmanager
+    def _transaction(self, *, write=False):
+        from .project_database import ProjectTransaction, project_transaction
+
         with _LOCK:
-            managed = data_file(self.path)
-            if not managed.exists():
-                return fresh_state()
-            state = managed.read_json()
-            if state.get("version") != 1 or not isinstance(state.get("jobs"), list) or not isinstance(state.get("music"), list):
-                raise ValueError("批量文案视频记录格式异常，未清空或覆盖；请检查 state.json。")
-            from .project_migration import normalize_project
-            normalize_project(state, DEFAULTS)
-            from .shared_music import normalize as normalize_shared
-            normalize_shared(state)
-            if "profiles" not in state:
-                state.update(active_profile="default", profiles=[{"id": "default", "name": "默认配置", "data": None}])
-            state.setdefault("render_plans", [])
-            if (not isinstance(state["profiles"], list) or not state["profiles"] or
-                    len({item["id"] for item in state["profiles"]}) != len(state["profiles"]) or
-                    not any(item["id"] == state.get("active_profile") for item in state["profiles"])):
-                raise ValueError("配置列表格式异常，未清空或覆盖原记录。")
-            from .render_settings import apply_global
-            return apply_global(state, DEFAULTS)
+            if self._database_transaction is not None:
+                yield self._database_transaction
+                return
+            if not self.database.exists():
+                yield None
+                return
+            with project_transaction(self.database, write=write) as connection:
+                self._database_transaction = ProjectTransaction(connection)
+                try:
+                    yield self._database_transaction
+                finally:
+                    self._database_transaction = None
+
+    def enable_indexed_storage(self):
+        """Migrate a quiescent workspace. Retain the original JSON."""
+        from .project_database import import_json
+        with _LOCK:
+            if not self.database.exists():
+                import_json(self.directory, self._load_legacy())
+
+    def _load_legacy(self):
+        managed = data_file(self.path)
+        return self._normalize_loaded(managed.read_json()) if managed.exists() else fresh_state()
+
+    @staticmethod
+    def _normalize_loaded(state):
+        if (state.get('version') != 1 or not isinstance(state.get('jobs'), list)
+                or not isinstance(state.get('music'), list)):
+            raise ValueError('批量文案视频记录格式异常，原数据已保留。')
+        from .project_migration import normalize_project
+        from .shared_music import normalize as normalize_shared
+        from .render_settings import apply_global
+
+        normalize_project(state, DEFAULTS)
+        normalize_shared(state)
+        if 'profiles' not in state:
+            state.update(active_profile='default', profiles=[{'id': 'default', 'name': '默认配置', 'data': None}])
+        state.setdefault('render_plans', [])
+        if (not isinstance(state['profiles'], list) or not state['profiles'] or
+                len({item['id'] for item in state['profiles']}) != len(state['profiles']) or
+                not any(item['id'] == state.get('active_profile') for item in state['profiles'])):
+            raise ValueError('配置列表格式异常，原数据已保留。')
+        return apply_global(state, DEFAULTS)
+
+    def load(self, *, project_ids=(), all_projects=False):
+        with self._transaction() as database:
+            if database is None:
+                return self._load_legacy()
+            return self._normalize_loaded(database.load(project_ids, all_projects=all_projects))
+
+    def _hydrate(self, state, *identifiers):
+        if self._database_transaction is not None:
+            self._database_transaction.hydrate(state, *identifiers)
 
     def paste_pool_records(self, identifier, target, payload, *, expected_profile_revision):
         """Commit one pool paste against the latest state, with the render guard locked."""
@@ -117,7 +158,7 @@ class Store:
         from .project_migration import profile_data, normalize_project
         from .pools import snapshot
         from .queue_selection import ACTIVE
-        with _LOCK:
+        with self._transaction(write=True):
             current = Store.load(self)
             profile = next((p for p in current['profiles'] if p['id'] == identifier), None)
             if current['active_profile'] != identifier or profile is None or profile.get('revision', 0) != expected_profile_revision:
@@ -140,7 +181,7 @@ class Store:
     def save_controls(self, state, expected_revision):
         """A clipboard edit cannot race a render plan submitted by another window."""
         from .queue_selection import ACTIVE
-        with _LOCK:
+        with self._transaction(write=True):
             current = Store.load(self)
             identifier = state['active_profile']
             if current['active_profile'] != identifier:
@@ -151,7 +192,9 @@ class Store:
 
     def current_revision(self):
         """Publish guard: read the saved token without rebuilding every layer."""
-        with _LOCK:
+        with self._transaction() as database:
+            if database is not None:
+                return database.revision()
             managed = data_file(self.path)
             if not managed.exists():
                 return 0
@@ -161,7 +204,10 @@ class Store:
             return value['revision']
 
     def _write_state(self, state):
-        data_file(self.path).write_json(state, separators=(',', ':'))
+        if self._database_transaction is not None:
+            self._database_transaction.save(state)
+        else:
+            data_file(self.path).write_json(state, separators=(',', ':'))
 
     def _apply_editor(self, current, edits, *, preserve_project=False):
         """Merge the open project's edits into the latest committed document."""
@@ -213,11 +259,12 @@ class Store:
         from .project_migration import profile_data
         from .render_selection import identifiers
 
-        with _LOCK:
+        with self._transaction(write=True):
             state = self.load()
             previous_globals = state['render_settings']
             changed = self._apply_editor(state, edits, preserve_project=preserve_project)
             if switch_to is not None and switch_to != state['active_profile']:
+                self._hydrate(state, switch_to)
                 outgoing = next(p for p in state['profiles'] if p['id'] == state['active_profile'])
                 outgoing['data'] = snapshot(state)
                 data = profile_data(state, switch_to, DEFAULTS)
@@ -240,7 +287,7 @@ class Store:
             configure(file_identity(self.path), state['render_settings']['export_workers'])
 
     def save(self, state, expected_revision, *, touch_profile=True):
-        with _LOCK:
+        with self._transaction(write=True):
             current = self.load()
             from .render_settings import normalized, apply_global
             baseline = state.get('render_settings', current['render_settings'])
@@ -284,8 +331,8 @@ class Store:
 
     def profile_state(self, identifier):
         """One profile's saved resources with its own revision token."""
-        with _LOCK:
-            state = Store.load(self)
+        with self._transaction():
+            state = Store.load(self, project_ids=(identifier,))
             profile = next((p for p in state['profiles'] if p['id'] == identifier), None)
             if profile is None:
                 raise ValueError('渲染配置已不存在，请重新加入队列。')
@@ -299,32 +346,40 @@ class Store:
         """Commit only this profile; never replace the editor's active project."""
         from .pools import snapshot, RESOURCE_KEYS
         from .project_migration import normalize_project
-        with _LOCK:
-            current = Store.load(self)
-            profile = next((p for p in current['profiles'] if p['id'] == identifier), None)
-            if profile is None or profile.get('revision', 0) != expected_revision:
+        with self._transaction(write=True) as database:
+            if database is not None:
+                current = database.header()
+                valid = database.revision(identifier) == expected_revision
+            else:
+                current = Store.load(self)
+                profile = next((p for p in current['profiles'] if p['id'] == identifier), None)
+                valid = profile is not None and profile.get('revision', 0) == expected_revision
+            if not valid:
                 raise ValueError('此项目在排队期间被修改，已停止该项目导出；其他项目不受影响。')
             data = {key: copy.deepcopy(state[key]) for key in RESOURCE_KEYS if key in state}
             data = snapshot(normalize_project(data, DEFAULTS))
             data['settings'].update(copy.deepcopy(current['render_settings']))
             from .shared_music import merge as merge_shared
-            requested=copy.deepcopy(state)
-            current['shared_music_pools']=merge_shared(requested,current)
-            profile['data'] = copy.deepcopy(data)
-            profile['revision'] = expected_revision + 1
-            if current['active_profile'] == identifier:
-                current.update(copy.deepcopy(data))
+            requested = copy.deepcopy(state)
+            current['shared_music_pools'] = merge_shared(requested, current)
             current['revision'] += 1
-            self._write_state(current)
-            result = copy.deepcopy(state)
-            result['shared_music_pools']=copy.deepcopy(current['shared_music_pools']);result.pop('_shared_music_dirty',None)
-            result['revision'] = profile['revision']
-            return result
+            revision = expected_revision + 1
+            if database is not None:
+                database.save_profile(identifier, revision, data)
+                database.save_header(current)
+            else:
+                profile['data'] = copy.deepcopy(data)
+                profile['revision'] = revision
+                if current['active_profile'] == identifier:
+                    current.update(copy.deepcopy(data))
+                self._write_state(current)
+            requested['revision'] = revision
+            return requested
 
     def save_shared_music(self, pool, expected_revision, *, additions=None):
         """Only global music changes; every project's settings/resources stay intact."""
         from .shared_music import normalize,normalize_pool,get,SharedMusicChanged
-        with _LOCK:
+        with self._transaction(write=True):
             current=Store.load(self)
             live=get(current,pool['id'])
             if additions is not None:
@@ -347,7 +402,7 @@ class Store:
 
     def create_shared_music(self,name):
         from .shared_music import fresh,normalize
-        with _LOCK:
+        with self._transaction(write=True):
             current=Store.load(self);name=str(name).strip()
             pool=fresh(name,'shared:music:'+uuid.uuid4().hex)
             current['shared_music_pools'].append(pool);normalize(current)
@@ -357,8 +412,8 @@ class Store:
     def delete_shared_music(self,identifier,expected_revision):
         from .shared_music import get,SharedMusicChanged
         from .project_migration import profile_data
-        with _LOCK:
-            current=Store.load(self);pool=get(current,identifier)
+        with self._transaction(write=True):
+            current=Store.load(self, all_projects=True);pool=get(current,identifier)
             if pool['revision']!=expected_revision:raise SharedMusicChanged('共享音乐库已更新，请刷新后重试。')
             used=[p['name'] for p in current['profiles'] if profile_data(current,p['id'],DEFAULTS)['settings'].get('music_pool_id')==identifier]
             if used:raise ValueError('以下项目仍在使用此库，请先更换音乐来源：'+'、'.join(used[:8]))
@@ -368,7 +423,7 @@ class Store:
     def save_render_settings(self, values, *, expected=None):
         from .render_settings import normalized, apply_global
         values = normalized(values, DEFAULTS)
-        with _LOCK:
+        with self._transaction(write=True):
             current = Store.load(self)
             if expected is not None and expected != current['render_settings'] and values != current['render_settings']:
                 raise ValueError('全局渲染设置已被其他窗口修改，请重新载入后再调整。')
@@ -382,7 +437,8 @@ class Store:
             return copy.deepcopy(current['render_settings'])
 
     def add_render_plan(self, identifier, ids):
-        with _LOCK:
+        from .project_database import queue_data
+        with self._transaction(write=True):
             state = self.load()
             profile = next((p for p in state['profiles'] if p['id'] == identifier), None)
             if profile is None:
@@ -392,7 +448,7 @@ class Store:
                 raise ValueError('这个配置已在全局队列中，请先处理或移除原计划。')
             if not ids or len(ids) != len(set(ids)):
                 raise ValueError('请选择不重复的待导出视频。')
-            jobs = state['jobs'] if state['active_profile'] == identifier else profile['data']['jobs']
+            jobs = state['jobs'] if state['active_profile'] == identifier else queue_data(profile)['jobs']
             if not set(ids).issubset({job['id'] for job in jobs}):
                 raise ValueError('队列中的任务已变化，请重新选择。')
             plan = {'id': uuid.uuid4().hex, 'profile_id': identifier, 'name': profile['name'],
@@ -403,7 +459,7 @@ class Store:
             return plan
 
     def update_render_plan(self, plan_id, status, task_id='', error='', *, timing=None):
-        with _LOCK:
+        with self._transaction(write=True):
             state = self.load()
             plan = next((p for p in state['render_plans'] if p['id'] == plan_id), None)
             if plan is None:
@@ -417,6 +473,7 @@ class Store:
     @staticmethod
     def _set_plan_selection(state, identifier, ids, expected_profile_revision=None):
         from .queue_selection import ACTIVE
+        from .project_database import queue_data
 
         profile = next((p for p in state['profiles'] if p['id'] == identifier), None)
         if profile is None:
@@ -426,7 +483,7 @@ class Store:
         plans = [p for p in state['render_plans'] if p['profile_id'] == identifier]
         if any(p['status'] in ACTIVE for p in plans):
             return False
-        jobs = state['jobs'] if state['active_profile'] == identifier else (profile.get('data') or {}).get('jobs', [])
+        jobs = state['jobs'] if state['active_profile'] == identifier else queue_data(profile).get('jobs', [])
         known_ids = [job['id'] for job in jobs]
         ids = list(ids)
         if len(ids) != len(set(ids)) or not set(ids).issubset(known_ids):
@@ -447,7 +504,7 @@ class Store:
 
     def sync_render_selection(self, identifier, ids, *, expected_profile_revision=None, with_state=False):
         """Upsert only an unsubmitted plan; never alter an executing snapshot."""
-        with _LOCK:
+        with self._transaction(write=True):
             state = Store.load(self)
             changed = self._set_plan_selection(state, identifier, ids, expected_profile_revision)
             if changed:
@@ -457,8 +514,8 @@ class Store:
 
     def set_render_checks(self, changes, *, expected_profile_revisions=None, editor=None):
         from .queue_selection import apply_checks
-        with _LOCK:
-            current = Store.load(self)
+        with self._transaction(write=True):
+            current = Store.load(self, project_ids=changes)
             previous_globals = current['render_settings']
             editor_changed = False
             if editor is not None:
@@ -479,8 +536,8 @@ class Store:
 
     def delete_render_jobs(self, selections, *, expected_profile_revisions=None):
         from .queue_selection import remove_jobs
-        with _LOCK:
-            current = Store.load(self)
+        with self._transaction(write=True):
+            current = Store.load(self, project_ids=selections)
             updated, changed = remove_jobs(current, selections, expected_profile_revisions)
             if changed:
                 self._write_state(updated)
@@ -488,29 +545,29 @@ class Store:
 
     def replace_visual_asset(self,profile_id,key,identifier,path,*,expected_profile_revision,expected_source=None):
         from .asset_replace import replace
-        with _LOCK:
-            result,info=replace(Store.load(self),profile_id,key,identifier,path,expected_revision=expected_profile_revision,expected_source=expected_source)
+        with self._transaction(write=True):
+            result,info=replace(Store.load(self, project_ids=(profile_id,)),profile_id,key,identifier,path,expected_revision=expected_profile_revision,expected_source=expected_source)
             self._write_state(result)
             return result,info
 
     def stage_task_rerender(self,profile_id,job_id,edited,*,expected_profile_revision):
         from .task_render_config import stage
-        with _LOCK:
-            result=stage(Store.load(self),profile_id,job_id,edited,expected_profile_revision)
+        with self._transaction(write=True):
+            result=stage(Store.load(self, project_ids=(profile_id,)),profile_id,job_id,edited,expected_profile_revision)
             self._write_state(result)
             return result
 
     def stage_failed_retries(self,selections,*,expected_profile_revisions=None):
         from .queue_selection import stage_failed_retries
-        with _LOCK:
-            current=Store.load(self)
+        with self._transaction(write=True):
+            current=Store.load(self, project_ids=selections)
             updated,changed=stage_failed_retries(current,selections,expected_profile_revisions)
             if changed:self._write_state(updated)
             return updated
 
     def clear_render_selection(self, identifier):
-        with _LOCK:
-            state=Store.load(self)
+        with self._transaction(write=True):
+            state=Store.load(self, project_ids=(identifier,))
             if any(p['profile_id']==identifier and p['status']=='submitted' for p in state['render_plans']):
                 raise ValueError('执行中的项目不可取消勾选；请使用停止／取消任务。')
             profile=next((p for p in state['profiles'] if p['id']==identifier),None)
@@ -526,7 +583,7 @@ class Store:
             self._write_state(state)
 
     def remove_render_plan(self, plan_id, *, active_task_ids=(), finished_task_ids=()):
-        with _LOCK:
+        with self._transaction(write=True):
             state = self.load()
             plan = next((p for p in state['render_plans'] if p['id'] == plan_id), None)
             if plan is None:
@@ -543,6 +600,7 @@ class Store:
                 and other['status'] in {'staged', 'submitted'} for identifier in other['ids']}
             profile = next((p for p in state['profiles'] if p['id'] == plan['profile_id']), None)
             if profile is not None:
+                self._hydrate(state, plan['profile_id'])
                 data = state if state['active_profile'] == plan['profile_id'] else profile.get('data') or {}
                 changed = False
                 for job in data.get('jobs', []):
@@ -560,7 +618,7 @@ class Store:
     def read_profile(self, identifier=""):
         """Read one saved project/profile without switching or saving anything."""
         from .project_migration import profile_data
-        state = self.load()
+        state = Store.load(self, project_ids=(identifier,) if identifier else ())
         identifier = identifier or state['active_profile']
         selected = next((p for p in state['profiles'] if p['id'] == identifier), None)
         if selected is None:
@@ -571,16 +629,18 @@ class Store:
 
     def select_profile(self, state, identifier):
         from .pools import snapshot
-        state = copy.deepcopy(state)
-        current = next(item for item in state["profiles"] if item["id"] == state["active_profile"])
-        current["data"] = snapshot(state)
-        selected = next(item for item in state["profiles"] if item["id"] == identifier)
-        if not selected.get("data"):
-            raise ValueError("配置没有内容，原配置未更改。")
         from .project_migration import profile_data
-        selected_data = profile_data(state, identifier, DEFAULTS)
-        state.update(selected_data, active_profile=identifier)
-        return self.save(state, state["revision"], touch_profile=False)
+
+        with self._transaction(write=True):
+            state = copy.deepcopy(state)
+            self._hydrate(state, identifier)
+            current = next(item for item in state['profiles'] if item['id'] == state['active_profile'])
+            current['data'] = snapshot(state)
+            selected = next(item for item in state['profiles'] if item['id'] == identifier)
+            if not selected.get('data'):
+                raise ValueError('配置没有内容，原配置未更改。')
+            state.update(profile_data(state, identifier, DEFAULTS), active_profile=identifier)
+            return self.save(state, state['revision'], touch_profile=False)
 
     def create_profile(self, state, name, clone=False):
         from .pools import snapshot
@@ -605,7 +665,7 @@ class Store:
         """Delete project records only; never touch referenced media files."""
         from .pools import snapshot
         from .render_settings import apply_global
-        with _LOCK:
+        with self._transaction(write=True):
             state = Store.load(self)
             selected = next((p for p in state['profiles'] if p['id'] == identifier), None)
             if selected is None:
@@ -626,6 +686,7 @@ class Store:
                 state['profiles'].append(replacement)
             if state['active_profile'] == identifier:
                 replacement = state['profiles'][0]
+                self._hydrate(state, replacement['id'])
                 if not isinstance(replacement.get('data'), dict):
                     raise ValueError('其他项目的保存内容异常，未删除当前项目。')
                 from .project_migration import normalize_project
@@ -682,7 +743,9 @@ class ProfileStore(Store):
         return Store.profile_state(self, self.identifier)
 
     def current_revision(self):
-        with _LOCK:
+        with self._transaction() as database:
+            if database is not None:
+                return database.revision(self.identifier)
             value = data_file(self.path).read_json()
             if value.get('version') != 1:
                 raise ValueError('批量文案视频记录格式异常，未提交成品。')

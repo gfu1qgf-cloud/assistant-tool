@@ -2,6 +2,7 @@
 from pathlib import Path
 import time
 from qt_compat import QtCore, QtGui, QtWidgets
+from .project_database import queue_data
 from .row_progress import install_row_progress, set_row_progress
 from .render_selection import checked_in_plan, index_plan
 from .queue_selection import ACTIVE
@@ -117,7 +118,7 @@ class AllTasksPanel(QtWidgets.QWidget):
                 self.selection_by_profile.setdefault(profile_id, indexed)
         entries = {}
         for profile in state['profiles']:
-            data=state if profile['id']==state['active_profile'] else profile.get('data') or {}
+            data=state if profile['id']==state['active_profile'] else queue_data(profile)
             for job in data.get('jobs',[]):
                 entries[(profile['id'],job['id'])]={'profile':profile,'job':job,'settings':data.get('settings',{})}
         keys=list(entries)

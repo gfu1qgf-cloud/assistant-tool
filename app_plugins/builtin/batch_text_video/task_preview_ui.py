@@ -263,7 +263,7 @@ def open_task(panel,key,*,rerender=False):
     if not owner.is_batch_busy():
         owner.edit_timer.stop()
         if not owner.persist():raise ValueError(owner.status.text())
-    state=owner.store.load()
+    state=owner.store.load(project_ids=(key[0],))
     from .project_migration import profile_data
     from .store import DEFAULTS
     data=profile_data(state,key[0],DEFAULTS)

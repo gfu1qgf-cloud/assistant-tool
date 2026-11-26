@@ -1,10 +1,12 @@
+import sqlite3
+
 from app_plugins.api import MAIN_MENU, TASK_CONTEXT_MENU, PluginCommand
 
 
 class BatchTextVideoPlugin:
     plugin_id = "batch_text_video"
     display_name = "批量文案视频"
-    version = "2.06"
+    version = "2.07"
     required_api_version = 1
 
     def __init__(self):
@@ -47,8 +49,24 @@ class BatchTextVideoPlugin:
 
     def open_dialog(self):
         if self.dialog is None:
+            from .store import Store
             from .ui import BatchTextVideoDialog
-            self.dialog = BatchTextVideoDialog(self.context, parent=self.context.parent_widget)
+
+            store = Store()
+            manager = getattr(self.context, 'background_tasks', None)
+            owner_settled = getattr(manager, 'is_owner_settled', None)
+            migration_error = None
+            if callable(owner_settled) and owner_settled(self.plugin_id):
+                try:
+                    store.enable_indexed_storage()
+                except (OSError, sqlite3.Error) as error:
+                    if store.database.exists():
+                        raise
+                    migration_error = str(error)
+            self.dialog = BatchTextVideoDialog(self.context, store, parent=self.context.parent_widget)
+            if migration_error:
+                self.context.log('SQLite 项目存储启用失败：'+migration_error)
+                self.dialog.status.setText('SQLite 项目存储暂未启用，仍在使用原项目记录：'+migration_error)
         self.dialog.show()
         self.dialog.showNormal()
         self.dialog.raise_()

@@ -96,6 +96,7 @@ class GlobalRenderQueuePanel(QtWidgets.QWidget):
         self.refresh(state=owner.state)
 
     def refresh(self, _checked=False, *, state=None):
+        from .project_database import queue_data
         if state is None:
             state = self.owner.store.load()
         plans = state.get('render_plans', [])
@@ -109,7 +110,7 @@ class GlobalRenderQueuePanel(QtWidgets.QWidget):
         self.table.setFixedHeight(self.table.horizontalHeader().height() + min(5, max(1, len(plans)))*28 + 3)
         for row, plan in enumerate(plans):
             profile = next((p for p in state['profiles'] if p['id'] == plan['profile_id']), None)
-            data = state if state['active_profile'] == plan['profile_id'] else (profile or {}).get('data') or {}
+            data = state if state['active_profile'] == plan['profile_id'] else queue_data(profile or {})
             selected = set(plan['ids'])
             completed = sum(job['status'] == '已完成' for job in data.get('jobs', []) if job['id'] in selected)
             percent = 100 * completed / max(1, len(plan['ids']))
