@@ -426,13 +426,18 @@ class PoolController(CustomPoolController, MattingController):
         self.refresh_tables()
 
     def compose_queue(self):
-        if self.is_batch_busy() or not self.persist():
+        if self.is_batch_busy():
+            return False
+        if (self.edit_timer.isActive() or self.render_settings_timer.isActive()) and not self.persist_editor():
             return False
         key = self.active_resource() or ""
         video_pool = get_pool(self.state, key[5:]) if key.startswith("pool:") else None
         selected_pool = video_pool["id"] if video_pool and video_pool["kind"] in {"video", "image", "visual"} else ""
-        selected_videos = ([item["path"] for item in video_pool["items"] if item["id"] in self.table_for(key).identifiers()]
-                           if selected_pool else self.video_pool.identifiers())
+        if selected_pool:
+            selected_items = set(self.table_for(key).identifiers())
+            selected_videos = [item['path'] for item in video_pool['items'] if item['id'] in selected_items]
+        else:
+            selected_videos = self.video_pool.identifiers()
         dialog = PairingDialog(self.state["copy_pool"], self.state["backgrounds"],
                                self.copy_pool.identifiers(), selected_videos, self,
                                state=self.state, selected_pool=selected_pool,
@@ -449,13 +454,14 @@ class PoolController(CustomPoolController, MattingController):
             self.controls["music_enabled"].setChecked(dialog.music_enabled.isChecked())
             if any(pair.get("voice_path") or (pair.get("copy") or {}).get("voice_path") for pair in dialog.pairs):
                 self.controls["use_voice"].setChecked(True)
-            if not self.persist():
+            if not self.persist_editor(stage_queue=True):
                 return False
-            self.refresh_tables()
-            self.open_global_queue()
+            self.refresh_queue_tables()
+            self.open_global_queue(refreshed=True)
             self._active_resource_key = 'jobs'
             if self.jobs.rowCount():
-                self.jobs.setCurrentCell(0, 0)
+                with QtCore.QSignalBlocker(self.jobs):
+                    self.jobs.setCurrentCell(0, 0)
                 self._selection_changed(0)
             self.status.setText(f"队列新增{added}个、更新{updated}个；重复搭配自动复用。可核对后批量生成。")
             return True
@@ -607,20 +613,14 @@ class PoolController(CustomPoolController, MattingController):
         host_rendering = self.state['active_profile'] in self._host_plans
         if self.is_batch_busy() and not host_rendering:
             return
-        if not self.save_render_settings():
-            return
         self.preview.cancel_drag()
-        if not host_rendering and not self.persist():
-            from .export_results_ui import show_action_error
-            show_action_error(self,'未切换项目',self.status.text())
-            return
         try:
-            # The running profile is already saved and its controls are locked.
-            # Use its latest committed state so switching does not overwrite a
-            # progress commit made by the background worker.
-            state = self.store.load() if host_rendering else self.state
-            self.state = self.store.select_profile(state, identifier)
-            self.apply_profile_widgets()
+            if not self.persist_editor(switch_to=identifier, stage_queue=identifier not in self._host_plans,
+                                       preserve_project=host_rendering):
+                from .export_results_ui import show_action_error
+                show_action_error(self, '未切换项目', self.status.text())
+                return
+            self.apply_profile_widgets(synchronize=False)
             self._set_work_controls(self.is_batch_busy())
             values = self._render_progress.get(identifier, {})
             self.progress_bar.setValue(int(sum(values.values()) / len(values)) if values else 0)
@@ -700,7 +700,7 @@ class PoolController(CustomPoolController, MattingController):
             from .export_results_ui import show_action_error
             show_action_error(self,'未删除项目',error)
 
-    def apply_profile_widgets(self):
+    def apply_profile_widgets(self, *, synchronize=True):
         self._batch_after_preview = None
         self.invalidate_playback()
         self.edit_timer.stop()
@@ -737,7 +737,7 @@ class PoolController(CustomPoolController, MattingController):
         self.clear_editor()
         from .canvas_ui import refresh_summary
         refresh_summary(self)
-        self.refresh_tables()
+        self.refresh_tables(synchronize=synchronize)
         self.tabs.setCurrentWidget(self.resources)
         self.apply_profile_title()
         self.status.setText("已切换配置；资源池、队列和轮换进度均相互独立。")

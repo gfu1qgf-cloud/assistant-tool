@@ -134,7 +134,7 @@ class Store:
                 profile['revision'] = profile.get('revision', 0) + 1
                 current.update(updated)
                 current['revision'] += 1
-                data_file(self.path).write_json(current, indent=2)
+                self._write_state(current)
             return current, result
 
     def save_controls(self, state, expected_revision):
@@ -160,6 +160,85 @@ class Store:
                 raise ValueError('批量文案视频记录格式异常，未提交成品。')
             return value['revision']
 
+    def _write_state(self, state):
+        data_file(self.path).write_json(state, separators=(',', ':'))
+
+    def _apply_editor(self, current, edits, *, preserve_project=False):
+        """Merge the open project's edits into the latest committed document."""
+        from .pools import RESOURCE_KEYS, snapshot
+        from .project_migration import normalize_project
+        from .render_settings import normalized
+
+        baseline = edits.get('render_settings', current['render_settings'])
+        requested = normalized(edits['settings'], DEFAULTS)
+        change_globals = requested != baseline and requested != current['render_settings']
+        if change_globals and baseline != current['render_settings']:
+            raise ValueError('全局渲染设置已被其他窗口修改，请重新载入后再调整。')
+        if change_globals:
+            current['render_settings'] = requested
+        if preserve_project:
+            current['settings'].update(current['render_settings'])
+            return change_globals
+
+        identifier = edits['active_profile']
+        saved = next((p for p in current['profiles'] if p['id'] == identifier), None)
+        original = next((p for p in edits['profiles'] if p['id'] == identifier), None)
+        if (current['active_profile'] != identifier or saved is None or original is None or
+                saved.get('revision', 0) != original.get('revision', 0)):
+            raise ValueError('当前项目已被其他窗口或后台任务修改，请重新载入后再操作。')
+        changed = any(edits.get(key) != current.get(key) for key in RESOURCE_KEYS)
+        if changed:
+            data = normalize_project(snapshot(edits), DEFAULTS)
+            data['settings'].update(current['render_settings'])
+            changed = any(data.get(key) != current.get(key) for key in RESOURCE_KEYS)
+            if changed:
+                from .queue_selection import ACTIVE
+                if any(plan['profile_id'] == identifier and plan['status'] in ACTIVE
+                       for plan in current['render_plans']):
+                    raise ValueError('当前项目正在渲染，暂时不能保存项目改动。')
+                saved['data'] = snapshot(data)
+                saved['revision'] = saved.get('revision', 0) + 1
+                current.update(data)
+        current['settings'].update(current['render_settings'])
+        music_changed = bool(edits.get('_shared_music_dirty'))
+        if music_changed:
+            from .shared_music import merge
+            current['shared_music_pools'] = merge(dict(edits), current)
+        return changed or change_globals or music_changed
+
+    def commit_editor(self, edits, *, switch_to=None, stage_queue=False, selected_ids=None,
+                      preserve_project=False):
+        """Save only the open project; switch/stage it in the same transaction."""
+        from .pools import snapshot
+        from .project_migration import profile_data
+        from .render_selection import identifiers
+
+        with _LOCK:
+            state = self.load()
+            previous_globals = state['render_settings']
+            changed = self._apply_editor(state, edits, preserve_project=preserve_project)
+            if switch_to is not None and switch_to != state['active_profile']:
+                outgoing = next(p for p in state['profiles'] if p['id'] == state['active_profile'])
+                outgoing['data'] = snapshot(state)
+                data = profile_data(state, switch_to, DEFAULTS)
+                state.update(data, active_profile=switch_to)
+                incoming = next(p for p in state['profiles'] if p['id'] == switch_to)
+                incoming['data'] = snapshot(state)
+                changed = True
+            if stage_queue:
+                ids = identifiers(state) if selected_ids is None else selected_ids
+                changed = self._set_plan_selection(state, state['active_profile'], ids) or changed
+            if changed:
+                state['revision'] += 1
+                self._write_state(state)
+            self._configure_render_slots(state, previous_globals)
+            return state
+
+    def _configure_render_slots(self, state, previous):
+        if state['render_settings'] != previous:
+            from .render_slots import configure
+            configure(file_identity(self.path), state['render_settings']['export_workers'])
+
     def save(self, state, expected_revision, *, touch_profile=True):
         with _LOCK:
             current = self.load()
@@ -183,11 +262,9 @@ class Store:
                 if not (same_active and same_profiles and old and live and
                         old.get('revision', 0) == live.get('revision', 0)):
                     raise ValueError("当前配置已被其他窗口或后台任务修改，请重新载入后再操作。")
-                state = copy.deepcopy(state)
                 state['profiles'] = [next(p for p in state['profiles'] if p['id'] == live['id'])
                     if p['id'] == live['id'] else copy.deepcopy(p) for p in current['profiles']]
                 state['render_plans'] = copy.deepcopy(current.get('render_plans', []))
-            state = copy.deepcopy(state)
             apply_global(state, DEFAULTS)
             from .project_migration import normalize_project
             from .pools import snapshot
@@ -199,7 +276,7 @@ class Store:
             if touch_profile:
                 profile['revision'] = profile.get('revision', 0) + 1
             state["revision"] = current["revision"] + 1
-            data_file(self.path).write_json(state, indent=2)
+            self._write_state(state)
             if changed_globals:
                 from .render_slots import configure
                 configure(file_identity(self.path), state['render_settings']['export_workers'])
@@ -238,7 +315,7 @@ class Store:
             if current['active_profile'] == identifier:
                 current.update(copy.deepcopy(data))
             current['revision'] += 1
-            data_file(self.path).write_json(current, indent=2)
+            self._write_state(current)
             result = copy.deepcopy(state)
             result['shared_music_pools']=copy.deepcopy(current['shared_music_pools']);result.pop('_shared_music_dirty',None)
             result['revision'] = profile['revision']
@@ -265,7 +342,7 @@ class Store:
             value['revision']=expected_revision+1
             current['shared_music_pools']=[value if p['id']==value['id'] else p for p in current['shared_music_pools']]
             normalize(current);current['revision']+=1
-            data_file(self.path).write_json(current,indent=2)
+            self._write_state(current)
             return copy.deepcopy(value)
 
     def create_shared_music(self,name):
@@ -274,7 +351,7 @@ class Store:
             current=Store.load(self);name=str(name).strip()
             pool=fresh(name,'shared:music:'+uuid.uuid4().hex)
             current['shared_music_pools'].append(pool);normalize(current)
-            current['revision']+=1;data_file(self.path).write_json(current,indent=2)
+            current['revision']+=1;self._write_state(current)
             return copy.deepcopy(pool)
 
     def delete_shared_music(self,identifier,expected_revision):
@@ -286,7 +363,7 @@ class Store:
             used=[p['name'] for p in current['profiles'] if profile_data(current,p['id'],DEFAULTS)['settings'].get('music_pool_id')==identifier]
             if used:raise ValueError('以下项目仍在使用此库，请先更换音乐来源：'+'、'.join(used[:8]))
             current['shared_music_pools']=[p for p in current['shared_music_pools'] if p['id']!=identifier]
-            current['revision']+=1;data_file(self.path).write_json(current,indent=2)
+            current['revision']+=1;self._write_state(current)
 
     def save_render_settings(self, values, *, expected=None):
         from .render_settings import normalized, apply_global
@@ -299,7 +376,7 @@ class Store:
                 current['render_settings'] = values
                 apply_global(current, DEFAULTS)
                 current['revision'] += 1
-                data_file(self.path).write_json(current, indent=2)
+                self._write_state(current)
             from .render_slots import configure
             configure(file_identity(self.path), current['render_settings']['export_workers'])
             return copy.deepcopy(current['render_settings'])
@@ -322,7 +399,7 @@ class Store:
                     'ids': list(ids), 'status': 'staged', 'task_id': '', 'error': ''}
             state['render_plans'].append(plan)
             state['revision'] += 1
-            data_file(self.path).write_json(state, indent=2)
+            self._write_state(state)
             return plan
 
     def update_render_plan(self, plan_id, status, task_id='', error='', *, timing=None):
@@ -335,43 +412,69 @@ class Store:
             if isinstance(timing, dict):
                 plan['render_timing'] = copy.deepcopy({key: value for key, value in timing.items() if key != 'items'})
             state['revision'] += 1
-            data_file(self.path).write_json(state, indent=2)
+            self._write_state(state)
 
-    def sync_render_selection(self, identifier, ids, *, expected_profile_revision=None):
+    @staticmethod
+    def _set_plan_selection(state, identifier, ids, expected_profile_revision=None):
+        from .queue_selection import ACTIVE
+
+        profile = next((p for p in state['profiles'] if p['id'] == identifier), None)
+        if profile is None:
+            raise ValueError('当前项目已不存在。')
+        if expected_profile_revision is not None and profile.get('revision', 0) != expected_profile_revision:
+            raise ValueError('项目任务已被其他窗口修改，未覆盖渲染勾选。')
+        plans = [p for p in state['render_plans'] if p['profile_id'] == identifier]
+        if any(p['status'] in ACTIVE for p in plans):
+            return False
+        jobs = state['jobs'] if state['active_profile'] == identifier else (profile.get('data') or {}).get('jobs', [])
+        known_ids = [job['id'] for job in jobs]
+        ids = list(ids)
+        if len(ids) != len(set(ids)) or not set(ids).issubset(known_ids):
+            raise ValueError('渲染勾选包含已变化的任务。')
+        plan = next((p for p in plans if p['status'] == 'staged'), None)
+        if plan and plan['ids'] == ids and plan.get('known_ids') == known_ids:
+            return False
+        if not ids:
+            if plan is None:
+                return False
+            state['render_plans'].remove(plan)
+        elif plan:
+            plan.update(ids=ids, known_ids=known_ids, selection_managed=True, error='')
+        else:
+            state['render_plans'].append(dict(id=uuid.uuid4().hex, profile_id=identifier, name=profile['name'],
+                ids=ids, known_ids=known_ids, status='staged', task_id='', error='', selection_managed=True))
+        return True
+
+    def sync_render_selection(self, identifier, ids, *, expected_profile_revision=None, with_state=False):
         """Upsert only an unsubmitted plan; never alter an executing snapshot."""
         with _LOCK:
-            state=Store.load(self)
-            profile=next((p for p in state['profiles'] if p['id']==identifier),None)
-            if profile is None: raise ValueError('当前项目已不存在。')
-            if expected_profile_revision is not None and profile.get('revision',0)!=expected_profile_revision:
-                raise ValueError('项目任务已被其他窗口修改，未覆盖渲染勾选。')
-            if any(p['profile_id']==identifier and p['status']=='submitted' for p in state['render_plans']):
-                return False
-            jobs=state['jobs'] if state['active_profile']==identifier else (profile.get('data') or {}).get('jobs',[])
-            if len(ids)!=len(set(ids)) or not set(ids).issubset({job['id'] for job in jobs}):
-                raise ValueError('渲染勾选包含已变化的任务。')
-            plan=next((p for p in state['render_plans'] if p['profile_id']==identifier and p['status']=='staged'),None)
-            known_ids=[job['id'] for job in jobs]
-            if plan and plan['ids']==list(ids) and plan.get('known_ids')==known_ids: return False
-            if not ids:
-                if plan is None: return False
-                state['render_plans'].remove(plan)  # Only the pending plan, never a job or file.
-            elif plan:
-                plan.update(ids=list(ids),known_ids=known_ids,selection_managed=True,error='')
-            else:
-                state['render_plans'].append({'id':uuid.uuid4().hex,'profile_id':identifier,'name':profile['name'],
-                    'ids':list(ids),'known_ids':known_ids,'status':'staged','task_id':'','error':'','selection_managed':True})
-            state['revision']+=1
-            data_file(self.path).write_json(state,indent=2)
-            return True
+            state = Store.load(self)
+            changed = self._set_plan_selection(state, identifier, ids, expected_profile_revision)
+            if changed:
+                state['revision'] += 1
+                self._write_state(state)
+            return (changed, state) if with_state else changed
 
-    def set_render_checks(self, changes, *, expected_profile_revisions=None):
+    def set_render_checks(self, changes, *, expected_profile_revisions=None, editor=None):
         from .queue_selection import apply_checks
         with _LOCK:
             current = Store.load(self)
-            updated, changed = apply_checks(current, changes, expected_profile_revisions)
-            if changed:
-                data_file(self.path).write_json(updated, indent=2)
+            previous_globals = current['render_settings']
+            editor_changed = False
+            if editor is not None:
+                editor_changed = self._apply_editor(current, editor)
+                active = current['active_profile']
+                if expected_profile_revisions is not None and active in changes:
+                    previous = next(p for p in editor['profiles'] if p['id'] == active).get('revision', 0)
+                    if expected_profile_revisions.get(active) == previous:
+                        committed = next(p for p in current['profiles'] if p['id'] == active).get('revision', 0)
+                        expected_profile_revisions = {**expected_profile_revisions, active: committed}
+            updated, changed = apply_checks(current, changes, expected_profile_revisions, copy_state=False)
+            if editor_changed and not changed:
+                updated['revision'] += 1
+            if changed or editor_changed:
+                self._write_state(updated)
+            self._configure_render_slots(updated, previous_globals)
             return updated
 
     def delete_render_jobs(self, selections, *, expected_profile_revisions=None):
@@ -380,21 +483,21 @@ class Store:
             current = Store.load(self)
             updated, changed = remove_jobs(current, selections, expected_profile_revisions)
             if changed:
-                data_file(self.path).write_json(updated, indent=2)
+                self._write_state(updated)
             return updated
 
     def replace_visual_asset(self,profile_id,key,identifier,path,*,expected_profile_revision,expected_source=None):
         from .asset_replace import replace
         with _LOCK:
             result,info=replace(Store.load(self),profile_id,key,identifier,path,expected_revision=expected_profile_revision,expected_source=expected_source)
-            data_file(self.path).write_json(result,indent=2)
+            self._write_state(result)
             return result,info
 
     def stage_task_rerender(self,profile_id,job_id,edited,*,expected_profile_revision):
         from .task_render_config import stage
         with _LOCK:
             result=stage(Store.load(self),profile_id,job_id,edited,expected_profile_revision)
-            data_file(self.path).write_json(result,indent=2)
+            self._write_state(result)
             return result
 
     def stage_failed_retries(self,selections,*,expected_profile_revisions=None):
@@ -402,7 +505,7 @@ class Store:
         with _LOCK:
             current=Store.load(self)
             updated,changed=stage_failed_retries(current,selections,expected_profile_revisions)
-            if changed:data_file(self.path).write_json(updated,indent=2)
+            if changed:self._write_state(updated)
             return updated
 
     def clear_render_selection(self, identifier):
@@ -420,7 +523,7 @@ class Store:
             state['render_plans']=[p for p in state['render_plans'] if not (
                 p['profile_id']==identifier and p['status']=='staged')]
             state['revision']+=1
-            data_file(self.path).write_json(state,indent=2)
+            self._write_state(state)
 
     def remove_render_plan(self, plan_id, *, active_task_ids=(), finished_task_ids=()):
         with _LOCK:
@@ -452,7 +555,7 @@ class Store:
                     profile['revision'] = profile.get('revision', 0) + 1
             state['render_plans'] = [p for p in state['render_plans'] if p['id'] != plan_id]
             state['revision'] += 1
-            data_file(self.path).write_json(state, indent=2)
+            self._write_state(state)
 
     def read_profile(self, identifier=""):
         """Read one saved project/profile without switching or saving anything."""
@@ -530,7 +633,7 @@ class Store:
                 state.update(data, active_profile=replacement['id'])
             apply_global(state, DEFAULTS)
             state['revision'] += 1
-            data_file(self.path).write_json(state, indent=2)
+            self._write_state(state)
             return state
 
     def completed(self, state, job_id, output, music_plan, sequence_plan=None):

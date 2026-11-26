@@ -93,10 +93,11 @@ class GlobalRenderQueuePanel(QtWidgets.QWidget):
         editing.addWidget(self.tools); editing.addWidget(owner.jobs, 1); editing.addWidget(self.tools.detail)
         self.editor_section = PropertySection('当前项目任务编辑', editor, expanded=False)
         layout.addWidget(self.editor_section)
-        self.refresh()
+        self.refresh(state=owner.state)
 
-    def refresh(self):
-        state = self.owner.store.load()
+    def refresh(self, _checked=False, *, state=None):
+        if state is None:
+            state = self.owner.store.load()
         plans = state.get('render_plans', [])
         self.plans = {plan['id']: plan for plan in plans}
         selected_id = self.selected_id()
@@ -109,7 +110,8 @@ class GlobalRenderQueuePanel(QtWidgets.QWidget):
         for row, plan in enumerate(plans):
             profile = next((p for p in state['profiles'] if p['id'] == plan['profile_id']), None)
             data = state if state['active_profile'] == plan['profile_id'] else (profile or {}).get('data') or {}
-            completed = sum(job['status'] == '已完成' for job in data.get('jobs', []) if job['id'] in plan['ids'])
+            selected = set(plan['ids'])
+            completed = sum(job['status'] == '已完成' for job in data.get('jobs', []) if job['id'] in selected)
             percent = 100 * completed / max(1, len(plan['ids']))
             status = plan['status']
             handle = self.owner._host_plans.get(plan['profile_id'])

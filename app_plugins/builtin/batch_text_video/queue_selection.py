@@ -1,7 +1,7 @@
 """Atomic checkbox edits across projects; running render snapshots stay immutable."""
 import copy
 import uuid
-from .render_selection import checked
+from .render_selection import identifiers
 
 ACTIVE = {'submitted', 'queued', 'running', 'canceling'}
 
@@ -42,8 +42,8 @@ def remove_jobs(state, selections, expected=None):
     return result, changed
 
 
-def apply_checks(state, changes, expected=None):
-    result = copy.deepcopy(state)
+def apply_checks(state, changes, expected=None, *, copy_state=True):
+    result = copy.deepcopy(state) if copy_state else state
     profiles = {p['id']: p for p in result['profiles']}
     changed = False
     for identifier, values in changes.items():
@@ -64,7 +64,7 @@ def apply_checks(state, changes, expected=None):
         for job_id, value in values.items():
             if by_id[job_id].get('render_checked') is not value:
                 by_id[job_id]['render_checked'] = value; edited = True
-        ids = [j['id'] for j in jobs if checked(j, result['render_plans'], identifier)]
+        ids = identifiers({'jobs': jobs, 'render_plans': result['render_plans'], 'active_profile': identifier})
         plan = next((p for p in result['render_plans'] if p['profile_id'] == identifier and p['status'] == 'staged'), None)
         known = [j['id'] for j in jobs]
         if not ids:

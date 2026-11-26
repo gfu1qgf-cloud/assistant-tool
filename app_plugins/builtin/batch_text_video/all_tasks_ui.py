@@ -3,7 +3,7 @@ from pathlib import Path
 import time
 from qt_compat import QtCore, QtGui, QtWidgets
 from .row_progress import install_row_progress, set_row_progress
-from .render_selection import checked
+from .render_selection import checked_in_plan, index_plan
 from .queue_selection import ACTIVE
 from .render_timing import clock_text, item_details
 
@@ -14,6 +14,9 @@ class AllTasksPanel(QtWidgets.QWidget):
         self.panel, self.owner = panel, panel.owner
         self.entries, self.rows, self.state = {}, {}, {}
         self.visible = set()
+        self.active_profiles = set()
+        self.plans_by_profile = {}
+        self.selection_by_profile = {}
         self.wave_runs = []
         self._building = False
         layout = QtWidgets.QVBoxLayout(self);layout.setContentsMargins(0,0,0,0)
@@ -97,13 +100,22 @@ class AllTasksPanel(QtWidgets.QWidget):
         return owner.is_batch_busy() and owner.state['active_profile'] not in owner._host_plans
 
     def locked(self,profile_id):
-        return self.local_busy() or profile_id in self.owner._host_plans or any(
-            p['profile_id']==profile_id and p['status'] in ACTIVE for p in self.state.get('render_plans',[]))
+        return self.local_busy() or profile_id in self.owner._host_plans or profile_id in self.active_profiles
 
     def refresh(self,state):
-        self.state=state
-        entries={}
-        from .export_destination import settings_for
+        self.state = state
+        self.active_profiles.clear()
+        self.plans_by_profile.clear()
+        self.selection_by_profile.clear()
+        for plan in state.get('render_plans', []):
+            profile_id = plan['profile_id']
+            indexed = index_plan(plan)
+            self.plans_by_profile.setdefault(profile_id, []).append(indexed)
+            if plan['status'] in ACTIVE:
+                self.active_profiles.add(profile_id)
+            if plan['status'] in {'staged', 'submitted'}:
+                self.selection_by_profile.setdefault(profile_id, indexed)
+        entries = {}
         for profile in state['profiles']:
             data=state if profile['id']==state['active_profile'] else profile.get('data') or {}
             for job in data.get('jobs',[]):
@@ -158,12 +170,13 @@ class AllTasksPanel(QtWidgets.QWidget):
         finally:self._building=False
         self.apply_filter()
 
-    def is_checked(self,key):return checked(self.entries[key]['job'],self.state.get('render_plans',()),key[0])
+    def is_checked(self, key):
+        return checked_in_plan(self.entries[key]['job'], self.selection_by_profile.get(key[0]))
 
     def status(self,key):
         job=self.entries[key]['job'];pid,jid=key
         stages=self.owner._render_stages.get(pid,{})
-        plans=[p for p in self.state.get('render_plans',[]) if p['profile_id']==pid and jid in p['ids']]
+        plans = [plan for plan in self.plans_by_profile.get(pid, ()) if jid in plan['ids']]
         live=next((p for p in reversed(plans) if p['status'] in ACTIVE),None)
         live_item = jid in self.owner._render_progress.get(pid,{})
         local = self.owner.worker is not None and pid==self.owner.state['active_profile']
@@ -203,8 +216,8 @@ class AllTasksPanel(QtWidgets.QWidget):
         if job.get('error'):
             if job['error'].strip()=='内存AI抠像失败：':return '视频处理失败；旧记录未保存详细原因，请查看日志或重试。'
             return job['error']
-        return next((p['error'] for p in reversed(self.state.get('render_plans',[]))
-            if p['profile_id']==key[0] and key[1] in p['ids'] and p.get('error') and p['status']=='staged'),'')
+        return next((plan['error'] for plan in reversed(self.plans_by_profile.get(key[0], ()))
+                     if key[1] in plan['ids'] and plan.get('error') and plan['status'] == 'staged'), '')
 
     def update_time(self,key):
         value=self.panel.timing.item_value(key[0],self.entries[key]['job'])
@@ -253,7 +266,10 @@ class AllTasksPanel(QtWidgets.QWidget):
         for key in self.rows:self.filter_row(key)
         self.update_empty();self.detail_changed()
 
-    def selected_keys(self):return [key for key,row in self.rows.items() if row < self.table.rowCount() and not self.table.isRowHidden(row) and any(self.table.item(row,c) is not None and self.table.item(row,c).isSelected() for c in range(5))]
+    def selected_keys(self):
+        rows = sorted({index.row() for index in self.table.selectedIndexes()})
+        return [tuple(self.table.item(row, 0).data(QtCore.Qt.ItemDataRole.UserRole))
+                for row in rows if not self.table.isRowHidden(row)]
 
     def selection_changed(self):
         if not self._building:self.update_empty()
@@ -273,14 +289,16 @@ class AllTasksPanel(QtWidgets.QWidget):
         owner=self.owner
         if self.local_busy():return False
         try:
-            owner.edit_timer.stop()
-            if not owner.is_batch_busy() and not owner.persist():return False
-            state=owner.store.load()
-            expected={p['id']:p.get('revision',0) for p in self.state['profiles'] if p['id'] in changes}
-            current=next(p for p in state['profiles'] if p['id']==state['active_profile'])
-            if current['id'] in expected:expected[current['id']]=current.get('revision',0)
-            owner.state=owner.store.set_render_checks(changes,expected_profile_revisions=expected)
-            owner.refresh_tables()
+            expected = {p['id']: p.get('revision', 0) for p in self.state['profiles'] if p['id'] in changes}
+            editor = None
+            if not owner.is_batch_busy():
+                owner._commit_edit()
+                editor = owner.state
+            owner.state = owner.store.set_render_checks(changes, expected_profile_revisions=expected, editor=editor)
+            if editor is not None:
+                owner.edit_timer.stop()
+                owner.render_settings_timer.stop()
+            owner.refresh_queue_tables()
             return True
         except Exception as error:
             owner.status.setText('总列表未更改：'+str(error));self.panel.refresh();return False

@@ -218,7 +218,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         protect_numeric_wheels(self)
         ensure_fonts()
         self.context, self.store = context, store or Store()
-        if not callable(getattr(self.store,'sync_render_selection',None)):
+        if not callable(getattr(self.store, 'commit_editor', None)):
             raise RuntimeError('文案视频源码已更新，当前运行仍是旧存储模块；请方便时正常重启后使用新面板，现有任务未修改。')
         self.state = self.store.load()
         from .render_slots import configure
@@ -834,17 +834,20 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             self.render_queue_panel.refresh_settings_summary()
             self.render_settings_timer.start()
 
+    def read_render_settings(self):
+        from .render_settings import KEYS
+        values = {}
+        for key in KEYS:
+            control = self.ffmpeg if key == 'ffmpeg_path' else self.controls[key]
+            values[key] = (control.currentData() if isinstance(control, QtWidgets.QComboBox) else
+                control.isChecked() if isinstance(control, QtWidgets.QCheckBox) else
+                control.value() if isinstance(control, QtWidgets.QAbstractSpinBox) else control.text().strip())
+        return values
+
     def save_render_settings(self):
         self.render_settings_timer.stop()
         try:
-            from .render_settings import KEYS
-            values = {}
-            for key in KEYS:
-                control = self.ffmpeg if key == 'ffmpeg_path' else self.controls[key]
-                values[key] = (control.currentData() if isinstance(control, QtWidgets.QComboBox) else
-                    control.isChecked() if isinstance(control, QtWidgets.QCheckBox) else
-                    control.value() if isinstance(control, QtWidgets.QAbstractSpinBox) else control.text().strip())
-            saved = self.store.save_render_settings(values, expected=self.state.get('render_settings'))
+            saved = self.store.save_render_settings(self.read_render_settings(), expected=self.state.get('render_settings'))
             self.state['render_settings'] = saved
             self.state['settings'].update(copy.deepcopy(saved))
             from .render_slots import configure
@@ -883,6 +886,26 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             self.status.setText("保存失败：" + str(error))
             self._log("保存失败：" + traceback.format_exc())
             return False
+
+    def persist_editor(self, *, switch_to=None, stage_queue=False, selected_ids=None, capture=True,
+                       preserve_project=False):
+        try:
+            if preserve_project:
+                # Background exports own the outgoing project's current task data.
+                edits = {'settings': self.read_render_settings(), 'render_settings': self.state['render_settings']}
+            else:
+                if capture:
+                    self._commit_edit()
+                edits = self.state
+            self.state = self.store.commit_editor(edits, switch_to=switch_to, stage_queue=stage_queue,
+                                                  selected_ids=selected_ids, preserve_project=preserve_project)
+        except Exception as error:
+            self.status.setText("保存失败：" + str(error))
+            self._log("保存失败：" + traceback.format_exc())
+            return False
+        self.edit_timer.stop()
+        self.render_settings_timer.stop()
+        return True
 
     def _selection_changed(self, row, *_args):
         if self._loading or self.jobs.read_only:
@@ -1256,9 +1279,18 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         return [self.jobs.item(row, 0).data(QtCore.Qt.ItemDataRole.UserRole)
                 for row in sorted({index.row() for index in self.jobs.selectedIndexes()})]
 
-    def refresh_tables(self):
-        current = self.current_id
+    def refresh_queue_tables(self):
+        was_loading = self._loading
         self._loading = True
+        try:
+            self._populate_jobs()
+        finally:
+            self._loading = was_loading
+        self.render_queue_panel.refresh(state=self.state)
+
+    def _populate_jobs(self):
+        from .render_selection import identifiers
+        from .render_timing import clock_text
         job_rows = []
         for job in self.state["jobs"]:
             try:
@@ -1267,7 +1299,6 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             except (ValueError, OSError) as error:
                 voice, label = str(error), "来源需调整"
             display = job.get('label') or job.get('name') or Path(job['path']).stem
-            from .render_timing import clock_text
             job_rows.append((job["id"], [display, job["status"], '', clock_text(job['render_timing'].get('elapsed_seconds')) if job.get('render_timing') else '—'],
                 "\n".join(part for part in ('成品：'+job.get('name',''), '背景：'+(job['path'] or '未分配'),
                     '人声：'+(voice or label), job.get("error"), job.get("task_dir")) if part), ""))
@@ -1276,11 +1307,11 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         progress = self._render_progress.get(profile_id, {})
         active = profile_id in self._host_plans
         from .row_progress import set_row_progress
+        selected = set(identifiers(self.state))
         for row, job in enumerate(self.state['jobs']):
-            from .render_selection import checked
             item=self.jobs.item(row,0)
             item.setFlags(item.flags()|QtCore.Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(QtCore.Qt.CheckState.Checked if checked(job,self.state.get('render_plans',()),profile_id)
+            item.setCheckState(QtCore.Qt.CheckState.Checked if job['id'] in selected
                                else QtCore.Qt.CheckState.Unchecked)
             value = progress.get(job['id'], 100 if job['status'] == '已完成' else 0)
             in_batch = active and job['id'] in progress
@@ -1289,8 +1320,13 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
                 self.jobs.item(row, 1).setText('已结束' if value == 100 else
                     self._render_stages.get(profile_id, {}).get(job['id'], '渲染中' if value else '排队中'))
         self.jobs.set_read_only(self.jobs.read_only)
-        self.sync_render_selection()
-        self.render_queue_panel.refresh()
+
+    def refresh_tables(self, *, synchronize=True):
+        current = self.current_id
+        self._loading = True
+        if synchronize:
+            self.sync_render_selection()
+        self.refresh_queue_tables()
         music_rows = []
         for row, item in enumerate(self.state["music"]):
             prefix = "→ " if item["id"] == self.state["next_music_id"] or not self.state["next_music_id"] and row == 0 else ""
@@ -1521,33 +1557,40 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             self.status.setText("正在结束预览准备，随后自动开始生成；不会同时争用编码器。")
             return
         self.stop_playback()
-        self.edit_timer.stop()
-        if not self.persist():
-            return
         if selected and self.right_tabs.currentWidget() != self.render_queue_panel:
-            self.open_global_queue()
+            if not self.persist_editor():
+                return
+            self.open_global_queue(state=self.state)
             self.status.setText("请在生成队列中多选任务后生成；资源池本身不是生成队列。")
             return
-        from .render_selection import identifiers
-        checked=identifiers(self.state)
-        ids = [identifier for identifier in self.selected_ids() if identifier in checked] if selected else checked
-        if not ids:
-            self.status.setText("没有待生成任务；导入资源后请先用“批量→搭配资源”加入队列。")
-            return
         try:
+            self._commit_edit()
+            from .render_selection import identifiers
+            checked = identifiers(self.state)
+            if selected:
+                checked_ids = set(checked)
+                ids = [identifier for identifier in self.selected_ids() if identifier in checked_ids]
+            else:
+                ids = checked
+            if not ids:
+                if not self.persist_editor(capture=False):
+                    return
+                self.status.setText("没有待生成任务；导入资源后请先用“批量→搭配资源”加入队列。")
+                return
             from .background import validate_batch_outputs
             validate_batch_outputs(self.state, ids)
-            self.store.sync_render_selection(self.state['active_profile'], ids)
-            self.state = self.store.load()
+            if not self.persist_editor(stage_queue=True, selected_ids=ids, capture=False):
+                return
             plan=next(p for p in self.state['render_plans'] if p['profile_id']==self.state['active_profile'] and p['status']=='staged')
         except Exception as error:
             self.status.setText('加入渲染队列失败：' + str(error))
             return
         self.status.setText(f'已加入“{plan["name"]}”的 {len(ids)} 个视频；可切换配置继续添加，最后在全局队列点击开始。')
-        self.open_global_queue()
+        self.open_global_queue(state=self.state)
 
-    def open_global_queue(self):
-        self.render_queue_panel.refresh()
+    def open_global_queue(self, *, state=None, refreshed=False):
+        if not refreshed:
+            self.render_queue_panel.refresh(state=state)
         self.render_queue_panel.tabs.setCurrentWidget(self.render_queue_panel.queue_page)
         self.right_tabs.setCurrentWidget(self.render_queue_panel)
 
@@ -1556,9 +1599,10 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         from .render_selection import identifiers
         profile=next(p for p in self.state['profiles'] if p['id']==self.state['active_profile'])
         try:
-            changed=self.store.sync_render_selection(profile['id'],identifiers(self.state),
-                expected_profile_revision=profile.get('revision',0))
-            if changed: self.state=self.store.load()
+            changed, state = self.store.sync_render_selection(profile['id'], identifiers(self.state),
+                expected_profile_revision=profile.get('revision', 0), with_state=True)
+            if changed:
+                self.state = state
             return True
         except (ValueError,OSError) as error:
             self.status.setText('渲染列表未更新：'+str(error))
@@ -1575,13 +1619,12 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         if value==checked(job,self.state.get('render_plans',()),self.state['active_profile']): return
         previous=copy.deepcopy(job)
         job['render_checked']=value
-        if not self.persist():
+        if not self.persist_editor(stage_queue=True):
             job.clear();job.update(previous)
             with QtCore.QSignalBlocker(self.jobs):
                 item.setCheckState(QtCore.Qt.CheckState.Checked if not value else QtCore.Qt.CheckState.Unchecked)
             return
-        self.sync_render_selection()
-        self.render_queue_panel.refresh()
+        self.render_queue_panel.refresh(state=self.state)
 
     def start_staged_plans(self):
         if self.worker is not None or self.import_worker is not None or self.layer_panel.worker is not None or self.image_import_worker is not None:
