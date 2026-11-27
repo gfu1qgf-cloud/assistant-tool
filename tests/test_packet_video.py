@@ -1,7 +1,9 @@
+import base64
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -13,6 +15,7 @@ from uuid import uuid4
 
 from app_plugins.builtin.packet_video import client, gpu, jobs, workflow
 from app_plugins.builtin.packet_video import idle_release
+from app_plugins.builtin.packet_video import launch
 from app_plugins.builtin.packet_video.plugin import PacketVideoPlugin
 from model.AppDataStorage import ApplicationStorage
 from model.SensitiveData import redact_sensitive_text
@@ -129,6 +132,113 @@ class GpuTests(unittest.TestCase):
         self.assertEqual(gpu.parse_ssh("ssh ubuntu@node.example")["port"], 22)
         with self.assertRaises(RuntimeError):
             gpu.parse_ssh("ssh ubuntu@node.example -p 30122 ; unexpected")
+
+
+class LaunchTests(unittest.TestCase):
+    fake_key = "pk_" + "live_" + "sample_for_launch_tests"
+
+    def setUp(self):
+        self.raw = {
+            "products": [
+                {"name": "RTX 5090", "vramGb": 32, "pricePerHourCents": 36, "totalAvailableGpus": 3, "poolIds": [43, 44]},
+                {"name": "RTX 4090", "vramGb": 24, "pricePerHourCents": 20, "totalAvailableGpus": 80, "poolIds": [99]},
+            ],
+            "pools": [
+                {"id": "43", "available_gpus": 2, "region": "US West"},
+                {"id": "44", "available_gpus": 0, "region": "US East"},
+                {"id": 99, "available_gpus": 80, "region": "US West"},
+            ],
+        }
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.journal = ApplicationStorage(directory).for_plugin("packet_video").file("launch-pending.json")
+        self.identity = str(Path(directory) / "private-mock")
+        blob = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + bytes(range(32))
+        self.public = "ssh-ed25519 " + base64.b64encode(blob).decode() + " disposable-comment"
+        self.payload = {"confirmed_no_account_keys": True, "quote": launch.quotes(self.raw)[0]}
+        self.get_key = self.enterContext(patch.object(launch, "_pod_key", return_value=(self.identity, self.public)))
+        self.request = self.enterContext(patch.object(launch, "_request"))
+
+    def boot(self, payload=None):
+        return launch.boot_5090(self.fake_key, payload or self.payload, FakeContext(), self.journal)
+
+    def test_strict_5090_quotes_and_no_launch_without_confirmation(self):
+        self.assertEqual([item["pool"] for item in launch.quotes(self.raw)], [43, 44])
+        self.assertEqual([item["stock"] for item in launch.quotes(self.raw)], [2, 0])
+        with self.assertRaisesRegex(ValueError, "账户级"):
+            self.boot({**self.payload, "confirmed_no_account_keys": False})
+        self.request.assert_not_called()
+        self.get_key.assert_not_called()
+
+    def test_price_change_or_missing_stock_never_posts(self):
+        self.raw["products"][0]["pricePerHourCents"] = 55
+        self.request.side_effect = [{"instances": []}, self.raw]
+        with self.assertRaisesRegex(RuntimeError, "费率已变化"):
+            self.boot()
+        self.assertEqual([call.args[1] for call in self.request.call_args_list], ["/instances", "/launch-options"])
+        self.assertFalse(self.journal.exists())
+        self.get_key.assert_not_called()
+
+    def test_launch_one_paid_request_without_private_key_or_alternate_card(self):
+        self.request.side_effect = [{"instances": []}, self.raw, {"instance_id": 405}]
+        result = self.boot()["booted"]
+        self.assertEqual(result["id"], "405")
+        self.assertEqual(self.journal.read_json(), result)
+        payload = self.request.call_args.kwargs["payload"]
+        self.assertEqual(self.request.call_args.kwargs["method"], "POST")
+        self.assertEqual(payload["pool_id"], "43")
+        self.assertEqual(payload["vgpus"], 1)
+        self.assertEqual(set(payload), {"pool_id", "name", "vgpus", "startup_script"})
+        self.assertIn(self.public.split()[1], payload["startup_script"])
+        self.assertNotIn(self.identity, str(payload))
+        self.assertNotIn(self.fake_key, str(payload))
+        with self.assertRaisesRegex(RuntimeError, "上一笔"):
+            self.boot()
+        self.assertEqual(self.request.call_count, 3)
+
+    def test_lost_post_reply_retains_request_and_reconciles_by_name(self):
+        self.request.side_effect = [{"instances": []}, self.raw, RuntimeError("simulated timeout")]
+        with self.assertRaisesRegex(RuntimeError, "timeout"):
+            self.boot()
+        saved = self.journal.read_json()
+        self.assertIsNone(saved["id"])
+        self.assertEqual(launch.reconcile([{"name": saved["name"], "id": "223"}], saved)["id"], "223")
+        self.assertIsNone(launch.reconcile([{"name": "unrelated", "id": "223"}], saved))
+        with self.assertRaisesRegex(RuntimeError, "上一笔"):
+            self.boot()
+        self.assertEqual(self.request.call_count, 3)
+
+    def test_definite_provider_rejection_allows_a_new_confirmation(self):
+        self.request.side_effect = [{"instances": []}, self.raw, gpu.PacketRejected("simulated 402")]
+        with self.assertRaises(gpu.PacketRejected):
+            self.boot()
+        self.assertFalse(self.journal.exists())
+
+    def test_parallel_launch_cannot_overwrite_reserved_receipt_or_submit(self):
+        self.request.side_effect = [{"instances": []}, self.raw]
+        existing = {"id": None, "name": "assistant-5090-" + "b" * 20, "identity": self.identity}
+        def overlapping_launch(_name):
+            self.journal.write_json(existing)
+            return self.identity, self.public
+        self.get_key.side_effect = overlapping_launch
+        with self.assertRaisesRegex(RuntimeError, "另一处"):
+            self.boot()
+        self.assertEqual(self.journal.read_json(), existing)
+        self.assertEqual(self.request.call_count, 2)
+
+    def test_malformed_public_key_refused_and_comments_not_interpolated(self):
+        with self.assertRaises(ValueError):
+            launch._startup_script("ssh-ed25519 not-the-key")
+        self.assertNotIn("untrusted comment", launch._startup_script(self.public + " untrusted comment"))
+
+
+class OpenSSHKeyTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "local OpenSSH required")
+    def test_real_keygen_creates_two_local_files_and_fixed_bootstrap_accepts_pub(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(launch.Path, "home", return_value=Path(temp)):
+            identity, public = launch._pod_key("assistant-5090-test")
+            self.assertTrue(Path(identity).is_file())
+            self.assertEqual(Path(identity).with_suffix(".pub").read_text(encoding="ascii"), public)
+            self.assertIn(public.split()[1], launch._startup_script(public))
 
 
 class IdleReleaseTests(unittest.TestCase):
@@ -291,6 +401,12 @@ class PacketDialogTests(unittest.TestCase):
             self.assertEqual(dialog.windowTitle(), "Packet.ai 云端视频")
             self.assertFalse(dialog.resume.isEnabled())
             self.assertEqual(dialog.seconds.value(), 6)
+            self.assertFalse(dialog.gpu.boot.isEnabled())
+            dialog.gpu._result({"offers": [], "instances": [], "quotes": [
+                {"pool": 43, "region": "US West", "stock": 1, "cents": 36},
+            ]})
+            self.assertTrue(dialog.gpu.boot.isEnabled())
+            self.assertIn("0.36", dialog.gpu.pool.currentText())
             graph = Path(temp) / "graph.json"
             graph.write_text(json.dumps(GRAPH), encoding="utf-8")
             dialog.workflow.setText(str(graph))

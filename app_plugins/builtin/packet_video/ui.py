@@ -182,6 +182,21 @@ class PacketDialog(QtWidgets.QDialog):
         ssh_arguments(result, 12345)
         return result
 
+    def use_launched_ssh(self, info):
+        profile = {"host": info["host"], "user": info["user"], "ssh_port": info["port"], "identity": info["identity"],
+                   "comfy_port": 8188}
+        ssh_arguments(profile, 12345)
+        try:
+            previous = self.profile_file.read_json()
+        except FileNotFoundError:
+            previous = None
+        self.profile_file.write_json({**(previous if isinstance(previous, dict) else {}), **profile})
+        self.host.setText(profile["host"])
+        self.user.setText(profile["user"])
+        self.ssh_port.setValue(profile["ssh_port"])
+        self.comfy_port.setValue(profile["comfy_port"])
+        self.identity.setText(profile["identity"])
+
     def _pending(self):
         try:
             return self.plugin.receipt.read_json()

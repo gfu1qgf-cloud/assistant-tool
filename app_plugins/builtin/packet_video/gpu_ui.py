@@ -2,8 +2,9 @@ import time
 
 from qt_compat import QtCore, QtGui, QtWidgets
 from model.AIProviderKeys import _dpapi
-from .gpu import HOST, NON_TERMINABLE, check_key, management_job
+from .gpu import HOST, NON_TERMINABLE, RELEASED, check_key, management_job
 from .idle_release import IdleRelease, release_if_idle
+from .launch import boot_5090, read_receipt, refresh_launch
 
 
 class GpuPanel(QtWidgets.QWidget):
@@ -13,9 +14,11 @@ class GpuPanel(QtWidgets.QWidget):
         self.policy = None
         self.action = None
         self.keyfile = plugin.context.storage.file("management-key.dpapi")
+        self.launch_file = plugin.context.storage.file("launch-pending.json")
+        self.polls_left = 0
         layout = QtWidgets.QVBoxLayout(self)
         note = QtWidgets.QLabel("按 Packet 控制台文档，普通 Pod 点 Stop 仍计 GPU 费，Terminate 才释放 GPU 并清空临时盘。"
-                                "持久卷独立计费；插件不代开实例、不购买或删除持久卷。")
+                                "持久卷独立计费；插件不会购买或删除持久卷。")
         note.setWordWrap(True)
         layout.addWidget(note)
         key_row = QtWidgets.QHBoxLayout()
@@ -32,12 +35,27 @@ class GpuPanel(QtWidgets.QWidget):
         self.forget = QtWidgets.QPushButton("移除本机 Key")
         self.forget.clicked.connect(self._forget)
         key_row.addWidget(self.forget)
-        self.refresh_button = QtWidgets.QPushButton("刷新库存和实例")
+        self.refresh_button = QtWidgets.QPushButton("查库存与实例")
         self.refresh_button.clicked.connect(lambda: self._submit("refresh"))
         key_row.addWidget(self.refresh_button)
         layout.addWidget(QtWidgets.QLabel("GPU · 实时库存与费率"))
         self.offers = self._table(("GPU", "显存", "可用数量", "美元/小时", "2 小时参考"))
         layout.addWidget(self.offers, 1)
+        launch_row = QtWidgets.QHBoxLayout()
+        layout.addLayout(launch_row)
+        self.pool = QtWidgets.QComboBox()
+        self.pool.addItem("请先查询 RTX 5090 报价", None)
+        self.pool.currentIndexChanged.connect(self.update_buttons)
+        launch_row.addWidget(self.pool, 1)
+        self.boot = QtWidgets.QPushButton("开机 · RTX 5090…")
+        self.boot.clicked.connect(self._confirm_boot)
+        launch_row.addWidget(self.boot)
+        self.clear_boot = QtWidgets.QPushButton("解除开机核对…")
+        self.clear_boot.clicked.connect(self._clear_boot)
+        launch_row.addWidget(self.clear_boot)
+        storage_note = QtWidgets.QLabel("持久卷公开参考价：$0.10/GB/月（50 GB ≈ $5，100 GB ≈ $10）。按地区实际报价为准，本次开机不买卷。")
+        storage_note.setWordWrap(True)
+        layout.addWidget(storage_note)
         layout.addWidget(QtWidgets.QLabel("已创建实例"))
         self.instances = self._table(("实例 ID", "名称", "GPU", "状态"))
         self.instances.itemSelectionChanged.connect(self.update_buttons)
@@ -74,6 +92,10 @@ class GpuPanel(QtWidgets.QWidget):
         self.idle_timer = QtCore.QTimer(self)
         self.idle_timer.setInterval(5000)
         self.idle_timer.timeout.connect(self._idle_tick)
+        self.launch_timer = QtCore.QTimer(self)
+        self.launch_timer.setSingleShot(True)
+        self.launch_timer.setInterval(8000)
+        self.launch_timer.timeout.connect(self._poll_boot)
         self.status = QtWidgets.QLabel("只读查询不会启动实例。")
         self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
@@ -134,10 +156,74 @@ class GpuPanel(QtWidgets.QWidget):
         self.arm.setEnabled(active and self.plugin.task is None and bool(row and row["status"] in {"running", "active"}))
         self.disarm.setEnabled(self.policy is not None)
         self.idle_minutes.setEnabled(self.policy is None and active)
+        try:
+            pending = read_receipt(self.launch_file) is not None
+        except (OSError, ValueError, RuntimeError):
+            pending = True
+        quote = self.pool.currentData()
+        self.pool.setEnabled(active)
+        self.boot.setEnabled(active and self.plugin.task is None and not pending and bool(quote and quote["stock"]))
+        self.clear_boot.setVisible(pending)
+        self.clear_boot.setEnabled(active)
 
     def _key_changed(self, _):
+        self.pool.clear()
+        self.pool.addItem("请先查询 RTX 5090 报价", None)
+        self.offers.setRowCount(0)
+        self.instances.setRowCount(0)
+        self.launch_timer.stop()
+        self.polls_left = 0
         if self.policy is not None:
             self._disarm("管理 Key 已变更，原空闲释放授权已取消。")
+
+    def _confirm_boot(self):
+        quote = self.pool.currentData()
+        if not self.boot.isEnabled() or not quote:
+            return
+        cents = quote["cents"]
+        prompt = QtWidgets.QMessageBox(self)
+        prompt.setWindowTitle("确认按小时开机")
+        prompt.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        prompt.setText(f"1 × RTX 5090（32 GB） · {quote['region']} · 资源池 #{quote['pool']}\n"
+                       f"报价：${cents/100:.2f}/小时，约预扣 ${((cents+1)//2)/100:.2f}（30 分钟）。\n"
+                       f"可用数量：{quote['stock']}。按用时计费，终止才释放 GPU。\n"
+                       "仅为这台实例新建专用 SSH 密钥；不充值、不订月付、不购买持久卷。")
+        consent = QtWidgets.QCheckBox("我已确认 Packet 账户级 SSH 公钥列表为空")
+        prompt.setCheckBox(consent)
+        prompt.setStandardButtons(QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.Cancel)
+        proceed = prompt.button(QtWidgets.QMessageBox.StandardButton.Yes)
+        proceed.setText("确认开机")
+        proceed.setEnabled(False)
+        consent.toggled.connect(proceed.setEnabled)
+        prompt.setDefaultButton(QtWidgets.QMessageBox.StandardButton.Cancel)
+        if prompt.exec() == QtWidgets.QMessageBox.StandardButton.Yes and consent.isChecked():
+            self._submit("boot", profile={"quote": quote, "confirmed_no_account_keys": True})
+
+    def _poll_boot(self):
+        if self.polls_left <= 0:
+            return
+        if self.busy or self.plugin.task is not None:
+            self.launch_timer.start()
+            return
+        self.polls_left -= 1
+        self._submit("refresh")
+
+    def _clear_boot(self):
+        if self.busy:
+            return
+        consent = QtWidgets.QMessageBox.question(
+            self, "解除开机核对", "请先核对 Packet 实例列表，确认上一次未创建或已终止。"
+            "解除只清除本机核对记录，不会停费或删除云端实例。继续？",
+            QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+            QtWidgets.QMessageBox.StandardButton.No)
+        if consent == QtWidgets.QMessageBox.StandardButton.Yes:
+            try:
+                self.launch_file.unlink(missing_ok=True)
+            except (OSError, ValueError, RuntimeError) as exc:
+                self.status.setText(str(exc))
+            self.launch_timer.stop()
+            self.polls_left = 0
+            self.update_buttons()
 
     def _disarm(self, message):
         self.policy = None
@@ -222,18 +308,26 @@ class GpuPanel(QtWidgets.QWidget):
         try:
             one_use = [check_key(self.key.text().strip())]
             receipt = self.plugin.receipt if action == "idle_terminate" else None
+            launch_file = self.launch_file
             def runner(payload, ctx):
                 if action == "idle_terminate":
                     return release_if_idle(one_use.pop(), payload, ctx, receipt)
+                if action == "boot":
+                    return boot_5090(one_use.pop(), payload["profile"], ctx, launch_file)
+                if action == "refresh":
+                    return refresh_launch(one_use.pop(), payload, ctx, launch_file)
                 return management_job(action, one_use.pop(), payload, ctx)
             self.handle = self.plugin.context.submit_background_task(
                 title={"refresh": "Packet.ai · 查询 GPU 库存", "ssh": "Packet.ai · 查询 SSH 地址",
-                       "terminate": "Packet.ai · 请求终止实例", "idle_terminate": "Packet.ai · 复核并尝试空闲释放"}[action],
+                       "terminate": "Packet.ai · 请求终止实例", "idle_terminate": "Packet.ai · 复核并尝试空闲释放",
+                       "boot": "Packet.ai · 开机 RTX 5090"}[action],
                 runner=runner, payload={"id": identifier, "profile": profile}, kind="network", retryable=False)
             self.action = action
             self.handle.completed.connect(self._result)
             if action == "idle_terminate":
                 self.handle.failed.connect(self._release_failed)
+            elif action == "boot":
+                self.handle.failed.connect(self._boot_failed)
             else:
                 self.handle.failed.connect(self.status.setText)
             self.handle.finished.connect(lambda: self._finished(one_use))
@@ -250,10 +344,20 @@ class GpuPanel(QtWidgets.QWidget):
         self.status.setText(message)
         self.plugin.context.notify("Packet.ai", "未确认 GPU 已停费，请刷新实例状态。")
 
+    def _boot_failed(self, message):
+        self.status.setText(message)
+        try:
+            if read_receipt(self.launch_file):
+                self.polls_left = 12   # Read-only reconciliation, never another POST.
+        except (OSError, ValueError, RuntimeError):
+            pass
+
     def _finished(self, one_use):
         one_use.clear()
         self.handle = self.action = None
         self.plugin.dialog.refresh()
+        if self.polls_left > 0:
+            self.launch_timer.start()
 
     @staticmethod
     def _row(table, values):
@@ -276,6 +380,44 @@ class GpuPanel(QtWidgets.QWidget):
                 self._row(self.instances, (row["id"], row["name"], row["gpu"], row["status"])).setData(
                     QtCore.Qt.ItemDataRole.UserRole, row)
             self.status.setText("库存与实例已刷新；实际收费以 Packet 控制台为准。")
+            old = (self.pool.currentData() or {}).get("pool")
+            self.pool.clear()
+            for quote in data.get("quotes", ()):
+                self.pool.addItem(
+                    f"5090 · {quote['region']} #{quote['pool']} · ${quote['cents']/100:.2f}/小时 · 余 {quote['stock']}", quote)
+                if quote["pool"] == old:
+                    self.pool.setCurrentIndex(self.pool.count() - 1)
+            if self.pool.count() == 0:
+                self.pool.addItem("暂未返回可核对的 RTX 5090 32 GB 报价", None)
+            elif old is None:
+                self.pool.setCurrentIndex(next((i for i in range(self.pool.count()) if self.pool.itemData(i)["stock"]), 0))
+            if "launch_warning" in data:
+                self.status.setText(data["launch_warning"])
+                self.polls_left = 0
+            elif "launched_ssh" in data:
+                try:
+                    self.plugin.dialog.use_launched_ssh(data["launched_ssh"])
+                    self.launch_file.unlink(missing_ok=True)
+                    self.polls_left = 0
+                    self.status.setText("新 5090 已运行，SSH 地址和专用私钥路径已填入。首连仍需核对主机指纹。")
+                except (OSError, ValueError, RuntimeError):
+                    self.status.setText("新实例已运行，但本机连接设置无法保存；请保留开机核对记录。")
+                    self.polls_left = 0
+            elif row := data.get("launch_row"):
+                self.status.setText(f"新实例 {row['id']} · {row['status']}。SSH 未就绪可稍后刷新，不会重复开机。")
+                if row["status"] in RELEASED:
+                    try:
+                        self.launch_file.unlink(missing_ok=True)
+                    except (OSError, ValueError, RuntimeError):
+                        pass
+                    self.polls_left = 0
+                elif row["status"] in {"failed", "error"}:
+                    self.polls_left = 0
+            elif data.get("launch_pending"):
+                self.status.setText("上次开机状态待核对，请勿重复租用。")
+        elif "booted" in data:
+            self.status.setText(f"开机已受理 · 实例 {data['booted']['id']}；正在等待 SSH 地址。")
+            self.polls_left = 12
         elif "ssh" in data:
             dialog = self.plugin.dialog
             dialog.host.setText(data["ssh"]["host"])

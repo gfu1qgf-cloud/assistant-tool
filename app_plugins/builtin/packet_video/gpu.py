@@ -9,6 +9,10 @@ RELEASED = {"terminated", "deleted", "cancelled", "canceled", "un_subscribed"}
 NON_TERMINABLE = RELEASED | {"stopping", "un_subscribing", "terminating"}
 
 
+class PacketRejected(RuntimeError):
+    """A definitive client-side rejection, not a lost mutation response."""
+
+
 def check_key(value):
     if not isinstance(value, str) or not re.fullmatch(r"pk_live_[A-Za-z0-9_-]{12,200}", value):
         raise ValueError("请在本机输入 Packet GPU 管理 Key（pk_live_ 开头），不是 Token Factory Key。")
@@ -43,21 +47,27 @@ def clean(value, default="—"):
     return " ".join(value.split())[:160] if isinstance(value, str) and value.strip() else default
 
 
-def _request(key, path, *, method="GET"):
+def _request(key, path, *, method="GET", payload=None):
     conn = HTTPSConnection(HOST, timeout=15)
     try:
-        conn.request(method, "/api/v1" + path, headers={"Authorization": "Bearer " + key, "Accept": "application/json"})
+        headers = {"Authorization": "Bearer " + key, "Accept": "application/json"}
+        body = json.dumps(payload).encode() if payload is not None else None
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        conn.request(method, "/api/v1" + path, body=body, headers=headers)
         with conn.getresponse() as response:
             code = response.status
             if code == 204:
                 return {}
             if code in (401, 403):
-                raise RuntimeError("Packet GPU 管理 Key 无效或没有权限。")
+                raise PacketRejected("Packet GPU 管理 Key 无效或没有权限。")
+            if code in (400, 402, 404, 422):
+                raise PacketRejected(f"Packet 拒绝请求（HTTP {code}）；请检查钱包、库存和实例权限。")
             if not 200 <= code < 300:
                 raise RuntimeError(f"Packet 返回 HTTP {code}；请刷新实例状态后再操作。")
             body = response.read(4 * 1024 * 1024 + 1)
     except (OSError, HTTPException) as exc:
-        raise RuntimeError("Packet 请求中断或超时；如果刚执行了终止，请先刷新确认，不会自动重试。") from exc
+        raise RuntimeError("Packet 请求中断或超时；如果刚执行了开机或终止，请先刷新实例，不会自动重试。") from exc
     finally:
         conn.close()
     if len(body) > 4 * 1024 * 1024:
@@ -109,8 +119,14 @@ def management_job(action, key, payload, ctx):
     check_key(key)
     ctx.report("正在联系 Packet GPU 管理接口")
     if action == "refresh":
-        return {"offers": launch_options(_request(key, "/launch-options")),
-                "instances": instances(_request(key, "/instances"))}
+        from .launch import quotes
+        inventory = _request(key, "/launch-options")
+        offers = launch_options(inventory)
+        try:
+            available = quotes(inventory)
+        except RuntimeError:
+            available = []
+        return {"offers": offers, "quotes": available, "instances": instances(_request(key, "/instances"))}
     identifier = instance_id(payload["id"])
     if action == "ssh":
         data = _request(key, f"/instances/{identifier}/connection")
