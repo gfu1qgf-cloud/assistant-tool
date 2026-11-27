@@ -1,10 +1,12 @@
-"""Packet's on-demand GPU API (the same routes as the official CLI)."""
+"""Packet's documented v2 on-demand GPU API."""
 from http.client import HTTPSConnection, HTTPException
 import json
 import re
 
 
 HOST = "dash.packet.ai"
+API_PREFIX = "/api/v2"
+LAUNCH_OPTIONS = "/instances/launch-options"
 RELEASED = {"terminated", "deleted", "cancelled", "canceled", "un_subscribed"}
 NON_TERMINABLE = RELEASED | {"stopping", "un_subscribing", "terminating"}
 
@@ -47,14 +49,16 @@ def clean(value, default="—"):
     return " ".join(value.split())[:160] if isinstance(value, str) and value.strip() else default
 
 
-def _request(key, path, *, method="GET", payload=None):
+def _request(key, path, *, method="GET", payload=None, idempotency_key=None):
     conn = HTTPSConnection(HOST, timeout=15)
     try:
         headers = {"Authorization": "Bearer " + key, "Accept": "application/json"}
         body = json.dumps(payload).encode() if payload is not None else None
         if body is not None:
             headers["Content-Type"] = "application/json"
-        conn.request(method, "/api/v1" + path, body=body, headers=headers)
+        if idempotency_key is not None:
+            headers["Idempotency-Key"] = idempotency_key
+        conn.request(method, API_PREFIX + path, body=body, headers=headers)
         with conn.getresponse() as response:
             code = response.status
             if code == 204:
@@ -63,6 +67,8 @@ def _request(key, path, *, method="GET", payload=None):
                 raise PacketRejected("Packet GPU 管理 Key 无效或没有权限。")
             if code in (400, 402, 404, 422):
                 raise PacketRejected(f"Packet 拒绝请求（HTTP {code}）；请检查钱包、库存和实例权限。")
+            if code == 410:
+                raise RuntimeError("Packet 已停用此接口（HTTP 410）；刷新无效，请核对官方 API 版本。")
             if not 200 <= code < 300:
                 raise RuntimeError(f"Packet 返回 HTTP {code}；请刷新实例状态后再操作。")
             body = response.read(4 * 1024 * 1024 + 1)
@@ -72,29 +78,24 @@ def _request(key, path, *, method="GET", payload=None):
         conn.close()
     if len(body) > 4 * 1024 * 1024:
         raise RuntimeError("Packet 返回数据超过限制。")
-    if not body and method == "DELETE":
+    if method == "DELETE":
         return {}
     try:
         result = json.loads(body)
         if isinstance(result, dict) and result.get("success") is not False:
-            return result.get("data", result)
+            return result
     except (ValueError, TypeError):
         pass
     raise RuntimeError("Packet 返回了无法核对的数据；请先在控制台确认结果。")
 
 
-def launch_options(data):
-    if not isinstance(data, dict) or not isinstance(data.get("products"), list):
-        raise RuntimeError("无法识别 Packet 库存结构。")
-    result = []
-    for row in data["products"]:
-        if not isinstance(row, dict):
-            continue
-        name, price, stock = clean(row.get("name")), row.get("pricePerHourCents"), row.get("totalAvailableGpus")
-        result.append({"name": name, "vram": row.get("vramGb") if type(row.get("vramGb")) is int else None,
-                       "cents": price if type(price) is int and price >= 0 else None,
-                       "stock": stock if type(stock) is int and stock >= 0 else None})
-    return result
+def pod(row):
+    if not isinstance(row, dict) or row.get("id") is None:
+        raise ValueError("Packet 返回了无实例 ID 的记录。")
+    state = clean(row.get("state")).lower()
+    name = clean(row.get("name"))
+    return {"id": instance_id(row["id"]), "name": clean(row.get("display_name"), name),
+            "request_name": name, "status": state, "gpu": clean(row.get("product_id"))}
 
 
 def instances(data):
@@ -102,39 +103,52 @@ def instances(data):
         raise RuntimeError("无法识别 Packet 实例列表。")
     result = []
     for row in data["instances"]:
-        if not isinstance(row, dict):
-            continue
         try:
-            identifier = instance_id(row["id"])
-        except (KeyError, ValueError):
+            result.append(pod(row))
+        except ValueError:
             continue
-        metadata, gpu = row.get("metadata"), row.get("gpu")
-        name = (metadata.get("displayName") if isinstance(metadata, dict) else None) or row.get("name")
-        result.append({"id": identifier, "name": clean(name), "status": clean(row.get("status")).lower(),
-                       "gpu": clean(gpu.get("model") if isinstance(gpu, dict) else None)})
     return result
+
+
+def ssh_connection(data):
+    host = data.get("ip") if isinstance(data, dict) else None
+    if not isinstance(host, str) or not host or data.get("unreachable_reason"):
+        raise RuntimeError("Packet 尚未提供可用的 SSH 地址，请稍后查询实例。")
+    addr = f"[{host}]" if ":" in host else host
+    remote_port, user = data.get("port"), data.get("username")
+    if type(remote_port) is not int or not isinstance(user, str):
+        raise RuntimeError("Packet SSH 连接数据不完整。")
+    return parse_ssh(f"ssh -p {remote_port} {user}@{addr}")
 
 
 def management_job(action, key, payload, ctx):
     check_key(key)
     ctx.report("正在联系 Packet GPU 管理接口")
     if action == "refresh":
-        from .launch import quotes
-        inventory = _request(key, "/launch-options")
-        offers = launch_options(inventory)
+        from .launch import inventory_5090
+        result = {"offers": [], "quotes": [], "instances": []}
         try:
-            available = quotes(inventory)
-        except RuntimeError:
-            available = []
-        return {"offers": offers, "quotes": available, "instances": instances(_request(key, "/instances"))}
+            result["instances"] = instances(_request(key, "/instances"))
+        except (RuntimeError, ValueError) as exc:
+            result["instance_error"] = str(exc)
+        ctx.check_canceled()
+        try:
+            opts, result["quotes"] = inventory_5090(key, _request)
+            result["offers"] = [{**item, "name": "RTX 5090 · " + item["region"], "vram": 32}
+                                for item in result["quotes"]]
+            if not isinstance(opts.get("sshKeys"), list) or opts["sshKeys"]:
+                result["launch_block"] = "未确认账户的 SSH 公钥列表为空。为避免继承账户公钥，已禁用开机。"
+        except (RuntimeError, ValueError) as exc:
+            result["quote_error"] = str(exc)
+        return result
     identifier = instance_id(payload["id"])
     if action == "ssh":
-        data = _request(key, f"/instances/{identifier}/connection")
-        info = data.get("connection") if isinstance(data, dict) else None
         # Never return the remote login password, even if the provider includes one.
-        return {"ssh": parse_ssh(info.get("ssh_command") if isinstance(info, dict) else None)}
+        return {"ssh": ssh_connection(_request(key, f"/instances/{identifier}/connection"))}
     if action == "inspect":
-        row = next((row for row in instances(_request(key, "/instances")) if row["id"] == identifier), None)
+        row = pod(_request(key, f"/instances/{identifier}"))
+        if row["id"] != identifier:
+            raise RuntimeError("Packet 返回了另一个实例，操作已停止。")
         return {"instance": row}
     if action == "terminate":
         ctx.check_canceled()

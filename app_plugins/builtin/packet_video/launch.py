@@ -8,46 +8,73 @@ import re
 import shutil
 import subprocess
 from uuid import uuid4
+from urllib.parse import urlencode
 
-from .gpu import PacketRejected, RELEASED, _request, check_key, clean, instance_id, instances, management_job
+from .gpu import LAUNCH_OPTIONS, PacketRejected, RELEASED, _request, check_key, clean, instance_id, instances, management_job
 
 
 MODEL = re.compile(r"(?:NVIDIA\s+)?(?:GeForce\s+)?RTX\s*5090", re.I)
+HOURLY = {"hourly", "payg", "pay_as_you_go", "on_demand", "ondemand", "per_hour", "usage"}
 
 
-def _pool_id(raw):
-    if type(raw) is int and 0 < raw <= 2**53 - 1:
-        return raw
-    if isinstance(raw, str) and re.fullmatch(r"[1-9][0-9]{0,14}", raw):
-        return int(raw)
-    return None
+def _code(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", value))
 
 
-def quotes(data):
-    if (not isinstance(data, dict) or not isinstance(data.get("products"), list)
-            or not isinstance(data.get("pools"), list)):
-        raise RuntimeError("Packet 没有返回可核对的 GPU 报价与资源池。")
-    selected = {}
-    ambiguous = set()
+def products_5090(data):
+    if not isinstance(data.get("products"), list) or not isinstance(data.get("regions"), list):
+        raise RuntimeError("Packet 未返回可核对的 v2 商品与地区。")
+    products = {}
     for product in data["products"]:
-        if not isinstance(product, dict) or not MODEL.fullmatch(clean(product.get("name"))) or product.get("vramGb") != 32:
+        if not isinstance(product, dict):
             continue
-        cents, total, ids = (product.get(key) for key in ("pricePerHourCents", "totalAvailableGpus", "poolIds"))
-        if type(cents) is not int or not 0 < cents < 100000 or type(total) is not int or total < 0 or not isinstance(ids, list):
+        names = [clean(product.get(field)) for field in ("name", "gpuFamily")]
+        if not any(MODEL.fullmatch(name) for name in names):
             continue
-        valid_ids = {_pool_id(value) for value in ids} - {None}
-        for pool in data["pools"]:
-            if not isinstance(pool, dict):
-                continue
-            identifier, stock = _pool_id(pool.get("id")), pool.get("available_gpus")
-            if identifier not in valid_ids or type(stock) is not int or stock < 0:
-                continue
-            region = clean(pool.get("region") or pool.get("location") or pool.get("name"), "未公布")
-            item = {"pool": identifier, "wire_pool": pool["id"], "region": region, "cents": cents, "stock": min(stock, total)}
-            if identifier in selected and selected[identifier] != item:
-                ambiguous.add(identifier)
-            selected[identifier] = item
-    return [selected[identifier] for identifier in sorted(selected) if identifier not in ambiguous]
+        identifier, service = product.get("id"), product.get("serviceId")
+        cents, hold = product.get("pricePerHourCents"), product.get("minimumCents")
+        billing = re.sub(r"[-\s]+", "_", clean(product.get("billingType")).casefold())
+        if (not _code(identifier) or not _code(service) or type(cents) is not int or not 0 < cents < 100000
+                or billing not in HOURLY or product.get("vramGb") != 32
+                or type(product.get("gpuCount")) is not int or product["gpuCount"] != 1
+                or product.get("preorder") is not False or product.get("available") is False):
+            continue
+        item = {"product": identifier, "service": service, "cents": cents,
+                "hold": max((cents + 1) // 2, hold) if type(hold) is int else (cents + 1) // 2}
+        if identifier in products and products[identifier] != item:
+            raise RuntimeError("Packet 同一个 5090 商品返回不同价格，已停止开机。")
+        products[identifier] = item
+    return list(products.values())
+
+
+def inventory_5090(key, request):
+    data = request(key, LAUNCH_OPTIONS)
+    products = products_5090(data)
+    if not products:
+        return data, []
+    query = urlencode([("serviceId", value) for value in sorted({item["service"] for item in products})])
+    availability = request(key, "/instances/category-check?" + query)
+    slots, services = availability.get("freeSlots"), availability.get("compatibleServiceIds")
+    if (availability.get("checkFailed", False) is not False or not isinstance(slots, dict)
+            or not isinstance(services, list)):
+        raise RuntimeError("Packet 库存检查不完整。暂不显示为有货，也不会提交开机。")
+    regions = {}
+    for region in data["regions"]:
+        if not isinstance(region, dict) or type(region.get("id")) is not int or region["id"] < 1:
+            continue
+        label = clean(region.get("name"), "")
+        if label:
+            regions[region["id"]] = label
+    result = []
+    for product in products:
+        by_region = slots.get(product["service"])
+        if product["service"] not in services or not isinstance(by_region, dict):
+            continue
+        for region, label in sorted(regions.items()):
+            count = by_region.get(str(region))
+            if type(count) is int and count >= 0:
+                result.append({**product, "region_id": region, "region": label, "stock": count})
+    return data, result
 
 
 def _pod_key(launch_id):
@@ -69,7 +96,7 @@ def _pod_key(launch_id):
     return str(identity), public
 
 
-def _startup_script(public):
+def public_line(public):
     parts = public.split()
     if len(parts) < 2 or parts[0] != "ssh-ed25519" or not re.fullmatch(r"[A-Za-z0-9+/]{68}", parts[1]):
         raise ValueError("实例 SSH 公钥无效；未提交开机。")
@@ -79,23 +106,7 @@ def _startup_script(public):
         raise ValueError("实例 SSH 公钥无效；未提交开机。") from exc
     if not raw.startswith(b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20") or len(raw) != 51:
         raise ValueError("实例 SSH 公钥无效；未提交开机。")
-    # Startup code is fixed; the only interpolated data is a validated public key.
-    key = f"ssh-ed25519 {parts[1]}"
-    return ('#!/bin/bash\nset -eu\n'
-            'home="$(getent passwd ubuntu | cut -d: -f6)"\n[ -n "$home" ]\n'
-            'group="$(id -gn ubuntu)"\n'
-            'if [ "$(id -u)" = 0 ]; then\n'
-            '  install -d -o ubuntu -g "$group" -m 700 "$home/.ssh"\n'
-            '  touch "$home/.ssh/authorized_keys"\n'
-            '  chown ubuntu:"$group" "$home/.ssh/authorized_keys"\n'
-            'else\n'
-            '  [ "$(id -un)" = ubuntu ]\n'
-            '  mkdir -p -m 700 "$home/.ssh"\n'
-            '  touch "$home/.ssh/authorized_keys"\n'
-            'fi\n'
-            'chmod 600 "$home/.ssh/authorized_keys"\n'
-            f"key='{key}'\n"
-            'grep -Fxq "$key" "$home/.ssh/authorized_keys" || printf "\\n%s\\n" "$key" >> "$home/.ssh/authorized_keys"\n')
+    return f"ssh-ed25519 {parts[1]}"
 
 
 def read_receipt(file):
@@ -115,33 +126,40 @@ def reconcile(rows, receipt):
     if not receipt:
         return None
     if receipt.get("id") is not None:
-        return next((row for row in rows if row["id"] == receipt["id"] and row["name"] == receipt["name"]), None)
-    matching = [row for row in rows if row["name"] == receipt["name"]]
+        return next((row for row in rows if row["id"] == receipt["id"] and row["request_name"] == receipt["name"]), None)
+    matching = [row for row in rows if row["request_name"] == receipt["name"]]
     return matching[0] if len(matching) == 1 else None
 
 
 def boot_5090(key, payload, ctx, journal):
     check_key(key)
-    if payload.get("confirmed_no_account_keys") is not True:
-        raise ValueError("未确认账户级 SSH 公钥列表为空，未提交开机。")
+    if payload.get("confirmed") is not True:
+        raise ValueError("未确认本次开机，未提交。")
     if read_receipt(journal):
         raise RuntimeError("上一笔开机未核对，请先刷新实例，避免重复计费。")
     approved = payload["quote"]
-    if type(approved.get("pool")) is not int or type(approved.get("cents")) is not int or not isinstance(approved.get("region"), str):
+    if not _code(approved.get("product")) or type(approved.get("region_id")) is not int:
         raise ValueError("报价未完整确认，未提交开机。")
     ctx.report("正在核对 5090 实时库存、费率和已有实例")
     rows = instances(_request(key, "/instances"))
-    if any(row["status"] not in RELEASED and (row["name"].startswith("assistant-5090-")
-                                             or MODEL.fullmatch(row["gpu"])) for row in rows):
+    if any(row["status"] not in RELEASED and (row["request_name"].startswith("assistant-5090-")
+                                             or "5090" in row["gpu"]) for row in rows):
         raise RuntimeError("账户已有未释放的 5090。请先使用或终止该实例，不会再租一台。")
-    fresh = next((item for item in quotes(_request(key, "/launch-options")) if item["pool"] == approved["pool"]), None)
-    if not fresh or not fresh["stock"] or fresh["cents"] != approved["cents"] or fresh["region"] != approved["region"]:
+    options, fresh_quotes = inventory_5090(key, _request)
+    if not isinstance(options.get("sshKeys"), list) or options["sshKeys"]:
+        raise RuntimeError("账户 SSH 公钥列表不为空或无法验证；未开机，也未修改账户公钥。")
+    fresh = next((row for row in fresh_quotes if row["product"] == approved["product"]
+                  and row["region_id"] == approved["region_id"]), None)
+    if not fresh or not fresh["stock"] or any(fresh[key] != approved.get(key) for key in ("cents", "hold", "region", "service")):
         raise RuntimeError("库存、地区或费率已变化；未开机。请刷新并重新确认报价。")
     name = "assistant-5090-" + uuid4().hex[:20]
     identity, public = _pod_key(name)
-    request = {"name": name, "pool_id": fresh["wire_pool"], "vgpus": 1, "startup_script": _startup_script(public)}
+    public_line(public)
+    request = {"name": name, "product_id": fresh["product"], "region_id": fresh["region_id"],
+               "ssh_key_ids": [], "shared_volume_ids": []}
     ctx.report("正在提交一次按小时开机请求")
-    state = {"name": name, "identity": identity, "id": None}
+    idem = str(uuid4())
+    state = {"name": name, "identity": identity, "id": None, "idempotency_key": idem}
     try:
         with journal.open("x", encoding="utf-8") as stream:
             stream.write(json.dumps(state, ensure_ascii=False))
@@ -151,13 +169,13 @@ def boot_5090(key, payload, ctx, journal):
         raise RuntimeError("另一处已经提交或正在核对开机，未重复开机。") from exc
     # An uncertain outcome must keep the receipt, even across a program restart.
     try:
-        result = _request(key, "/instances", method="POST", payload=request)
+        result = _request(key, "/instances", method="POST", payload=request, idempotency_key=idem)
     except PacketRejected:
         journal.unlink(missing_ok=True)
         raise
-    if not isinstance(result, dict) or result.get("instance_id") is None:
+    if not isinstance(result, dict) or result.get("id") is None:
         raise RuntimeError("未收到可核对的实例 ID，请刷新实例列表，不要重复开机。")
-    state["id"] = instance_id(result["instance_id"])
+    state["id"] = instance_id(result["id"])
     journal.write_json(state)
     return {"booted": state}
 

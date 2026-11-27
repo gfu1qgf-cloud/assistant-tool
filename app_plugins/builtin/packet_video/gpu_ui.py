@@ -1,10 +1,11 @@
 import time
+from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets
 from model.AIProviderKeys import _dpapi
 from .gpu import HOST, NON_TERMINABLE, RELEASED, check_key, management_job
 from .idle_release import IdleRelease, release_if_idle
-from .launch import boot_5090, read_receipt, refresh_launch
+from .launch import boot_5090, public_line, read_receipt, refresh_launch
 
 
 class GpuPanel(QtWidgets.QWidget):
@@ -16,6 +17,7 @@ class GpuPanel(QtWidgets.QWidget):
         self.keyfile = plugin.context.storage.file("management-key.dpapi")
         self.launch_file = plugin.context.storage.file("launch-pending.json")
         self.polls_left = 0
+        self.launch_block = ""
         layout = QtWidgets.QVBoxLayout(self)
         note = QtWidgets.QLabel("按 Packet 控制台文档，普通 Pod 点 Stop 仍计 GPU 费，Terminate 才释放 GPU 并清空临时盘。"
                                 "持久卷独立计费；插件不会购买或删除持久卷。")
@@ -68,6 +70,9 @@ class GpuPanel(QtWidgets.QWidget):
         self.ssh = QtWidgets.QPushButton("填入 SSH 连接")
         self.ssh.clicked.connect(self._ssh)
         buttons.addWidget(self.ssh)
+        self.copy_public = QtWidgets.QPushButton("复制专用公钥")
+        self.copy_public.clicked.connect(self._copy_public)
+        buttons.addWidget(self.copy_public)
         self.terminate = QtWidgets.QPushButton("终止所选实例…")
         self.terminate.clicked.connect(self._terminate)
         buttons.addWidget(self.terminate)
@@ -162,11 +167,14 @@ class GpuPanel(QtWidgets.QWidget):
             pending = True
         quote = self.pool.currentData()
         self.pool.setEnabled(active)
-        self.boot.setEnabled(active and self.plugin.task is None and not pending and bool(quote and quote["stock"]))
+        self.boot.setEnabled(active and self.plugin.task is None and not pending and not self.launch_block
+                             and bool(quote and quote["stock"]))
+        self.boot.setToolTip(self.launch_block)
         self.clear_boot.setVisible(pending)
         self.clear_boot.setEnabled(active)
 
     def _key_changed(self, _):
+        self.launch_block = ""
         self.pool.clear()
         self.pool.addItem("请先查询 RTX 5090 报价", None)
         self.offers.setRowCount(0)
@@ -184,20 +192,31 @@ class GpuPanel(QtWidgets.QWidget):
         prompt = QtWidgets.QMessageBox(self)
         prompt.setWindowTitle("确认按小时开机")
         prompt.setTextFormat(QtCore.Qt.TextFormat.PlainText)
-        prompt.setText(f"1 × RTX 5090（32 GB） · {quote['region']} · 资源池 #{quote['pool']}\n"
-                       f"报价：${cents/100:.2f}/小时，约预扣 ${((cents+1)//2)/100:.2f}（30 分钟）。\n"
+        prompt.setText(f"1 × RTX 5090（32 GB） · {quote['region']}\n"
+                       f"报价：${cents/100:.2f}/小时，钱包需至少 ${quote['hold']/100:.2f}。\n"
                        f"可用数量：{quote['stock']}。按用时计费，终止才释放 GPU。\n"
-                       "仅为这台实例新建专用 SSH 密钥；不充值、不订月付、不购买持久卷。")
-        consent = QtWidgets.QCheckBox("我已确认 Packet 账户级 SSH 公钥列表为空")
-        prompt.setCheckBox(consent)
+                       "不会安装账户级公钥或购买存储。开机后可复制新生成的公钥，通过网页终端仅添加到这个实例。")
         prompt.setStandardButtons(QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.Cancel)
         proceed = prompt.button(QtWidgets.QMessageBox.StandardButton.Yes)
         proceed.setText("确认开机")
-        proceed.setEnabled(False)
-        consent.toggled.connect(proceed.setEnabled)
         prompt.setDefaultButton(QtWidgets.QMessageBox.StandardButton.Cancel)
-        if prompt.exec() == QtWidgets.QMessageBox.StandardButton.Yes and consent.isChecked():
-            self._submit("boot", profile={"quote": quote, "confirmed_no_account_keys": True})
+        if prompt.exec() == QtWidgets.QMessageBox.StandardButton.Yes:
+            self._submit("boot", profile={"quote": quote, "confirmed": True})
+
+    def _copy_public(self):
+        identity = Path(self.plugin.dialog.identity.text())
+        try:
+            root = Path.home() / ".ssh" / "packet-video"
+            if identity.parent.resolve() != root.resolve() or not identity.name.startswith("assistant-5090-"):
+                raise ValueError
+            with identity.with_suffix(".pub").open("rb") as stream:
+                data = stream.read(512).decode("ascii")
+            line = public_line(data)
+        except (OSError, ValueError, RuntimeError):
+            self.status.setText("当前没有可复制的专用公钥；请先核对新实例。")
+            return
+        QtWidgets.QApplication.clipboard().setText(line)
+        self.status.setText("已复制公钥。请仅在该实例网页终端内把它加入 SSH 用户的 authorized_keys。")
 
     def _poll_boot(self):
         if self.polls_left <= 0:
@@ -369,6 +388,7 @@ class GpuPanel(QtWidgets.QWidget):
 
     def _result(self, data):
         if "offers" in data:
+            self.launch_block = data.get("launch_block") or data.get("instance_error") or data.get("quote_error") or ""
             self.offers.setRowCount(0)
             for offer in data["offers"]:
                 cents, vram, stock = offer["cents"], offer["vram"], offer["stock"]
@@ -379,13 +399,16 @@ class GpuPanel(QtWidgets.QWidget):
             for row in data["instances"]:
                 self._row(self.instances, (row["id"], row["name"], row["gpu"], row["status"])).setData(
                     QtCore.Qt.ItemDataRole.UserRole, row)
-            self.status.setText("库存与实例已刷新；实际收费以 Packet 控制台为准。")
-            old = (self.pool.currentData() or {}).get("pool")
+            errors = [f"{label}：{data[key]}" for key, label in (("instance_error", "实例列表"), ("quote_error", "5090 报价"))
+                      if data.get(key)]
+            self.status.setText("；".join(errors) or self.launch_block or "库存与实例已刷新；实际收费以 Packet 控制台为准。")
+            previous = self.pool.currentData() or {}
+            old = (previous.get("product"), previous.get("region_id")) if previous else None
             self.pool.clear()
             for quote in data.get("quotes", ()):
                 self.pool.addItem(
-                    f"5090 · {quote['region']} #{quote['pool']} · ${quote['cents']/100:.2f}/小时 · 余 {quote['stock']}", quote)
-                if quote["pool"] == old:
+                    f"5090 · {quote['region']} · ${quote['cents']/100:.2f}/小时 · 余 {quote['stock']}", quote)
+                if (quote["product"], quote["region_id"]) == old:
                     self.pool.setCurrentIndex(self.pool.count() - 1)
             if self.pool.count() == 0:
                 self.pool.addItem("暂未返回可核对的 RTX 5090 32 GB 报价", None)
@@ -399,7 +422,7 @@ class GpuPanel(QtWidgets.QWidget):
                     self.plugin.dialog.use_launched_ssh(data["launched_ssh"])
                     self.launch_file.unlink(missing_ok=True)
                     self.polls_left = 0
-                    self.status.setText("新 5090 已运行，SSH 地址和专用私钥路径已填入。首连仍需核对主机指纹。")
+                    self.status.setText("新 5090 已运行，SSH 已填入。点「复制专用公钥」，仅在本实例网页终端安装，再核对主机指纹。")
                 except (OSError, ValueError, RuntimeError):
                     self.status.setText("新实例已运行，但本机连接设置无法保存；请保留开机核对记录。")
                     self.polls_left = 0

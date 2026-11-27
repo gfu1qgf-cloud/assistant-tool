@@ -112,13 +112,14 @@ class WorkflowTests(unittest.TestCase):
 class GpuTests(unittest.TestCase):
     def test_read_only_refresh_and_terminal_request_rest_contract(self):
         key = "pk_" + "live_" + "sample_that_is_not_real"
-        config = {"products": [{"name": "RTX 5090", "vramGb": 32, "pricePerHourCents": 36, "totalAvailableGpus": 0}]}
-        inst = {"instances": [{"id": 184, "name": "test", "status": "running", "gpu": {"model": "RTX 5090"}}]}
-        with patch.object(gpu, "_request", side_effect=[config, inst, {"connection": {
-                "ssh_command": "ssh -p 30122 ubuntu@node.example", "password": "not-for-ui"}}, {}]) as request:
+        config = {"products": [], "regions": [], "sshKeys": []}
+        inst = {"instances": [{"id": "184", "name": "test", "state": "running", "product_id": "prod_rtx5090"}]}
+        with patch.object(gpu, "_request", side_effect=[inst, config, {
+                "ip": "node.example", "port": 30122, "username": "ubuntu", "password": "not-for-ui"}, {}]) as request:
             status = gpu.management_job("refresh", key, {}, FakeContext())
-            self.assertEqual(status["offers"][0], {"name": "RTX 5090", "vram": 32, "cents": 36, "stock": 0})
+            self.assertEqual(status["offers"], [])
             self.assertEqual(status["instances"][0]["id"], "184")
+            self.assertEqual(status["instances"][0]["status"], "running")
             self.assertEqual(gpu.management_job("ssh", key, {"id": 184}, FakeContext()),
                              {"ssh": {"host": "node.example", "user": "ubuntu", "port": 30122}})
             self.assertEqual(gpu.management_job("terminate", key, {"id": "184"}, FakeContext()), {"requested": "184"})
@@ -126,6 +127,31 @@ class GpuTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gpu.management_job("terminate", key, {"id": "../x"}, FakeContext())
             self.assertEqual(request.call_count, 4)
+
+    def test_retired_offer_does_not_disable_running_instance_list(self):
+        key = LaunchTests.fake_key
+        listed = {"instances": [{"id": "184", "name": "one", "state": "running", "product_id": "prod_rtx5090"}]}
+        with patch.object(gpu, "_request", side_effect=[listed, RuntimeError("retired 410")]):
+            result = gpu.management_job("refresh", key, {}, FakeContext())
+        self.assertEqual(result["instances"][0]["id"], "184")
+        self.assertEqual(result["quote_error"], "retired 410")
+        self.assertFalse(result["quotes"])
+
+    def test_wire_get_post_and_empty_accepted_delete(self):
+        mock = Mock()
+        @contextmanager
+        def response(status, data):
+            yield SimpleNamespace(status=status, read=lambda _: data)
+        mock.getresponse.side_effect = [response(201, b'{"id":"pod_33"}'), response(202, b""), response(410, b"{}")]
+        with patch.object(gpu, "HTTPSConnection", return_value=mock):
+            value = gpu._request(LaunchTests.fake_key, "/instances", method="POST", payload={"product_id": "p"},
+                                 idempotency_key="test-id")
+            self.assertEqual(value["id"], "pod_33")
+            self.assertEqual(mock.request.call_args.args[:2], ("POST", "/api/v2/instances"))
+            self.assertEqual(mock.request.call_args.kwargs["headers"]["Idempotency-Key"], "test-id")
+            self.assertEqual(gpu._request(LaunchTests.fake_key, "/instances/pod_33", method="DELETE"), {})
+            with self.assertRaisesRegex(RuntimeError, "刷新无效"):
+                gpu._request(LaunchTests.fake_key, "/instances/launch-options")
 
     def test_ssh_response_is_parsed_not_executed(self):
         self.assertEqual(gpu.parse_ssh("ssh ubuntu@node.example -p 30122")["port"], 30122)
@@ -138,23 +164,26 @@ class LaunchTests(unittest.TestCase):
     fake_key = "pk_" + "live_" + "sample_for_launch_tests"
 
     def setUp(self):
+        product = {"id": "prod_rtx5090", "name": "RTX 5090", "vramGb": 32, "pricePerHourCents": 36,
+                   "minimumCents": 18, "billingType": "hourly", "serviceId": "svc5090", "gpuCount": 1,
+                   "available": None, "preorder": False}
         self.raw = {
             "products": [
-                {"name": "RTX 5090", "vramGb": 32, "pricePerHourCents": 36, "totalAvailableGpus": 3, "poolIds": [43, 44]},
-                {"name": "RTX 4090", "vramGb": 24, "pricePerHourCents": 20, "totalAvailableGpus": 80, "poolIds": [99]},
+                product,
+                {**product, "id": "monthly", "billingType": "monthly"},
+                {**product, "name": "RTX 4090", "id": "other"},
             ],
-            "pools": [
-                {"id": "43", "available_gpus": 2, "region": "US West"},
-                {"id": "44", "available_gpus": 0, "region": "US East"},
-                {"id": 99, "available_gpus": 80, "region": "US West"},
-            ],
+            "regions": [{"id": 43, "name": "US West"}, {"id": 44, "name": "US East"}], "sshKeys": [],
         }
+        self.stock = {"compatibleServiceIds": ["svc5090"], "freeSlots": {"svc5090": {"43": 2, "44": 0}},
+                      "checkFailed": False}
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.journal = ApplicationStorage(directory).for_plugin("packet_video").file("launch-pending.json")
         self.identity = str(Path(directory) / "private-mock")
         blob = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + bytes(range(32))
         self.public = "ssh-ed25519 " + base64.b64encode(blob).decode() + " disposable-comment"
-        self.payload = {"confirmed_no_account_keys": True, "quote": launch.quotes(self.raw)[0]}
+        _, self.quotes = launch.inventory_5090(self.fake_key, Mock(side_effect=[self.raw, self.stock]))
+        self.payload = {"confirmed": True, "quote": self.quotes[0]}
         self.get_key = self.enterContext(patch.object(launch, "_pod_key", return_value=(self.identity, self.public)))
         self.request = self.enterContext(patch.object(launch, "_request"))
 
@@ -162,59 +191,70 @@ class LaunchTests(unittest.TestCase):
         return launch.boot_5090(self.fake_key, payload or self.payload, FakeContext(), self.journal)
 
     def test_strict_5090_quotes_and_no_launch_without_confirmation(self):
-        self.assertEqual([item["pool"] for item in launch.quotes(self.raw)], [43, 44])
-        self.assertEqual([item["stock"] for item in launch.quotes(self.raw)], [2, 0])
-        with self.assertRaisesRegex(ValueError, "账户级"):
-            self.boot({**self.payload, "confirmed_no_account_keys": False})
+        self.assertEqual([item["region_id"] for item in self.quotes], [43, 44])
+        self.assertEqual([item["stock"] for item in self.quotes], [2, 0])
+        with self.assertRaisesRegex(ValueError, "未确认"):
+            self.boot({**self.payload, "confirmed": False})
         self.request.assert_not_called()
         self.get_key.assert_not_called()
 
+    def test_cannot_launch_if_account_keys_exist_or_stock_check_is_incomplete(self):
+        self.raw["sshKeys"] = [{"id": "existing"}]
+        self.request.side_effect = [{"instances": []}, self.raw, self.stock]
+        with self.assertRaisesRegex(RuntimeError, "SSH 公钥列表"):
+            self.boot()
+        self.raw["sshKeys"] = []
+        self.request.side_effect = [{"instances": []}, self.raw, {**self.stock, "checkFailed": True}]
+        with self.assertRaisesRegex(RuntimeError, "库存检查不完整"):
+            self.boot()
+        self.assertTrue(all(not x.kwargs for x in self.request.call_args_list))
+
     def test_price_change_or_missing_stock_never_posts(self):
         self.raw["products"][0]["pricePerHourCents"] = 55
-        self.request.side_effect = [{"instances": []}, self.raw]
+        self.request.side_effect = [{"instances": []}, self.raw, self.stock]
         with self.assertRaisesRegex(RuntimeError, "费率已变化"):
             self.boot()
-        self.assertEqual([call.args[1] for call in self.request.call_args_list], ["/instances", "/launch-options"])
+        self.assertEqual([call.args[1] for call in self.request.call_args_list],
+                         ["/instances", "/instances/launch-options", "/instances/category-check?serviceId=svc5090"])
         self.assertFalse(self.journal.exists())
         self.get_key.assert_not_called()
 
     def test_launch_one_paid_request_without_private_key_or_alternate_card(self):
-        self.request.side_effect = [{"instances": []}, self.raw, {"instance_id": 405}]
+        self.request.side_effect = [{"instances": []}, self.raw, self.stock, {"id": "405"}]
         result = self.boot()["booted"]
         self.assertEqual(result["id"], "405")
         self.assertEqual(self.journal.read_json(), result)
         payload = self.request.call_args.kwargs["payload"]
         self.assertEqual(self.request.call_args.kwargs["method"], "POST")
-        self.assertEqual(payload["pool_id"], "43")
-        self.assertEqual(payload["vgpus"], 1)
-        self.assertEqual(set(payload), {"pool_id", "name", "vgpus", "startup_script"})
-        self.assertIn(self.public.split()[1], payload["startup_script"])
+        self.assertEqual(payload, {"region_id": 43, "product_id": "prod_rtx5090", "name": result["name"],
+                                   "ssh_key_ids": [], "shared_volume_ids": []})
+        self.assertEqual(self.request.call_args.kwargs["idempotency_key"], result["idempotency_key"])
         self.assertNotIn(self.identity, str(payload))
         self.assertNotIn(self.fake_key, str(payload))
         with self.assertRaisesRegex(RuntimeError, "上一笔"):
             self.boot()
-        self.assertEqual(self.request.call_count, 3)
+        self.assertEqual(self.request.call_count, 4)
 
     def test_lost_post_reply_retains_request_and_reconciles_by_name(self):
-        self.request.side_effect = [{"instances": []}, self.raw, RuntimeError("simulated timeout")]
+        self.request.side_effect = [{"instances": []}, self.raw, self.stock, RuntimeError("simulated timeout")]
         with self.assertRaisesRegex(RuntimeError, "timeout"):
             self.boot()
         saved = self.journal.read_json()
         self.assertIsNone(saved["id"])
-        self.assertEqual(launch.reconcile([{"name": saved["name"], "id": "223"}], saved)["id"], "223")
-        self.assertIsNone(launch.reconcile([{"name": "unrelated", "id": "223"}], saved))
+        self.assertEqual(launch.reconcile([{"request_name": saved["name"], "id": "223"}], saved)["id"], "223")
+        self.assertIsNone(launch.reconcile([{"request_name": "unrelated", "id": "223"}], saved))
         with self.assertRaisesRegex(RuntimeError, "上一笔"):
             self.boot()
-        self.assertEqual(self.request.call_count, 3)
+        self.assertEqual(self.request.call_count, 4)
 
     def test_definite_provider_rejection_allows_a_new_confirmation(self):
-        self.request.side_effect = [{"instances": []}, self.raw, gpu.PacketRejected("simulated 402")]
+        self.request.side_effect = [{"instances": []}, self.raw, self.stock, gpu.PacketRejected("simulated 402")]
         with self.assertRaises(gpu.PacketRejected):
             self.boot()
         self.assertFalse(self.journal.exists())
 
     def test_parallel_launch_cannot_overwrite_reserved_receipt_or_submit(self):
-        self.request.side_effect = [{"instances": []}, self.raw]
+        self.request.side_effect = [{"instances": []}, self.raw, self.stock]
         existing = {"id": None, "name": "assistant-5090-" + "b" * 20, "identity": self.identity}
         def overlapping_launch(_name):
             self.journal.write_json(existing)
@@ -223,12 +263,12 @@ class LaunchTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "另一处"):
             self.boot()
         self.assertEqual(self.journal.read_json(), existing)
-        self.assertEqual(self.request.call_count, 2)
+        self.assertEqual(self.request.call_count, 3)
 
     def test_malformed_public_key_refused_and_comments_not_interpolated(self):
         with self.assertRaises(ValueError):
-            launch._startup_script("ssh-ed25519 not-the-key")
-        self.assertNotIn("untrusted comment", launch._startup_script(self.public + " untrusted comment"))
+            launch.public_line("ssh-ed25519 not-the-key")
+        self.assertNotIn("untrusted comment", launch.public_line(self.public + " untrusted comment"))
 
 
 class OpenSSHKeyTests(unittest.TestCase):
@@ -238,7 +278,7 @@ class OpenSSHKeyTests(unittest.TestCase):
             identity, public = launch._pod_key("assistant-5090-test")
             self.assertTrue(Path(identity).is_file())
             self.assertEqual(Path(identity).with_suffix(".pub").read_text(encoding="ascii"), public)
-            self.assertIn(public.split()[1], launch._startup_script(public))
+            self.assertIn(public.split()[1], launch.public_line(public))
 
 
 class IdleReleaseTests(unittest.TestCase):
@@ -403,7 +443,7 @@ class PacketDialogTests(unittest.TestCase):
             self.assertEqual(dialog.seconds.value(), 6)
             self.assertFalse(dialog.gpu.boot.isEnabled())
             dialog.gpu._result({"offers": [], "instances": [], "quotes": [
-                {"pool": 43, "region": "US West", "stock": 1, "cents": 36},
+                {"product": "p", "region_id": 43, "region": "US West", "stock": 1, "cents": 36, "hold": 18},
             ]})
             self.assertTrue(dialog.gpu.boot.isEnabled())
             self.assertIn("0.36", dialog.gpu.pool.currentText())
