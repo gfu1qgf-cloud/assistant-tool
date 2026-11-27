@@ -1,16 +1,21 @@
+import time
+
 from qt_compat import QtCore, QtGui, QtWidgets
 from model.AIProviderKeys import _dpapi
 from .gpu import HOST, NON_TERMINABLE, check_key, management_job
+from .idle_release import IdleRelease, release_if_idle
 
 
 class GpuPanel(QtWidgets.QWidget):
     def __init__(self, plugin):
         super().__init__()
         self.plugin, self.handle = plugin, None
+        self.policy = None
+        self.action = None
         self.keyfile = plugin.context.storage.file("management-key.dpapi")
         layout = QtWidgets.QVBoxLayout(self)
-        note = QtWidgets.QLabel("GPU 管理 Key 仅用于 Packet 的普通按需实例。查实时库存、小时价和实例，可填入 SSH 地址或明确终止。"
-                                "创建实例请在控制台确认价格及单实例公钥选项；插件不会自动添加账户级公钥或开机。")
+        note = QtWidgets.QLabel("按 Packet 控制台文档，普通 Pod 点 Stop 仍计 GPU 费，Terminate 才释放 GPU 并清空临时盘。"
+                                "持久卷独立计费；插件不代开实例、不购买或删除持久卷。")
         note.setWordWrap(True)
         layout.addWidget(note)
         key_row = QtWidgets.QHBoxLayout()
@@ -19,6 +24,7 @@ class GpuPanel(QtWidgets.QWidget):
         self.key.setEchoMode(QtWidgets.QLineEdit.EchoMode.Password)
         self.key.setPlaceholderText("GPU 管理 Key（默认只在本次运行使用）")
         self.key.setMaxLength(220)
+        self.key.textChanged.connect(self._key_changed)
         key_row.addWidget(self.key, 1)
         self.save = QtWidgets.QPushButton("加密记住")
         self.save.clicked.connect(self._save)
@@ -47,6 +53,27 @@ class GpuPanel(QtWidgets.QWidget):
         self.terminate = QtWidgets.QPushButton("终止所选实例…")
         self.terminate.clicked.connect(self._terminate)
         buttons.addWidget(self.terminate)
+        idle_row = QtWidgets.QHBoxLayout()
+        layout.addLayout(idle_row)
+        self.idle_minutes = QtWidgets.QSpinBox()
+        self.idle_minutes.setRange(2, 180)
+        self.idle_minutes.setValue(10)
+        self.idle_minutes.setSuffix(" 分钟")
+        idle_row.addWidget(self.idle_minutes)
+        self.arm = QtWidgets.QPushButton("为所选实例启用空闲释放…")
+        self.arm.clicked.connect(self._arm)
+        idle_row.addWidget(self.arm)
+        self.disarm = QtWidgets.QPushButton("取消空闲释放")
+        self.disarm.clicked.connect(self.stop_policy)
+        idle_row.addWidget(self.disarm)
+        idle_row.addStretch()
+        self.release_status = QtWidgets.QLabel("默认关闭；只在本程序运行期间管理一台明确指定的实例。")
+        self.release_status.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        self.release_status.setWordWrap(True)
+        layout.addWidget(self.release_status)
+        self.idle_timer = QtCore.QTimer(self)
+        self.idle_timer.setInterval(5000)
+        self.idle_timer.timeout.connect(self._idle_tick)
         self.status = QtWidgets.QLabel("只读查询不会启动实例。")
         self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
@@ -104,6 +131,75 @@ class GpuPanel(QtWidgets.QWidget):
         self.ssh.setEnabled(active and bool(row))
         self.terminate.setEnabled(active and self.plugin.task is None and bool(
             row and row["status"] != "—" and row["status"] not in NON_TERMINABLE))
+        self.arm.setEnabled(active and self.plugin.task is None and bool(row and row["status"] in {"running", "active"}))
+        self.disarm.setEnabled(self.policy is not None)
+        self.idle_minutes.setEnabled(self.policy is None and active)
+
+    def _key_changed(self, _):
+        if self.policy is not None:
+            self._disarm("管理 Key 已变更，原空闲释放授权已取消。")
+
+    def _disarm(self, message):
+        self.policy = None
+        self.idle_timer.stop()
+        self.release_status.setText(message)
+        self.update_buttons()
+
+    def stop_policy(self):
+        if self.action == "idle_terminate" and self.handle is not None:
+            self.handle.manager.cancel(self.handle.task_id)
+            self._disarm("已停止自动释放等待；若终止请求已发出，请刷新确认，无法撤回。")
+        elif self.policy is not None:
+            self._disarm("已取消自动释放。")
+
+    def note_video_activity(self):
+        if self.policy is not None:
+            self.policy.idle_since = None
+
+    def _arm(self):
+        row = self._selected()
+        if self.busy or self.plugin.task is not None or not row or row["status"] not in {"running", "active"}:
+            return
+        try:
+            check_key(self.key.text().strip())
+            profile = self.plugin.dialog._profile()
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.release_status.setText(str(exc))
+            return
+        identifier, minutes = row["id"], self.idle_minutes.value()
+        answer = QtWidgets.QMessageBox.question(
+            self, "允许空闲时释放这一台 GPU",
+            f"允许插件在空闲 {minutes} 分钟后终止实例 {identifier}（{profile['host']}）？\n\n"
+            "请确认这是本插件独占的按小时实例，且没有其他程序使用或需要保留的临时盘文件。"
+            "本插件有未下载成片或远端 ComfyUI 队列非空时不会终止；临时盘会被删除，持久卷不会删除。"
+            "退出本程序后此授权失效；不会自动续租。",
+            QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+            QtWidgets.QMessageBox.StandardButton.No)
+        if answer == QtWidgets.QMessageBox.StandardButton.Yes:
+            self.policy = IdleRelease(identifier, profile, minutes * 60)
+            self.idle_timer.start()
+            self._idle_tick()
+            self.update_buttons()
+
+    def _idle_tick(self):
+        policy = self.policy
+        if policy is None:
+            return
+        if self.busy:
+            policy.remaining(blocked=True, now=time.monotonic())
+            return
+        try:
+            blocked = self.plugin.task is not None or self.plugin.receipt.exists()
+        except (OSError, ValueError, RuntimeError):
+            blocked = True
+        remaining = policy.remaining(blocked=blocked, now=time.monotonic())
+        if remaining is None:
+            self.release_status.setText(f"实例 {policy.identifier} · 有后台操作或未收取成片，暂停倒计时。")
+        elif remaining:
+            self.release_status.setText(f"实例 {policy.identifier} · {remaining // 60}:{remaining % 60:02d} 后复核并释放。")
+        else:
+            self.release_status.setText(f"实例 {policy.identifier} · 正在确认 SSH 归属和远端队列。")
+            self._submit("idle_terminate", policy.identifier, profile=policy.profile)
 
     def _ssh(self):
         if row := self._selected():
@@ -120,28 +216,43 @@ class GpuPanel(QtWidgets.QWidget):
                 QtWidgets.QMessageBox.StandardButton.No) == QtWidgets.QMessageBox.StandardButton.Yes:
             self._submit("terminate", row["id"])
 
-    def _submit(self, action, identifier=None):
+    def _submit(self, action, identifier=None, *, profile=None):
         if self.busy:
             return
         try:
             one_use = [check_key(self.key.text().strip())]
+            receipt = self.plugin.receipt if action == "idle_terminate" else None
             def runner(payload, ctx):
+                if action == "idle_terminate":
+                    return release_if_idle(one_use.pop(), payload, ctx, receipt)
                 return management_job(action, one_use.pop(), payload, ctx)
             self.handle = self.plugin.context.submit_background_task(
                 title={"refresh": "Packet.ai · 查询 GPU 库存", "ssh": "Packet.ai · 查询 SSH 地址",
-                       "terminate": "Packet.ai · 请求终止实例"}[action],
-                runner=runner, payload={"id": identifier}, kind="network", retryable=False)
+                       "terminate": "Packet.ai · 请求终止实例", "idle_terminate": "Packet.ai · 复核并尝试空闲释放"}[action],
+                runner=runner, payload={"id": identifier, "profile": profile}, kind="network", retryable=False)
+            self.action = action
             self.handle.completed.connect(self._result)
-            self.handle.failed.connect(self.status.setText)
+            if action == "idle_terminate":
+                self.handle.failed.connect(self._release_failed)
+            else:
+                self.handle.failed.connect(self.status.setText)
             self.handle.finished.connect(lambda: self._finished(one_use))
             self.status.setText("已加入后台任务。")
             self.plugin.dialog.refresh()
         except (OSError, RuntimeError, ValueError) as exc:
-            self.status.setText(str(exc))
+            if action == "idle_terminate":
+                self._release_failed(str(exc))
+            else:
+                self.status.setText(str(exc))
+
+    def _release_failed(self, message):
+        self._disarm("自动释放已解除，未确认 GPU 已停费。请刷新实例状态。")
+        self.status.setText(message)
+        self.plugin.context.notify("Packet.ai", "未确认 GPU 已停费，请刷新实例状态。")
 
     def _finished(self, one_use):
         one_use.clear()
-        self.handle = None
+        self.handle = self.action = None
         self.plugin.dialog.refresh()
 
     @staticmethod
@@ -172,5 +283,15 @@ class GpuPanel(QtWidgets.QWidget):
             dialog.ssh_port.setValue(data["ssh"]["port"])
             self.status.setText("已填入主机、用户名和端口；请在图生视频页选择本机私钥。")
         elif "requested" in data:
+            if self.policy and self.policy.identifier == data["requested"]:
+                self._disarm("终止请求已提交；请刷新或打开控制台确认停费。")
+                self.plugin.context.notify("Packet.ai", "自动释放请求已受理；请确认实例终止，避免继续计费。")
             self.status.setText(f"实例 {data['requested']} 的终止请求已受理。请刷新或在控制台确认计费已停止，再撤销临时 Key。")
             self.instances.setRowCount(0)
+        elif "released" in data:
+            self._disarm(f"已确认实例 {data['released']} 终止。持久卷如有保留，仍独立计费。")
+            self.plugin.context.notify("Packet.ai", "已确认实例终止；持久卷如有保留，仍独立计费。")
+            self.instances.setRowCount(0)
+        elif "held" in data and self.policy:
+            self.policy.remaining(blocked=True, now=time.monotonic())
+            self.release_status.setText(data["held"])

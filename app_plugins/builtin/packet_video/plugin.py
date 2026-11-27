@@ -44,6 +44,7 @@ class PacketVideoPlugin:
                  "resume": "Packet.ai · 继续收取成片"}[action]
         self.task = self.context.submit_background_task(title=title, runner=runner, payload=payload,
                                                         kind="network", resources=resources, retryable=False)
+        self.dialog.gpu.note_video_activity()
         self.task.progressChanged.connect(self.dialog.show_progress)
         self.task.completed.connect(self.dialog.show_result)
         self.task.failed.connect(self.dialog.show_error)
@@ -58,6 +59,7 @@ class PacketVideoPlugin:
         if self.task is not None or (self.dialog is not None and self.dialog.gpu.busy):
             return False
         if self.dialog is not None:
+            self.dialog.gpu.stop_policy()
             self.dialog.close()
             self.dialog.deleteLater()
             self.dialog = None

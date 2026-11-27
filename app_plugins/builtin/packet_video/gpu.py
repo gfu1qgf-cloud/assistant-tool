@@ -5,8 +5,8 @@ import re
 
 
 HOST = "dash.packet.ai"
-NON_TERMINABLE = {"terminated", "deleted", "cancelled", "un_subscribed",
-                  "stopping", "un_subscribing", "terminating"}
+RELEASED = {"terminated", "deleted", "cancelled", "canceled", "un_subscribed"}
+NON_TERMINABLE = RELEASED | {"stopping", "un_subscribing", "terminating"}
 
 
 def check_key(value):
@@ -117,6 +117,9 @@ def management_job(action, key, payload, ctx):
         info = data.get("connection") if isinstance(data, dict) else None
         # Never return the remote login password, even if the provider includes one.
         return {"ssh": parse_ssh(info.get("ssh_command") if isinstance(info, dict) else None)}
+    if action == "inspect":
+        row = next((row for row in instances(_request(key, "/instances")) if row["id"] == identifier), None)
+        return {"instance": row}
     if action == "terminate":
         ctx.check_canceled()
         _request(key, f"/instances/{identifier}", method="DELETE")

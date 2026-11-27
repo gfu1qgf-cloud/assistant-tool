@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from app_plugins.builtin.packet_video import client, gpu, jobs, workflow
+from app_plugins.builtin.packet_video import idle_release
 from app_plugins.builtin.packet_video.plugin import PacketVideoPlugin
 from model.AppDataStorage import ApplicationStorage
 from model.SensitiveData import redact_sensitive_text
@@ -128,6 +129,71 @@ class GpuTests(unittest.TestCase):
         self.assertEqual(gpu.parse_ssh("ssh ubuntu@node.example")["port"], 22)
         with self.assertRaises(RuntimeError):
             gpu.parse_ssh("ssh ubuntu@node.example -p 30122 ; unexpected")
+
+
+class IdleReleaseTests(unittest.TestCase):
+    def setUp(self):
+        self.profile = {"host": "pod.example", "user": "ubuntu", "ssh_port": 30125}
+        self.payload = {"id": "107", "profile": self.profile}
+        self.ssh = {"host": "pod.example", "user": "ubuntu", "port": 30125}
+        self.running = {"instance": {"id": "107", "status": "running"}}
+        self.empty = {"queue_running": [], "queue_pending": []}
+        self.receipt = Mock()
+        self.receipt.exists.return_value = False
+        self.service = Mock()
+        self.service.read_json.return_value = self.empty
+        @contextmanager
+        def tunnel(_profile, _ctx):
+            yield self.service, {}
+        self.enterContext(patch.object(idle_release, "tunnel", tunnel))
+        self.enterContext(patch.object(idle_release.time, "sleep"))
+        self.manage = self.enterContext(patch.object(idle_release, "management_job"))
+
+    def run_release(self):
+        return idle_release.release_if_idle("simulated", self.payload, FakeContext(), self.receipt)
+
+    def test_pending_receipt_prevents_release_and_countdown_starts_after_work(self):
+        timer = idle_release.IdleRelease("107", self.profile, 10)
+        self.assertEqual(timer.remaining(blocked=False, now=0), 10)
+        self.assertEqual(timer.remaining(blocked=False, now=9), 1)
+        self.assertIsNone(timer.remaining(blocked=True, now=12))
+        self.assertEqual(timer.remaining(blocked=False, now=20), 10)
+        self.assertEqual(timer.remaining(blocked=False, now=31), 0)
+        self.receipt.exists.return_value = True
+        self.assertIn("held", self.run_release())
+        self.manage.assert_not_called()
+
+    def test_busy_or_unknown_queue_or_changed_endpoint_never_terminates(self):
+        self.manage.side_effect = [self.running, {"ssh": self.ssh}]
+        self.service.read_json.side_effect = [self.empty, {"queue_running": [["different job"]], "queue_pending": []}]
+        self.assertIn("held", self.run_release())
+        self.assertEqual([c.args[0] for c in self.manage.call_args_list], ["inspect", "ssh"])
+        self.manage.side_effect = [self.running, {"ssh": {**self.ssh, "port": 30124}}]
+        with self.assertRaisesRegex(RuntimeError, "SSH 地址"):
+            self.run_release()
+        self.manage.side_effect = [self.running, {"ssh": self.ssh}]
+        self.service.read_json.side_effect = None
+        self.service.read_json.return_value = {}
+        with self.assertRaisesRegex(RuntimeError, "队列状态"):
+            self.run_release()
+        self.assertNotIn("terminate", [c.args[0] for c in self.manage.call_args_list])
+
+    def test_single_terminate_only_after_both_checks_and_distinguishes_acceptance(self):
+        pending = {"instance": {"id": "107", "status": "terminating"}}
+        self.manage.side_effect = [self.running, {"ssh": self.ssh}, {"requested": "107"}, pending, pending, pending]
+        self.assertEqual(self.run_release(), {"requested": "107"})
+        self.assertEqual([c.args[0] for c in self.manage.call_args_list],
+                         ["inspect", "ssh", "terminate", "inspect", "inspect", "inspect"])
+        self.assertEqual(self.service.read_json.call_count, 2)
+        self.manage.side_effect = [self.running, {"ssh": self.ssh}, {"requested": "107"},
+                                   {"instance": {"id": "107", "status": "terminated"}}]
+        self.assertEqual(self.run_release(), {"released": "107"})
+
+    def test_stopped_is_not_mistaken_for_released(self):
+        self.manage.return_value = {"instance": {"id": "107", "status": "stopped"}}
+        with self.assertRaisesRegex(RuntimeError, "不是运行中"):
+            self.run_release()
+        self.assertEqual([c.args[0] for c in self.manage.call_args_list], ["inspect"])
 
 
 class JobIntegrationTests(unittest.TestCase):
