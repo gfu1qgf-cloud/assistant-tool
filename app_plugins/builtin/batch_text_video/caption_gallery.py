@@ -1,13 +1,16 @@
 """Local style thumbnails from the existing subtitle renderer; no model/network."""
 from qt_compat import QtCore, QtGui, QtWidgets
-from .caption_modern_presets import PRESETS
+from .caption_heygen_presets import CATEGORY as HEYGEN_CATEGORY, PRESETS as HEYGEN_PRESETS
+from .caption_modern_presets import PRESETS as MODERN_PRESETS
 from .caption_styles import preset_choices, apply_style
+
+GALLERY_PRESETS = {**MODERN_PRESETS, **HEYGEN_PRESETS}
 
 def sample(preset, width=440, height=248):
     from .captions import new_caption
     from .layers import normalize_layers
     layer = apply_style(new_caption(), preset, reset_layout=True)
-    text, time = PRESETS.get(preset, {}).get('sample', ('Božia láska dáva nádej', None))
+    text, time = GALLERY_PRESETS.get(preset, {}).get('sample', ('Božia láska dáva nádej', None))
     layer.update(text=text, x=50, y=50, width=94, height=90)
     layer = normalize_layers([layer])[0]
     from .caption_style_render import render_design
@@ -31,7 +34,14 @@ class CaptionGallery(QtWidgets.QDialog):
         self.search.textChanged.connect(self.filter)
         filters=QtWidgets.QHBoxLayout();filters.addWidget(self.search,1)
         self.families=QtWidgets.QComboBox()
-        for name,key in [('全部样式','all'),(f'常用字幕 · {len(PRESETS)}款','new'),('原有样式','legacy')]+[(name,name) for name in dict.fromkeys(value['category'] for value in PRESETS.values())]:
+        families = [
+            ('全部样式', 'all'),
+            (f'HeyGen 风格 · {len(HEYGEN_PRESETS)}款', HEYGEN_CATEGORY),
+            (f'常用字幕 · {len(MODERN_PRESETS)}款', 'new'),
+            ('原有样式', 'legacy'),
+        ]
+        families.extend((name, name) for name in dict.fromkeys(v['category'] for v in MODERN_PRESETS.values()))
+        for name, key in families:
             self.families.addItem(name,key)
         self.families.currentIndexChanged.connect(lambda _index:self.filter(self.search.text()))
         filters.addWidget(self.families);layout.addLayout(filters)
@@ -53,7 +63,7 @@ class CaptionGallery(QtWidgets.QDialog):
             item = QtWidgets.QListWidgetItem(name)
             item.setSizeHint(QtCore.QSize(246, 164))
             item.setData(QtCore.Qt.ItemDataRole.UserRole, key)
-            item.setData(int(QtCore.Qt.ItemDataRole.UserRole)+1,PRESETS.get(key,{}).get('category','legacy'))
+            item.setData(int(QtCore.Qt.ItemDataRole.UserRole)+1,GALLERY_PRESETS.get(key,{}).get('category','legacy'))
             item.setToolTip(name)
             self.list.addItem(item)
             self.pending.append((item, key))
@@ -86,15 +96,24 @@ class CaptionGallery(QtWidgets.QDialog):
             item.setToolTip(item.text() + "\n样式示意无法生成：" + str(error))
             item.setText(item.text() + "（需调整）")
     def filter(self, text):
+        family = self.families.currentData()
+        query = text.casefold()
+        first = None
         for index in range(self.list.count()):
             item = self.list.item(index)
-            group=item.data(int(QtCore.Qt.ItemDataRole.UserRole)+1)
-            family=self.families.currentData()
-            allowed=family=='all' or (family=='new' and group!='legacy') or family==group
-            item.setHidden(not allowed or text.casefold() not in item.text().casefold())
+            group = item.data(int(QtCore.Qt.ItemDataRole.UserRole)+1)
+            key = item.data(QtCore.Qt.ItemDataRole.UserRole)
+            allowed = family == 'all' or family == group or (family == 'new' and key in MODERN_PRESETS)
+            visible = allowed and query in item.text().casefold()
+            item.setHidden(not visible)
+            if visible and first is None:
+                first = item
+        current = self.list.currentItem()
+        if current is None or current.isHidden():
+            self.list.setCurrentItem(first)
         self.schedule()
     def accept(self):
         item = self.list.currentItem()
-        if not item: return
+        if not item or item.isHidden(): return
         self.selected = item.data(QtCore.Qt.ItemDataRole.UserRole)
         super().accept()

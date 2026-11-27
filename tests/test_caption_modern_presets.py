@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from qt_compat import QtCore, QtGui, QtWidgets, QtTest
+from app_plugins.builtin.batch_text_video.caption_heygen_presets import PRESETS as HEYGEN_PRESETS
 from app_plugins.builtin.batch_text_video.caption_modern_presets import PRESETS
 from app_plugins.builtin.batch_text_video.caption_styles import apply_style, effects, preset_choices, description
 from app_plugins.builtin.batch_text_video.caption_keywords import matches
@@ -31,7 +32,7 @@ class ModernCaptionTests(unittest.TestCase):
 
     def test_distinct_presets_register_and_retain_user_geometry_and_rhythm(self):
         self.assertEqual(len(PRESETS),21)
-        self.assertEqual(len(preset_choices())+2,89)
+        self.assertEqual(len(preset_choices()) + 2, 89 + len(HEYGEN_PRESETS))
         self.assertGreaterEqual(len({v['category'] for v in PRESETS.values()}),10)
         signatures=set()
         source=self.layer('appear',x=35,y=40,width=72,height=60,caption_words=7,caption_per_line=3)
