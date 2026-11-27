@@ -679,8 +679,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             self.status.setText("已有生成或导入操作，请稍后再试。")
             return False
         from .task_text_ui import TaskTextImportDialog
-        self.edit_timer.stop()
-        if not self.persist():
+        if not self.persist_editor():
             return False
         dialog = TaskTextImportDialog(path=path,records=records,parent=self,selection_keys=selection_keys)
         self.text_import_dialog = dialog
@@ -695,9 +694,11 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             window = getattr(self.context, "parent_widget", None)
             project = getattr(window, "loaded_project_dir", None)
             date_edit = getattr(window, "dateEdit", None)
-            for entry in dialog.entries:
-                if project and date_edit is not None and Path(entry["task_dir"]).parent.parent.resolve() == Path(project).resolve():
-                    entry["task_year"] = date_edit.date().year()
+            if project and date_edit is not None:
+                project_root, year = Path(project).resolve(), date_edit.date().year()
+                for entry in dialog.entries:
+                    if Path(entry["task_dir"]).parent.parent == project_root:
+                        entry["task_year"] = year
             added,updated = merge_copies(self.state,dialog.entries,sheet=True)
             refresh_task_names(self.state)
             voices = sum(bool(entry.get("voice_path")) for entry in dialog.entries)
@@ -708,14 +709,18 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             current = next((job for job in self.state["copy_pool"] if job["id"] == self.current_copy_id),None)
             if current:
                 self._show_job({**current, "path":self.copy_preview_path(current)})
-            if not self.persist():
+            if not self.persist_editor():
                 return False
-            self.refresh_tables()
+            self.refresh_pools()
+            from .pool_order_ui import refresh as refresh_order
+            refresh_order(self)
             self.tabs.setCurrentWidget(self.resources)
             self.resources.setCurrentWidget(self.copy_pool)
             if self.copy_pool.rowCount():
-                self.copy_pool.setCurrentCell(0,0)
+                with QtCore.QSignalBlocker(self.copy_pool):
+                    self.copy_pool.setCurrentCell(0,0)
                 self.select_copy(0)
+            self.refresh_navigation()
             self.status.setText(f"文案池新增{added}条、更新{updated}条；附带人声{voices}条、字幕{subtitles}条。"
                                 "在“批量→搭配资源”中与视频配对；字幕控件可直接使用任务时间戳，成品仍放入任务目录。"
                                 + (f" 有{ambiguous}条人声无法唯一匹配，未自动选择，请手动指定。" if ambiguous else ""))

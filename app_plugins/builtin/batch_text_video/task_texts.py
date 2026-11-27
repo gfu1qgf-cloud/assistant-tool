@@ -1,23 +1,66 @@
 """Read task-table copy without editing the registration workbook."""
+import copy
+from functools import lru_cache
+import json
 from pathlib import Path
+import re
+
 from .matching import folder_entry, file_identity
 
+_MARKED_HEADING = re.compile(
+    r'^(?:#{1,6}\s+|(?:标题|title|título|titre|nadpis|názov|titolo)\s*[:：]\s*)(.+)$',
+    re.IGNORECASE,
+)
+_END_SENTENCE = re.compile(r'[。！？…]+|[!?]+|\.+(?=[”’»」』）)"\]]*(?:\s|$))')
+_CLOSING_QUOTES = frozenset('”’»」』）)"]')
+_ABBREVIATIONS = frozenset(('mr', 'mrs', 'ms', 'dr', 'prof', 'st', 'sv', 'vs', 'etc', 'napr', 'např'))
 
-def split_title_body(value, *, no_title=False):
-    if type(no_title) is not bool: raise ValueError('无标题选项无效。')
-    text = str(value or "").replace("\r\n","\n").replace("\r","\n")
-    if no_title:
+
+def _first_sentence(body):
+    paragraph = re.split(r'\n[ \t]*\n', body, maxsplit=1)[0]
+    for stop in _END_SENTENCE.finditer(paragraph):
+        if stop.group() == '.':
+            before = paragraph[:stop.start()]
+            word = re.search(r'[^\W_]+$', before)
+            if word and (word[0].casefold() in _ABBREVIATIONS or
+                         len(word[0]) == 1 and word[0].isalpha() or
+                         before.strip().isdigit()):
+                continue
+        end = stop.end()
+        while end < len(paragraph) and paragraph[end] in _CLOSING_QUOTES:
+            end += 1
+        return ' '.join(paragraph[:end].split())
+    return paragraph.partition('\n')[0].strip()
+
+
+def split_title_body(value, *, no_title=False, automatic=False):
+    if type(no_title) is not bool or type(automatic) is not bool or no_title and automatic:
+        raise ValueError('标题识别选项无效。')
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    if no_title or automatic:
         body = text.strip().lstrip('\ufeff').strip()
-        if not body: raise ValueError('正文为空，请填写需要导入的文字。')
-        return '', body
-    lines = text.split("\n")
-    title = lines[0].strip().lstrip("\ufeff")
+        if not body:
+            raise ValueError('正文为空，请填写需要导入的文字。')
+        if no_title:
+            return '', body
+        head, _, rest = body.partition('\n')
+        head, rest = head.strip(), rest.strip()
+        marked = _MARKED_HEADING.fullmatch(head)
+        if rest and marked:
+            return marked[1], rest
+        # An unlabelled short line is treated as a title only when it is
+        # separated from the body by a blank line and is not a sentence.
+        if rest and re.match(r'^.*\n[ \t]*\n', body) and len(head) <= 48 and len(head.split()) <= 8 and not _END_SENTENCE.search(head):
+            return head, rest
+        return _first_sentence(body), body
+    head, _, rest = text.partition("\n")
+    title = head.strip().lstrip("\ufeff")
     if not title:
         raise ValueError("第一行没有标题，请在表格中补上标题。")
-    body = "\n".join(lines[1:]).strip()
+    body = rest.strip()
     if not body:
         raise ValueError("只有一行文字，无法确认标题与正文，请按第一行标题、后续正文填写。")
-    return title,body
+    return title, body
 
 
 def record_from_task(task, target_dir, source_sheet=""):
@@ -31,49 +74,44 @@ def record_from_task(task, target_dir, source_sheet=""):
             "source_row":getattr(task,"source_row",None)}
 
 
-def read_sheet_records(path):
+@lru_cache(maxsize=1)
+def _read_copy_snapshot(source_bytes, schema_json):
     from model.OdsHelper import ReadTaskOds2
+
+    return ReadTaskOds2(None, schema=json.loads(schema_json), return_report=True,
+                        source_bytes=source_bytes, preserve_copy_text=True)
+
+
+def read_sheet_records(path, *, selection_keys=None):
+    from model.OdsHelper import MAX_TASK_ODS_BYTES
     from model.TaskReferenceDownloader import task_directory_for
-    from odf import teletype
-    from odf.opendocument import load
-    from odf.table import Table,TableRow,TableCell
-    from odf.text import P
+    from model.TaskTableSchema import load_task_table_schema
+
     path = Path(path).resolve()
     before = path.stat()
-    tasks,report = ReadTaskOds2(path,return_report=True)
-    records = [record_from_task(task,task_directory_for(path.parent,task.task_type,task.task_id),path)
-               for task in tasks]
-    # Generic task loading flattens some ODS soft line breaks. Copy rendering
-    # needs those breaks, including blank first lines, without changing the host.
-    document = load(str(path))
-    sheet = next(sheet for sheet in document.getElementsByType(Table)
-                 if sheet.getAttribute("name") == report["sheet_name"])
-    rows = sheet.getElementsByType(TableRow)
-    for record in records:
-        row = rows[record["source_row"]-1]
-        values = []
-        for cell in row.getElementsByType(TableCell):
-            repeat = min(int(cell.getAttribute("numbercolumnsrepeated") or 1),512-len(values))
-            text = "\n".join(teletype.extractText(p) for p in cell.getElementsByType(P))
-            values.extend([text]*max(0,repeat))
-            if len(values) >= 512:
-                break
-        for field in ("task_name","task_audio_text"):
-            for header in report["matched_headers"].get(field,[]):
-                columns = [i for i,value in enumerate(report["headers"]) if value == header]
-                source = next((values[column] for column in columns
-                               if column < len(values) and values[column].strip()),None)
-                if source is not None:
-                    record[field] = source
-                    break
+    with path.open('rb') as workbook:
+        source_bytes = workbook.read(MAX_TASK_ODS_BYTES + 1)
+    schema = json.dumps(load_task_table_schema(), sort_keys=True, ensure_ascii=False)
+    # Keep one recent parse in memory. Read and compare the file contents and
+    # schema on every import, including when the UI is reopened on the same file.
+    reader = _read_copy_snapshot if len(source_bytes) <= 8 * 1024**2 else _read_copy_snapshot.__wrapped__
+    tasks, parsed_report = reader(source_bytes, schema)
+    text_by_row = parsed_report['copy_text']
+    records = []
+    for task in tasks:
+        if selection_keys and (task.task_type, task.task_id) not in selection_keys:
+            continue
+        record = record_from_task(task, task_directory_for(path.parent, task.task_type, task.task_id), path)
+        record.update(text_by_row.get(record['source_row'], {}))
+        records.append(record)
     after = path.stat()
-    if (before.st_mtime_ns,before.st_size) != (after.st_mtime_ns,after.st_size):
+    if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
         raise ValueError("读取时表格发生了变化，请保存表格后重新导入。")
-    return records,report
+    return records, copy.deepcopy({key: value for key, value in parsed_report.items() if key != 'copy_text'})
 
 
-def entry_from_record(record, source="task_audio_text", *, no_title=False):
-    title,body = split_title_body(record.get(source,""), no_title=no_title)
+def entry_from_record(record, source="task_audio_text", *, no_title=False, automatic=False):
+    title,body = split_title_body(record.get(source,""), no_title=no_title, automatic=automatic)
     entry = folder_entry(record["target_dir"],{"text_only":True,"title":title,"body":body,
         "label":record["task_id"],"task_name":record.get("task_name",""),"audio_name":record.get("audio_name","")})
     entry.update(task_id=record["task_id"],task_type=record["task_type"],
@@ -93,10 +131,13 @@ def merge_sheet_entries(state, entries):
     keys = [file_identity(entry["task_dir"]) for entry in entries]
     if len(set(keys)) != len(keys):
         raise ValueError("选择中有重复的任务类型/编号，请先核对表格，未导入任何任务。")
+    by_directory = {}
+    for job in state["jobs"]:
+        if job.get("task_dir"):
+            by_directory.setdefault(file_identity(job["task_dir"]), job)
     added = updated = 0
     for entry,key in zip(entries,keys):
-        existing = next((job for job in state["jobs"] if job.get("task_dir")
-                         and file_identity(job["task_dir"]) == key),None)
+        existing = by_directory.get(key)
         if existing:
             fields = {field: entry.get(field, "") for field in (
                 "title","body","task_id","task_type","source_sheet","source_row","text_source","requires_title",
