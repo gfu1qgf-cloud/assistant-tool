@@ -41,7 +41,8 @@ class GpuPanel(QtWidgets.QWidget):
         self.refresh_button.clicked.connect(lambda: self._submit("refresh"))
         key_row.addWidget(self.refresh_button)
         layout.addWidget(QtWidgets.QLabel("GPU · 实时库存与费率"))
-        self.offers = self._table(("GPU", "显存", "可用数量", "美元/小时", "2 小时参考"))
+        self.offers = self._table(("GPU", "显存", "可用数量", "美元/小时", "报价状态"))
+        self.offers.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         layout.addWidget(self.offers, 1)
         launch_row = QtWidgets.QHBoxLayout()
         layout.addLayout(launch_row)
@@ -394,14 +395,15 @@ class GpuPanel(QtWidgets.QWidget):
                 cents, vram, stock = offer["cents"], offer["vram"], offer["stock"]
                 self._row(self.offers, (offer["name"], f"{vram} GB" if vram else "—", "—" if stock is None else stock,
                                        f"${cents / 100:.2f}" if cents is not None else "—",
-                                       f"${cents / 50:.2f}" if cents is not None else "—"))
+                                       offer.get("status", "—")))
             self.instances.setRowCount(0)
             for row in data["instances"]:
                 self._row(self.instances, (row["id"], row["name"], row["gpu"], row["status"])).setData(
                     QtCore.Qt.ItemDataRole.UserRole, row)
             errors = [f"{label}：{data[key]}" for key, label in (("instance_error", "实例列表"), ("quote_error", "5090 报价"))
                       if data.get(key)]
-            self.status.setText("；".join(errors) or self.launch_block or "库存与实例已刷新；实际收费以 Packet 控制台为准。")
+            self.status.setText("；".join(errors) or self.launch_block or data.get("quote_status")
+                                or "库存与实例已刷新；实际收费以 Packet 控制台为准。")
             previous = self.pool.currentData() or {}
             old = (previous.get("product"), previous.get("region_id")) if previous else None
             self.pool.clear()
@@ -411,9 +413,11 @@ class GpuPanel(QtWidgets.QWidget):
                 if (quote["product"], quote["region_id"]) == old:
                     self.pool.setCurrentIndex(self.pool.count() - 1)
             if self.pool.count() == 0:
-                self.pool.addItem("暂未返回可核对的 RTX 5090 32 GB 报价", None)
+                hint = "5090 报价查询失败，见下方原因" if data.get("quote_error") else data.get("quote_status")
+                self.pool.addItem(hint or "没有可核对的 RTX 5090 报价", None)
             elif old is None:
                 self.pool.setCurrentIndex(next((i for i in range(self.pool.count()) if self.pool.itemData(i)["stock"]), 0))
+            self.pool.setToolTip(data.get("quote_status") or data.get("quote_error") or "")
             if "launch_warning" in data:
                 self.status.setText(data["launch_warning"])
                 self.polls_left = 0

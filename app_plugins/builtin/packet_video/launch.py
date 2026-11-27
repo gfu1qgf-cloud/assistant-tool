@@ -13,7 +13,8 @@ from urllib.parse import urlencode
 from .gpu import LAUNCH_OPTIONS, PacketRejected, RELEASED, _request, check_key, clean, instance_id, instances, management_job
 
 
-MODEL = re.compile(r"(?:NVIDIA\s+)?(?:GeForce\s+)?RTX\s*5090", re.I)
+MODEL = re.compile(r"\bRTX[\s_-]*5090\b", re.I)
+OTHER_VARIANT = re.compile(r"\bRTX[\s_-]*5090[\s_-]+(?:D|Ti|Laptop|Mobile)\b|\b(?:Laptop|Mobile)\b", re.I)
 HOURLY = {"hourly", "payg", "pay_as_you_go", "on_demand", "ondemand", "per_hour", "usage"}
 
 
@@ -21,39 +22,67 @@ def _code(value):
     return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", value))
 
 
-def products_5090(data):
-    if not isinstance(data.get("products"), list) or not isinstance(data.get("regions"), list):
-        raise RuntimeError("Packet 未返回可核对的 v2 商品与地区。")
-    products = {}
-    for product in data["products"]:
-        if not isinstance(product, dict):
-            continue
-        names = [clean(product.get(field)) for field in ("name", "gpuFamily")]
-        if not any(MODEL.fullmatch(name) for name in names):
+def catalogue_5090(data):
+    from model.SensitiveData import redact_sensitive_text
+    if not isinstance(data, dict) or not isinstance(data.get("products"), list):
+        raise RuntimeError("Packet 未返回可核对的 v2 商品目录。")
+    # v2 exposes both a flat list and category products. Never overwrite a
+    # conflicting flat entry with a category copy.
+    catalogue = [row for row in data["products"] if isinstance(row, dict)]
+    ids = {row["id"] for row in catalogue if _code(row.get("id"))}
+    for category in data.get("categories", ()) if isinstance(data.get("categories"), list) else ():
+        if isinstance(category, dict) and isinstance(category.get("products"), list):
+            catalogue.extend(p for p in category["products"] if isinstance(p, dict)
+                             and _code(p.get("id")) and p["id"] not in ids)
+    offers, products, signatures = [], {}, {}
+    for product in catalogue:
+        names = [clean(product.get(field), "") for field in ("name", "gpuFamily")]
+        if not any(MODEL.search(name) for name in names):
             continue
         identifier, service = product.get("id"), product.get("serviceId")
         cents, hold = product.get("pricePerHourCents"), product.get("minimumCents")
         billing = re.sub(r"[-\s]+", "_", clean(product.get("billingType")).casefold())
-        if (not _code(identifier) or not _code(service) or type(cents) is not int or not 0 < cents < 100000
-                or billing not in HOURLY or product.get("vramGb") != 32
-                or type(product.get("gpuCount")) is not int or product["gpuCount"] != 1
-                or product.get("preorder") is not False or product.get("available") is False):
-            continue
-        item = {"product": identifier, "service": service, "cents": cents,
-                "hold": max((cents + 1) // 2, hold) if type(hold) is int else (cents + 1) // 2}
-        if identifier in products and products[identifier] != item:
-            raise RuntimeError("Packet 同一个 5090 商品返回不同价格，已停止开机。")
-        products[identifier] = item
-    return list(products.values())
+        vram, count = product.get("vramGb"), product.get("gpuCount")
+        priced = type(cents) is int and 0 < cents < 100000
+        if any(OTHER_VARIANT.search(name) for name in names):
+            reason = "不是指定的桌面 RTX 5090"
+        elif product.get("preorder") is True:
+            reason = "仅预购，未开放按需"
+        elif billing not in HOURLY:
+            reason = f"不是已确认的按小时方案（{redact_sensitive_text(billing)}）"
+        elif type(vram) is not int or vram != 32 or type(count) is not int or count != 1:
+            reason = "未确认是单张 32 GB"
+        elif not priced or not _code(identifier) or not _code(service) or product.get("preorder") is not False:
+            reason = "缺少实时价或商品标识"
+        elif product.get("available") is False:
+            reason = "目录标记不可用"
+        else:
+            reason = ""
+        offer = {"name": redact_sensitive_text(names[0] or names[1]), "product": identifier if _code(identifier) else None,
+                 "vram": vram if type(vram) is int and vram > 0 else None, "cents": cents if priced else None,
+                 "stock": None, "status": reason or "等待地区库存"}
+        if offer not in offers:
+            offers.append(offer)
+        if _code(identifier):
+            signature = (reason, service, cents, hold, vram, count, billing)
+            if identifier in signatures and signatures[identifier] != signature:
+                raise RuntimeError("Packet 同一个 5090 商品返回冲突信息，已停止开机。")
+            signatures[identifier] = signature
+        if not reason:
+            products[identifier] = {"product": identifier, "service": service, "cents": cents,
+                                    "hold": max((cents + 1) // 2, hold) if type(hold) is int else (cents + 1) // 2}
+    return offers, list(products.values())
 
 
-def inventory_5090(key, request):
-    data = request(key, LAUNCH_OPTIONS)
-    products = products_5090(data)
+def regional_quotes(data, products, key, request):
     if not products:
-        return data, []
+        return []
+    if not isinstance(data.get("regions"), list):
+        raise RuntimeError("Packet 未返回地区，无法核对库存。")
     query = urlencode([("serviceId", value) for value in sorted({item["service"] for item in products})])
     availability = request(key, "/instances/category-check?" + query)
+    if not isinstance(availability, dict):
+        raise RuntimeError("Packet 库存检查不完整。暂不显示为有货，也不会提交开机。")
     slots, services = availability.get("freeSlots"), availability.get("compatibleServiceIds")
     if (availability.get("checkFailed", False) is not False or not isinstance(slots, dict)
             or not isinstance(services, list)):
@@ -74,7 +103,13 @@ def inventory_5090(key, request):
             count = by_region.get(str(region))
             if type(count) is int and count >= 0:
                 result.append({**product, "region_id": region, "region": label, "stock": count})
-    return data, result
+    return result
+
+
+def inventory_5090(key, request):
+    data = request(key, LAUNCH_OPTIONS)
+    _, products = catalogue_5090(data)
+    return data, regional_quotes(data, products, key, request)
 
 
 def _pod_key(launch_id):

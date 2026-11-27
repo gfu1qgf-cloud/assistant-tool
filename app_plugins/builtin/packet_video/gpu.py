@@ -63,8 +63,10 @@ def _request(key, path, *, method="GET", payload=None, idempotency_key=None):
             code = response.status
             if code == 204:
                 return {}
-            if code in (401, 403):
-                raise PacketRejected("Packet GPU 管理 Key 无效或没有权限。")
+            if code == 401:
+                raise PacketRejected("Packet GPU 管理 Key 无效、已撤销或已过期（401）。")
+            if code == 403:
+                raise PacketRejected("此 Key 或团队角色无权执行该操作（403）。")
             if code in (400, 402, 404, 422):
                 raise PacketRejected(f"Packet 拒绝请求（HTTP {code}）；请检查钱包、库存和实例权限。")
             if code == 410:
@@ -125,7 +127,7 @@ def management_job(action, key, payload, ctx):
     check_key(key)
     ctx.report("正在联系 Packet GPU 管理接口")
     if action == "refresh":
-        from .launch import inventory_5090
+        from .launch import catalogue_5090, regional_quotes
         result = {"offers": [], "quotes": [], "instances": []}
         try:
             result["instances"] = instances(_request(key, "/instances"))
@@ -133,13 +135,36 @@ def management_job(action, key, payload, ctx):
             result["instance_error"] = str(exc)
         ctx.check_canceled()
         try:
-            opts, result["quotes"] = inventory_5090(key, _request)
-            result["offers"] = [{**item, "name": "RTX 5090 · " + item["region"], "vram": 32}
-                                for item in result["quotes"]]
-            if not isinstance(opts.get("sshKeys"), list) or opts["sshKeys"]:
-                result["launch_block"] = "未确认账户的 SSH 公钥列表为空。为避免继承账户公钥，已禁用开机。"
+            opts = _request(key, LAUNCH_OPTIONS)
+            catalog, products = catalogue_5090(opts)
         except (RuntimeError, ValueError) as exc:
             result["quote_error"] = str(exc)
+            return result
+        result["offers"] = catalog
+        if not catalog:
+            result["quote_status"] = "Packet 已返回本账户目录，但没有列出 RTX 5090；当前没有可下单报价。"
+            return result
+        if not products:
+            result["quote_status"] = "Packet 目录有 5090，但没有符合单张 32 GB 按小时开机条件的商品，见库存表。"
+            return result
+        try:
+            result["quotes"] = regional_quotes(opts, products, key, _request)
+        except (RuntimeError, ValueError) as exc:
+            result["quote_error"] = str(exc)
+        matched = {row["product"] for row in result["quotes"]}
+        for item in catalog:
+            if item["product"] not in matched and item["status"] == "等待地区库存":
+                item["status"] = "地区库存未确认"
+        result["offers"] = [item for item in catalog if item["product"] not in matched]
+        result["offers"].extend({**item, "name": "RTX 5090 · " + item["region"], "vram": 32,
+                                 "status": "有货" if item["stock"] else "无余量"}
+                                for item in result["quotes"])
+        if not result["quotes"]:
+            result["quote_status"] = "目录有 5090 报价，但没有核实任何地区的余量，未开放开机。"
+        elif not any(row["stock"] > 0 for row in result["quotes"]):
+            result["quote_status"] = "Packet 已核实表中各地区余量为 0；未核实的地区不能下单。"
+        if not isinstance(opts.get("sshKeys"), list) or opts["sshKeys"]:
+            result["launch_block"] = "不能确认账户 SSH 公钥列表为空，未开放开机。"
         return result
     identifier = instance_id(payload["id"])
     if action == "ssh":

@@ -164,16 +164,20 @@ class LaunchTests(unittest.TestCase):
     fake_key = "pk_" + "live_" + "sample_for_launch_tests"
 
     def setUp(self):
-        product = {"id": "prod_rtx5090", "name": "RTX 5090", "vramGb": 32, "pricePerHourCents": 36,
-                   "minimumCents": 18, "billingType": "hourly", "serviceId": "svc5090", "gpuCount": 1,
+        # Observed Packet naming and nullable availability; only IDs are synthetic.
+        product = {"id": "prod_rtx5090", "name": "1 x NVIDIA RTX 5090 Dynamic", "gpuFamily": "nl2_dcent_5090_32g",
+                   "vramGb": 32, "pricePerHourCents": 29,
+                   "minimumCents": 15, "billingType": "hourly", "serviceId": "svc5090", "gpuCount": 1,
                    "available": None, "preorder": False}
         self.raw = {
             "products": [
                 product,
                 {**product, "id": "monthly", "billingType": "monthly"},
+                {**product, "id": "double", "name": "2 x NVIDIA RTX 5090 Dynamic", "vramGb": 64, "gpuCount": 2},
+                {**product, "id": "mobile", "name": "RTX 5090 Laptop"},
                 {**product, "name": "RTX 4090", "id": "other"},
             ],
-            "regions": [{"id": 43, "name": "US West"}, {"id": 44, "name": "US East"}], "sshKeys": [],
+            "regions": [{"id": 43, "name": "Netherlands"}, {"id": 44, "name": "Netherlands2"}], "sshKeys": [],
         }
         self.stock = {"compatibleServiceIds": ["svc5090"], "freeSlots": {"svc5090": {"43": 2, "44": 0}},
                       "checkFailed": False}
@@ -193,10 +197,40 @@ class LaunchTests(unittest.TestCase):
     def test_strict_5090_quotes_and_no_launch_without_confirmation(self):
         self.assertEqual([item["region_id"] for item in self.quotes], [43, 44])
         self.assertEqual([item["stock"] for item in self.quotes], [2, 0])
+        self.assertEqual({item["product"] for item in self.quotes}, {"prod_rtx5090"})
+        self.assertEqual(self.quotes[0]["cents"], 29)
         with self.assertRaisesRegex(ValueError, "未确认"):
             self.boot({**self.payload, "confirmed": False})
         self.request.assert_not_called()
         self.get_key.assert_not_called()
+
+    def test_catalogue_preserved_when_no_region_has_a_verified_stock_count(self):
+        stock = {**self.stock, "freeSlots": {"svc5090": {}}}
+        with patch.object(gpu, "_request", side_effect=[{"instances": []}, self.raw, stock]):
+            data = gpu.management_job("refresh", self.fake_key, {}, FakeContext())
+        self.assertFalse(data["quotes"])
+        self.assertIn("没有核实", data["quote_status"])
+        self.assertEqual(data["offers"][0]["status"], "地区库存未确认")
+        self.assertIsNone(data["offers"][0]["stock"])
+        self.assertEqual(data["offers"][0]["cents"], 29)
+        self.assertIn("不是指定", next(x for x in data["offers"] if x["product"] == "mobile")["status"])
+
+    def test_preorder_and_missing_price_are_diagnostic_not_purchasable(self):
+        base = self.raw["products"][0]
+        opts = {**self.raw, "products": [{**base, "preorder": True}, {**base, "id": "missing", "pricePerHourCents": None}]}
+        request = Mock(side_effect=[{"instances": []}, opts])
+        with patch.object(gpu, "_request", request):
+            data = gpu.management_job("refresh", self.fake_key, {}, FakeContext())
+        self.assertFalse(data["quotes"])
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual([x["status"] for x in data["offers"]], ["仅预购，未开放按需", "缺少实时价或商品标识"])
+
+    def test_failed_availability_keeps_catalogue_for_inspection(self):
+        with patch.object(gpu, "_request", side_effect=[{"instances": []}, self.raw, RuntimeError("mock 502")]):
+            data = gpu.management_job("refresh", self.fake_key, {}, FakeContext())
+        self.assertEqual(data["quote_error"], "mock 502")
+        self.assertFalse(data["quotes"])
+        self.assertEqual(data["offers"][0]["cents"], 29)
 
     def test_cannot_launch_if_account_keys_exist_or_stock_check_is_incomplete(self):
         self.raw["sshKeys"] = [{"id": "existing"}]
