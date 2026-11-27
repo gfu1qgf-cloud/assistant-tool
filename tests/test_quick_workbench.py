@@ -9,13 +9,14 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-from app_plugins.builtin.quick_workbench.images import run_image_split, split_image
+from app_plugins.builtin.quick_workbench.images import IMAGE_EXTENSIONS, run_image_split, split_image
 from app_plugins.builtin.quick_workbench.clipboard import CLIP_FILE, ClipboardHistory, clip_mime, make_clip, clip_from_mime
 from app_plugins.builtin.quick_workbench.orbit import DEFAULT_BALL_SIZE, MAX_BALL_SIZE, layout_orbit
 from app_plugins.builtin.quick_workbench.plugin import CONFIG_KEY, HOTKEY_KEY, STATE_FILE, FileOperation, QuickWorkbenchPlugin, QuickWorkbenchSettings
 from app_plugins.builtin.quick_workbench.clipboard_panel import panel_placement
 from app_plugins.builtin.quick_workbench.satellite_ui import MAX_VISIBLE_TRACES, circuit_lines, satellite_layout
 from app_plugins.builtin.quick_workbench.task_progress import TaskIndicator, task_indicator
+from app_plugins.builtin.quick_workbench.route_history import HISTORY_FILE, RouteHistory, file_kind
 from model.AppDataStorage import ApplicationStorage
 from model.BackgroundTasks import BackgroundTaskManager, BackgroundTaskResultError, TaskRunContext
 from model.GlobalHotkey import DEFAULT_QUICK_WORKBENCH_HOTKEY, QUICK_WORKBENCH_HOTKEY_ID, GlobalHotkeyManager
@@ -24,6 +25,23 @@ from qt_compat import QtCore, QtGui, QtTest, QtWidgets
 
 def _digest(path):
     return hashlib.sha256(path.read_bytes()).digest()
+
+
+class RouteHistoryTests(unittest.TestCase):
+    def test_count_first_recency_second_and_only_eligible_operations(self):
+        history = RouteHistory()
+        face = ("image", "face_split", 0)
+        center = ("image", "image_split", 1)
+        for route in (face, center, face):
+            history.record(route)
+        eligible = {face[1:], center[1:]}
+        self.assertEqual(history.preferred("image", eligible), face[1:])
+        self.assertEqual(history.preferred("image", {center[1:]}), center[1:])
+        self.assertIsNone(history.preferred(".mp4", eligible))
+        history.record(center)
+        self.assertEqual(RouteHistory(history.rows()).preferred("image", eligible), center[1:])
+        self.assertEqual(file_kind(["a.JPG", "b.png"], IMAGE_EXTENSIONS), "image")
+        self.assertIsNone(file_kind(["a.JPG", "b.mp4"], IMAGE_EXTENSIONS))
 
 
 class ImageSplitTests(unittest.TestCase):
@@ -455,6 +473,72 @@ class WorkbenchQtTests(unittest.TestCase):
         self.assertFalse(window.dragging)
         self.assertFalse(self._send(QtGui.QDropEvent, old_choice).isAccepted())
         self.assertIsNone(self.plugin.handle)
+
+    def _enter_glow(self):
+        window = self.plugin.window
+        ball = window.orbit.ball
+        edge = QtCore.QPointF(ball.right() + 6, ball.center().y())
+        self.mime = QtCore.QMimeData()
+        self.mime.setUrls([QtCore.QUrl.fromLocalFile(str(self.source))])
+        return self._send(QtGui.QDragEnterEvent, edge)
+
+    def test_glow_opens_a_single_saved_route_without_extending_idle_window(self):
+        self.plugin.set_visible(True)
+        window = self.plugin.window
+        self.assertEqual(window.geometry(), window.orbit.bounds)
+        idle_geometry, native = window.geometry(), window.winId()
+        self.plugin.history.record(("image", "face_split", 0))
+        self.assertEqual(window.geometry(), idle_geometry)
+        self.assertTrue(self._enter_glow().isAccepted())
+        self.assertEqual(tuple(window._action_keys()), ("face_split",))
+        self.assertEqual(tuple(window._choice_indexes("face_split")), (0,))
+        self.assertIsNone(self.plugin.handle)
+        self.assertEqual(window.winId(), native)
+        self.assertFalse(window.grab().isNull())
+        self.assertFalse(self._send(QtGui.QDropEvent, window.orbit.choices["face_split"][1].center()).isAccepted())
+        self.assertIsNone(self.plugin.handle)
+        self.assertEqual(window.geometry(), idle_geometry)
+        self.assertTrue(self._enter_glow().isAccepted())
+        with patch("app_plugins.builtin.quick_workbench.images._face_position", return_value=(.5, .5)):
+            self.assertTrue(self._send(QtGui.QDropEvent, window.orbit.choices["face_split"][0].center()).isAccepted())
+            self._settle()
+        self.assertTrue((self.source.parent / "image_人脸左.png").is_file())
+
+    def test_dragging_from_glow_into_ball_switches_to_full_menu_without_moving_it(self):
+        self.plugin.set_visible(True)
+        window = self.plugin.window
+        self.plugin.history.record(("image", "face_split", 0))
+        self._enter_glow()
+        geometry = window.geometry()
+        self.assertTrue(self._send(QtGui.QDragMoveEvent, QtCore.QPointF(window.anchor)).isAccepted())
+        self.assertIsNone(window._shortcut)
+        self.assertEqual(tuple(window._action_keys()), ("image_split", "face_split"))
+        self._send(QtGui.QDragMoveEvent, window.orbit.actions["image_split"].center())
+        self.assertEqual(window.geometry(), geometry)
+        self.assertTrue(self._send(QtGui.QDropEvent, window.orbit.choices["image_split"][1].center()).isAccepted())
+        self._settle()
+        self.assertTrue((self.source.parent / "image_上.png").is_file())
+
+    def test_successful_batch_learns_once_keeps_history_after_restart_and_can_be_disabled(self):
+        self.plugin.set_visible(True)
+        another = self.source.with_name("another.png")
+        Image.new("RGB", (6, 3)).save(another)
+        with patch("app_plugins.builtin.quick_workbench.images._face_position", return_value=(.5, .5)):
+            self.assertTrue(self.plugin.start_operation("face_split", [str(self.source), str(another)], 1))
+            self._settle()
+        with patch("app_plugins.builtin.quick_workbench.images._face_position", return_value=None):
+            self.assertTrue(self.plugin.start_operation("face_split", [str(self.source)], 0))
+            self._settle()
+        saved = self.context.storage.file(HISTORY_FILE).read_json()
+        self.assertEqual(saved, [["image", "face_split", 1, 1]])
+        self._restart()
+        self.assertTrue(self._enter_glow().isAccepted())
+        self.assertEqual(self.plugin.window._shortcut, ("face_split", 1))
+        self.plugin.window._end_drag()
+        self.plugin.apply_settings({CONFIG_KEY: {"learn_routes": False}})
+        self.assertTrue(self._enter_glow().isAccepted())
+        self.assertFalse(self.plugin.window.dragging)
+        self.assertEqual(self.context.storage.file(HISTORY_FILE).read_json(), saved)
 
     def test_hiding_float_does_not_cancel_and_animation_can_be_disabled(self):
         self.config[CONFIG_KEY] = {"show_at_start": False, "animate": False}

@@ -11,6 +11,7 @@ from model.GlobalHotkey import (
 from qt_compat import QtCore, QtGui, QtWidgets
 from .clipboard import ClipboardCollection, DEFAULT_LIMIT, MAX_LIMIT, copy_clip
 from .orbit import DEFAULT_BALL_SIZE, MAX_BALL_SIZE, MIN_BALL_SIZE
+from .route_history import HISTORY_FILE, RouteHistory, file_kind
 
 
 CONFIG_KEY = "quick_workbench"
@@ -49,6 +50,7 @@ def _settings(config):
     legacy_all = value.get("clipboard_persist") is True and value.get("clipboard_locked_only") is not True
     return {"startup_mode": mode, "show_at_start": value.get("show_at_start") is True,
             "animate": value.get("animate") is not False,
+            "learn_routes": value.get("learn_routes") is not False,
             "ball_size": size, "clipboard_capture": value.get("clipboard_capture") is not False,
             "clipboard_persist_unlocked": value.get("clipboard_persist_unlocked", legacy_all) is True,
             HOTKEY_KEY: value.get(HOTKEY_KEY, DEFAULT_QUICK_WORKBENCH_HOTKEY),
@@ -64,6 +66,8 @@ class QuickWorkbenchSettings:
         for label, value in STARTUP_CHOICES:
             self.startup.addItem(label, value)
         self.animation = QtWidgets.QCheckBox("播放图片切割动画", self.widget)
+        self.learn_routes = QtWidgets.QCheckBox("拖入光晕时提前展开常用路径", self.widget)
+        self.learn_routes.setToolTip("按文件类型统计成功使用的功能；不记录文件或目录，不监听全屏拖动。")
         size_layout = QtWidgets.QFormLayout()
         size_row = QtWidgets.QHBoxLayout()
         self.ball_size = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal, self.widget)
@@ -81,6 +85,7 @@ class QuickWorkbenchSettings:
         size_layout.addRow("全局找回快捷键：", self.hotkey_edit)
         layout.addLayout(size_layout)
         layout.addWidget(self.animation)
+        layout.addWidget(self.learn_routes)
         text = QtWidgets.QLabel("拖动后会记住位置。也可从「工具 → 找回悬浮球」显示并置顶。", self.widget)
         text.setWordWrap(True)
         layout.addWidget(text)
@@ -105,6 +110,7 @@ class QuickWorkbenchSettings:
         self.startup.setCurrentIndex(self.startup.findData(settings["startup_mode"]))
         self._legacy_show = settings["show_at_start"]
         self.animation.setChecked(settings["animate"])
+        self.learn_routes.setChecked(settings["learn_routes"])
         self.ball_size.setValue(settings["ball_size"])
         self.clipboard_capture.setChecked(settings["clipboard_capture"])
         self.clipboard_persist.setChecked(settings["clipboard_persist_unlocked"])
@@ -128,6 +134,7 @@ class QuickWorkbenchSettings:
     def update_config(self, config):
         config[CONFIG_KEY] = {"startup_mode": self.startup.currentData(), "show_at_start": self._legacy_show,
                               "animate": self.animation.isChecked(),
+                              "learn_routes": self.learn_routes.isChecked(),
                               "ball_size": self.ball_size.value(),
                               "clipboard_capture": self.clipboard_capture.isChecked(),
                               "clipboard_persist_unlocked": self.clipboard_persist.isChecked(),
@@ -146,6 +153,9 @@ class QuickWorkbenchPlugin:
 
         self.window = None
         self.handle = None
+        self.history = RouteHistory()
+        self._job_route = None
+        self._image_extensions = IMAGE_EXTENSIONS
         self.clips = None
         self.hotkey_manager = None
         self.locate_hotkey = DEFAULT_QUICK_WORKBENCH_HOTKEY
@@ -203,6 +213,7 @@ class QuickWorkbenchPlugin:
             self.clips = ClipboardCollection(self.context, self._clips_changed)
             self.clips.configure(self.settings["clipboard_limit"], self.settings["clipboard_persist_unlocked"], initial=True)
         self._read_floating_state()
+        self._read_route_history()
         mode = self.settings["startup_mode"]
         visible = self._floating.get("visible", self.settings["show_at_start"]) if mode == "remember" else mode == "show"
         self.set_visible(visible, remember=False)
@@ -238,6 +249,34 @@ class QuickWorkbenchPlugin:
     def remember_anchor(self, anchor):
         self._floating["anchor"] = [anchor.x(), anchor.y()]
         self._save_floating()
+
+    def _read_route_history(self):
+        try:
+            self.history = RouteHistory(self.context.storage.file(HISTORY_FILE).read_json())
+        except FileNotFoundError:
+            self.history = RouteHistory()
+        except (OSError, RuntimeError, ValueError):
+            self.context.log("快捷工作台：常用路径记录暂不可读。")
+
+    def preferred_route(self, files, actions):
+        if not self.settings["learn_routes"]:
+            return None
+        kind = file_kind(files, self._image_extensions)
+        if kind is None:
+            return None
+        allowed = {(key, index) for key in actions for index in range(max(1, len(self.operations[key].choices)))
+                   if all(self.operations[key].matches(path) for path in files)}
+        return self.history.preferred(kind, allowed)
+
+    def _learn_route(self, result):
+        if (self._job_route is None or not self.settings["learn_routes"] or result.get("failures")
+                or not (result.get("completed") or result.get("paths"))):
+            return
+        self.history.record(self._job_route)
+        try:
+            self.context.storage.file(HISTORY_FILE).write_json(self.history.rows())
+        except (OSError, RuntimeError, ValueError):
+            self.context.log("快捷工作台：常用路径暂未保存，本次启动仍可使用。")
 
     def apply_settings(self, config):
         self.settings = _settings(config)
@@ -335,6 +374,8 @@ class QuickWorkbenchPlugin:
             self.window.set_status(f"未开始：{error}", brief="未开始")
             return False
         self._result_seen = False
+        kind = file_kind(files, self._image_extensions)
+        self._job_route = (kind, key, choice) if kind and self.settings["learn_routes"] else None
         self.handle.completed.connect(self._completed)
         self.handle.failed.connect(self._failed)
         self.handle.finished.connect(self._finished)
@@ -344,6 +385,7 @@ class QuickWorkbenchPlugin:
 
     def _completed(self, result):
         self._result_seen = True
+        self._learn_route(result)
         if self.window is not None:
             self.window.show_result(result)
         if self.window is None or not self.window.isVisible():
@@ -355,6 +397,7 @@ class QuickWorkbenchPlugin:
 
     def _finished(self):
         self.handle = None
+        self._job_route = None
         if self.window is not None:
             self.window.set_busy(False)
 

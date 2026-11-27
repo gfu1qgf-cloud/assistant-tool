@@ -13,6 +13,7 @@ from .task_progress import TaskIndicator, task_indicator
 _COPY = QtCore.Qt.DropAction.CopyAction
 _STATUS = "__status__"
 _UNAVAILABLE = "__unavailable__"
+_GLOW_RADIUS = 7  # Reuse the pixels that already belong to the ball.
 
 
 class WorkbenchWindow(QtWidgets.QWidget):
@@ -38,6 +39,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self.visible_actions = ()
         self.active_action = None
         self.hover_choice = None
+        self._shortcut = None
         self.paths = []
         self.busy = self.dragging = False
         self.message = ""
@@ -183,10 +185,13 @@ class WorkbenchWindow(QtWidgets.QWidget):
         return tuple(item for item in self.plugin.clipboard_items() if item.locked)
 
     def _on_main_ball(self, point):
+        return self._within_ball(point)
+
+    def _within_ball(self, point, margin=0):
         if self.orbit is None:
             return False
         delta = QtCore.QPointF(point) - self.orbit.ball.center()
-        return delta.x()**2 + delta.y()**2 <= (self.diameter / 2)**2
+        return delta.x()**2 + delta.y()**2 <= (self.diameter / 2 + margin)**2
 
     def _dashboard_contains(self, point):
         return self._on_main_ball(point) or self._dashboard_rect.contains(point) or self._dashboard_bridge.contains(QtCore.QPointF(point))
@@ -300,15 +305,16 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self._motion.stop()
         self._motion.start()
 
-    def _start_drag(self, files):
+    def _start_drag(self, files, actions, shortcut=None):
         self._clear_clip_hover()
         self._hide_dashboard(relayout=False)
         self._leave_timer.stop()
         self.dragging = True
         self.files = files
-        self.active_action = self.hover_choice = None
-        self.visible_actions = tuple(key for key, operation in self.plugin.operations.items()
-                                     if not self.busy and any(operation.matches(path) for path in files))
+        self._shortcut = shortcut
+        self.active_action = shortcut[0] if shortcut else None
+        self.hover_choice = None
+        self.visible_actions = actions
         self._relayout()
         self._animate_menu()
 
@@ -319,6 +325,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
             self.dragging = False
             self.files = self.visible_actions = ()
             self.active_action = self.hover_choice = None
+            self._shortcut = None
             if self._next_diameter is not None:
                 self.set_ball_size(self._next_diameter)
             else:
@@ -343,22 +350,30 @@ class WorkbenchWindow(QtWidgets.QWidget):
     def _global(self, event):
         return QtCore.QPointF(self.pos()) + event.position()
 
+    def _action_keys(self):
+        return (self._shortcut[0],) if self._shortcut else self.orbit.actions
+
+    def _choice_indexes(self, key):
+        count = len(self.orbit.choices[key])
+        return (self._shortcut[1],) if count and self._shortcut else range(count)
+
     def _track(self, point):
-        previous = self.active_action, self.hover_choice
+        previous = self.active_action, self.hover_choice, self._shortcut
         self.hover_choice = None
-        if self.orbit.ball.contains(point):
+        if self._on_main_ball(point):
             self.active_action = None
+            self._shortcut = None   # Stay in the full menu for the rest of this drag.
         else:
-            for key in self.visible_actions:
+            for key in self._action_keys():
                 if self.orbit.actions[key].contains(point):
                     self.active_action = key
                     break
             if self.active_action is not None:
-                for index, rect in enumerate(self.orbit.choices[self.active_action]):
-                    if rect.contains(point):
+                for index in self._choice_indexes(self.active_action):
+                    if self.orbit.choices[self.active_action][index].contains(point):
                         self.hover_choice = index
                         break
-        if previous[0] != self.active_action:
+        if previous[0] != self.active_action or previous[2] != self._shortcut:
             self._animate_menu()
         elif previous[1] != self.hover_choice:
             self.update()
@@ -368,8 +383,14 @@ class WorkbenchWindow(QtWidgets.QWidget):
             event.ignore()
             return
         self._leave_timer.stop()
-        if not self.dragging and self.orbit is not None and self.orbit.ball.adjusted(-4, -4, 4, 4).contains(point):
-            self._start_drag(self._incoming_files)
+        if not self.dragging and self._within_ball(point, _GLOW_RADIUS):
+            files = self._incoming_files
+            actions = tuple(key for key, operation in self.plugin.operations.items()
+                            if not self.busy and any(operation.matches(path) for path in files))
+            on_ball = self._on_main_ball(point)
+            shortcut = self.plugin.preferred_route(files, actions) if actions and not on_ball else None
+            if shortcut or on_ball or self.orbit.ball.adjusted(-4, -4, 4, 4).contains(point):
+                self._start_drag(files, actions, shortcut)
         if self.dragging:
             self._track(point)
         # Accept tracking on the whole native window. Rejecting its initial
@@ -703,7 +724,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
 
     def _ball(self, painter, rect):
         center = rect.center()
-        for offset, color in ((7, "#154DF2D8"), (4, "#244DF2D8")):
+        for offset, color in ((_GLOW_RADIUS, "#154DF2D8"), (4, "#244DF2D8")):
             painter.setPen(QtCore.Qt.PenStyle.NoPen)
             painter.setBrush(QtGui.QColor(color))
             painter.drawEllipse(rect.adjusted(-offset, -offset, offset, offset))
@@ -813,13 +834,16 @@ class WorkbenchWindow(QtWidgets.QWidget):
         orbit = self.orbit
         fade = float(self._motion.currentValue() or 0) if self._motion.state() == QtCore.QAbstractAnimation.State.Running else 1.0
         if self.dragging:
+            keys = self._action_keys()
             if self.active_action is not None:
                 rect = orbit.actions[self.active_action]
-                for child in orbit.choices[self.active_action]:
-                    self._rail(painter, rect, child, True)
-            for key, rect in orbit.actions.items():
+                for i in self._choice_indexes(self.active_action):
+                    self._rail(painter, rect, orbit.choices[self.active_action][i], True)
+            for key in keys:
+                rect = orbit.actions[key]
                 self._rail(painter, orbit.ball, rect, key == self.active_action)
-            for key, rect in orbit.actions.items():
+            for key in keys:
+                rect = orbit.actions[key]
                 if key == _UNAVAILABLE:
                     self._chip(painter, rect, "处理中，请稍候" if self.busy else "此格式暂无操作", muted=True)
                 else:
@@ -828,9 +852,13 @@ class WorkbenchWindow(QtWidgets.QWidget):
             if self.active_action is not None:
                 painter.setOpacity(0.56 + 0.44 * fade)
                 operation = self.plugin.operations[self.active_action]
-                for i, ((label, values), child) in enumerate(zip(operation.choices, orbit.choices[self.active_action])):
+                for i in self._choice_indexes(self.active_action):
+                    label, values = operation.choices[i]
+                    child = orbit.choices[self.active_action][i]
                     if operation.animate_cut and child.width() < 105:
                         label = "左右" if values.get("axis") == "horizontal" else "上下"
+                    elif self._shortcut and child.width() >= 105:
+                        label = f"常用 · {label}"
                     self._chip(painter, child, label, values.get("axis", ""), active=i == self.hover_choice)
                 painter.setOpacity(1)
         elif self._dashboard_open:
