@@ -408,6 +408,54 @@ class WorkbenchQtTests(unittest.TestCase):
         self.assertTrue(self._begin(QtCore.QUrl.fromLocalFile(str(video))).isAccepted())
         self.assertEqual(window.visible_actions, ("future",))
 
+    def test_first_drag_enters_glow_then_opens_on_moving_to_main_ball(self):
+        self.plugin.set_visible(True)
+        window = self.plugin.window
+        ball = window.orbit.ball
+        edge = QtCore.QPointF(ball.right() + 6, ball.center().y())
+        self.assertTrue(window.geometry().contains(edge.toPoint()))
+        self.mime = QtCore.QMimeData()
+        self.mime.setUrls([QtCore.QUrl.fromLocalFile(str(self.source))])
+        self.assertTrue(self._send(QtGui.QDragEnterEvent, edge).isAccepted())
+        self.assertFalse(window.dragging)
+        self.assertTrue(self._send(QtGui.QDragMoveEvent, ball.center()).isAccepted())
+        self.assertTrue(window.dragging)
+        self._send(QtGui.QDragMoveEvent, window.orbit.actions["image_split"].center())
+        self.assertTrue(self._send(QtGui.QDropEvent, window.orbit.choices["image_split"][0].center()).isAccepted())
+        self._settle()
+        self.assertTrue((self.source.parent / "image_左.png").is_file())
+
+    def test_drag_from_open_side_panel_waits_for_ball_and_safe_off_ball_drop(self):
+        self.plugin.set_visible(True)
+        window = self.plugin.window
+        window._open_dashboard()
+        self.mime = QtCore.QMimeData()
+        self.mime.setUrls([QtCore.QUrl.fromLocalFile(str(self.source))])
+        panel = QtCore.QPointF(window._dashboard_rect.center())
+        self.assertTrue(self._send(QtGui.QDragEnterEvent, panel).isAccepted())
+        self.assertTrue(self._send(QtGui.QDragMoveEvent, panel).isAccepted())
+        self.assertFalse(window.dragging)
+        self.assertFalse(self._send(QtGui.QDropEvent, panel).isAccepted())
+        self.assertIsNone(self.plugin.handle)
+        self.assertTrue(self._send(QtGui.QDragEnterEvent, panel).isAccepted())
+        self.assertTrue(self._send(QtGui.QDragMoveEvent, QtCore.QPointF(window.anchor)).isAccepted())
+        self.assertTrue(window.dragging)
+        self.assertFalse(window._dashboard_open)
+
+    def test_new_drag_payload_cannot_inherit_an_open_direction(self):
+        self.plugin.set_visible(True)
+        window = self.plugin.window
+        self._begin(QtCore.QUrl.fromLocalFile(str(self.source)))
+        self._send(QtGui.QDragMoveEvent, window.orbit.actions["image_split"].center())
+        old_choice = window.orbit.choices["image_split"][1].center()
+        self.app.sendEvent(window, QtGui.QDragLeaveEvent())
+        self.mime = QtCore.QMimeData()
+        self.mime.setUrls([QtCore.QUrl.fromLocalFile(str(self.source.with_name("other.png")))])
+        self.assertTrue(self._send(QtGui.QDragEnterEvent, old_choice).isAccepted())
+        self.assertFalse(window.dragging)
+        self.assertFalse(self._send(QtGui.QDropEvent, old_choice).isAccepted())
+        self.assertIsNone(self.plugin.handle)
+
     def test_hiding_float_does_not_cancel_and_animation_can_be_disabled(self):
         self.config[CONFIG_KEY] = {"show_at_start": False, "animate": False}
         self.plugin.apply_settings(self.config)

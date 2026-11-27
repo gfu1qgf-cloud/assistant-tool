@@ -33,6 +33,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self.diameter = plugin.settings["ball_size"]
         self._next_diameter = None
         self.orbit = None
+        self._incoming_files = ()
         self.files = ()
         self.visible_actions = ()
         self.active_action = None
@@ -117,7 +118,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
 
     def show_ball(self, *, locate=False):
         # A locate pressed during a drag must not move a live drop target.
-        if not (locate and (self.dragging or self._press is not None or self._clip_press is not None)):
+        if not (locate and (self._incoming_files or self.dragging or self._press is not None or self._clip_press is not None)):
             anchor_screen = QtGui.QGuiApplication.screenAt(self.anchor) if self.anchor is not None else None
             screen = self._screen(QtGui.QCursor.pos()) if locate else anchor_screen or self._screen()
             if anchor_screen != screen:
@@ -191,7 +192,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
         return self._on_main_ball(point) or self._dashboard_rect.contains(point) or self._dashboard_bridge.contains(QtCore.QPointF(point))
 
     def _dashboard_move(self, point):
-        if self.dragging:
+        if self.dragging or self._incoming_files:
             return
         if self._dashboard_open:
             if self._dashboard_contains(point):
@@ -205,7 +206,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
             self._dashboard_show.stop()
 
     def _open_dashboard(self):
-        if not self.isVisible() or self.dragging or self._press or self._clip_press or self._dashboard_open:
+        if not self.isVisible() or self.dragging or self._incoming_files or self._press or self._clip_press or self._dashboard_open:
             return
         self._clear_clip_hover()
         QtWidgets.QToolTip.hideText()
@@ -227,14 +228,14 @@ class WorkbenchWindow(QtWidgets.QWidget):
                 self._relayout()
 
     def _close_dashboard_if_outside(self):
-        if self._dashboard_open and not self._dashboard_contains(QtGui.QCursor.pos()):
+        if self._dashboard_open and not self._incoming_files and not self._dashboard_contains(QtGui.QCursor.pos()):
             self._hide_dashboard()
 
     def eventFilter(self, watched, event):
         if watched is self._dashboard:
             if event.type() == QtCore.QEvent.Type.Enter:
                 self._dashboard_close.stop()
-            elif event.type() == QtCore.QEvent.Type.Leave and self._dashboard_open:
+            elif event.type() == QtCore.QEvent.Type.Leave and self._dashboard_open and not self._incoming_files:
                 self._dashboard_close.start()
         return super().eventFilter(watched, event)
 
@@ -312,6 +313,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self._animate_menu()
 
     def _end_drag(self):
+        self._incoming_files = ()
         self._leave_timer.stop()
         if self.dragging:
             self.dragging = False
@@ -321,6 +323,8 @@ class WorkbenchWindow(QtWidgets.QWidget):
                 self.set_ball_size(self._next_diameter)
             else:
                 self._relayout()
+        elif self._dashboard_open:
+            self._dashboard_close.start()
 
     def set_ball_size(self, size):
         if self.dragging:
@@ -359,38 +363,53 @@ class WorkbenchWindow(QtWidgets.QWidget):
         elif previous[1] != self.hover_choice:
             self.update()
 
-    def dragEnterEvent(self, event):
-        point = self._global(event)
-        files = self._local_files(event)
-        on_ball = self.orbit and self.orbit.ball.adjusted(-4, -4, 4, 4).contains(point)
-        if files and event.possibleActions() & _COPY and (self.dragging or on_ball):
-            self._leave_timer.stop()
-            if not self.dragging or self.files != files:
-                self._start_drag(files)
-            self._track(point)
-            event.setDropAction(_COPY)
-            event.accept()
-        else:
+    def _track_file_drag(self, event, point):
+        if not self._incoming_files or not event.possibleActions() & _COPY:
             event.ignore()
+            return
+        self._leave_timer.stop()
+        if not self.dragging and self.orbit is not None and self.orbit.ball.adjusted(-4, -4, 4, 4).contains(point):
+            self._start_drag(self._incoming_files)
+        if self.dragging:
+            self._track(point)
+        # Accept tracking on the whole native window. Rejecting its initial
+        # enter (e.g. over the glow, a satellite or panel) prevents later moves
+        # over the ball from reaching us. This does not accept a file drop.
+        event.setDropAction(_COPY)
+        event.accept()
+
+    def dragEnterEvent(self, event):
+        point = self._global(event)  # Local coordinates belong to the geometry before any collapse.
+        files = self._local_files(event)
+        if not files or not event.possibleActions() & _COPY:
+            self._end_drag()
+            event.ignore()
+            return
+        if self.dragging and self.files != files:
+            self._end_drag()
+        self._incoming_files = files
+        self._dashboard_show.stop()
+        self._dashboard_close.stop()
+        self._clear_clip_hover()
+        QtWidgets.QToolTip.hideText()
+        self._track_file_drag(event, point)
 
     def dragMoveEvent(self, event):
-        if self.dragging and event.possibleActions() & _COPY:
-            self._leave_timer.stop()
-            self._track(self._global(event))
-            event.setDropAction(_COPY)
-            event.accept()
-        else:
-            event.ignore()
+        self._track_file_drag(event, self._global(event))
 
     def dragLeaveEvent(self, event):
+        self._incoming_files = ()
         # Windows can deliver a leave/re-enter during the one initial native
         # resize. Grace keeps that handoff and quick diagonal moves continuous.
         if self.dragging:
             self._leave_timer.start()
+        elif self._dashboard_open:
+            self._dashboard_close.start()
         event.accept()
 
     def dropEvent(self, event):
-        if not self.dragging or not event.possibleActions() & _COPY:
+        if (not self.dragging or not event.possibleActions() & _COPY
+                or self._incoming_files != self.files or self._local_files(event) != self.files):
             self._end_drag()
             event.ignore()
             return
@@ -556,13 +575,13 @@ class WorkbenchWindow(QtWidgets.QWidget):
     def leaveEvent(self, event):
         self._clear_clip_hover()
         self._dashboard_show.stop()
-        if self._dashboard_open:
+        if self._dashboard_open and not self._incoming_files:
             self._dashboard_close.start()
         super().leaveEvent(event)
 
     def event(self, event):
         if event.type() == QtCore.QEvent.Type.ToolTip and hasattr(self, "satellites"):
-            if self._dashboard_open or self._clip_at(QtCore.QPointF(event.globalPos())):
+            if self._incoming_files or self._dashboard_open or self._clip_at(QtCore.QPointF(event.globalPos())):
                 return True
         return super().event(event)
 
