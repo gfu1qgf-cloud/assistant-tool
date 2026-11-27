@@ -49,10 +49,10 @@ def _render_component(layer, width, height, settings):
     return render_text_box(layer, width, height)
 
 
-def render_preview_overlay(title, body, width, height, settings, image_cache=None):
+def render_preview_overlay(title, body, width, height, settings, image_cache=None, *, drag_frame=None):
     """Keep valid components visible; never relax the strict export validation."""
     try:
-        return render_overlay(title, body, width, height, settings, image_cache)
+        return render_overlay(title, body, width, height, settings, image_cache, drag_frame=drag_frame)
     except (TextDoesNotFit, CaptionPreviewError) as error:
         from .layers import normalize_layers, compose_layers
         from .components import resolve_sources
@@ -100,7 +100,7 @@ def render_preview_overlay(title, body, width, height, settings, image_cache=Non
         warnings = warnings or [str(error)]
         return compose_layers(images,layers,width,height,settings["darkness"],image_cache,
             settings.get("background_tint_color","#000000"),settings.get("background_tint_strength",0),
-            editor_timing=settings.get('_editor_timing')),{
+            editor_timing=settings.get('_editor_timing'), drag_frame=drag_frame),{
             "title_size":sizes.get("title",0),"body_size":sizes.get("body",0),
             "component_sizes":sizes,"warnings":warnings,"export_blocked":True}
 
@@ -156,7 +156,7 @@ def _text_layout(text, family, size, width, alignment, spacing,font_options=None
     return layouts, height
 
 
-def render_overlay(title, body, width, height, settings, image_cache=None, *, allow_empty=False):
+def render_overlay(title, body, width, height, settings, image_cache=None, *, allow_empty=False, drag_frame=None):
     from .palette_rules import resolve_settings
     settings=resolve_settings(settings,settings.get('_color_scope','design'))
     from .layers import normalize_layers, compose_layers
@@ -189,7 +189,8 @@ def render_overlay(title, body, width, height, settings, image_cache=None, *, al
             if size:
                 component_sizes[layer["id"]] = size
         return compose_layers(text_images,layers,width,height,settings["darkness"],image_cache,
-            settings.get("background_tint_color","#000000"),settings.get("background_tint_strength",0)),{
+            settings.get("background_tint_color","#000000"),settings.get("background_tint_strength",0),
+            drag_frame=drag_frame),{
             "title_size":component_sizes.get("title",0),"body_size":component_sizes.get("body",0),
             "text_height":0,"available_height":height,"component_sizes":component_sizes}
     for kind in ("title", "body"):
@@ -257,7 +258,7 @@ def render_overlay(title, body, width, height, settings, image_cache=None, *, al
         text_images[layer["id"]], component_sizes[layer["id"]] = _render_component(layer,width,height,settings)
     image = compose_layers(text_images, layers, width, height, settings["darkness"], image_cache,
         settings.get("background_tint_color","#000000"),settings.get("background_tint_strength",0),
-        editor_timing=settings.get('_editor_timing'))
+        editor_timing=settings.get('_editor_timing'), drag_frame=drag_frame)
     return image, {"title_size": sizes["title"] / scale, "body_size": sizes["body"] / scale,
                    "text_height": total, "available_height": available_height,
                    "component_sizes": component_sizes}

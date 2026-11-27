@@ -64,7 +64,9 @@ class OverlayWorker(QtCore.QThread):
             from .caption_follow_preview import prepare as prepare_follow_preview
             settings,follow_notices=prepare_follow_preview(settings,self.design_job,self.directory,self.cancel)
             notices=source_notices+list(notices)+follow_notices
-            image, info = render_preview_overlay(title, body, width, height, settings, self.cache)
+            from .preview_drag_frame import DragFrame
+            drag_frame = DragFrame(width, height)
+            image, info = render_preview_overlay(title, body, width, height, settings, self.cache, drag_frame=drag_frame)
             from .visual_media import needs_plane, preview_planes
             layers, _ = resolve_sources(settings["layers"], title, body)
             planes = preview_planes(title, body, width, height, settings, self.cache) if any(
@@ -72,7 +74,7 @@ class OverlayWorker(QtCore.QThread):
             from .face_anchor import enabled as face_enabled, cached as face_cached
             faces = {v['id']: face_cached(v) for v in layers if face_enabled(v) and v.get('enabled')}
             self.ready.emit({"request": self.request, "image": image, "info": info, "planes": planes,
-                             'design_notices': notices, 'face_layouts': faces})
+                             'design_notices': notices, 'face_layouts': faces, 'drag_frame': drag_frame})
         except Exception as error:
             self.ready.emit({"request": self.request, "error": str(error), "traceback": traceback.format_exc()})
 
@@ -565,10 +567,6 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self.render_settings_timer.setSingleShot(True)
         self.render_settings_timer.setInterval(400)
         self.render_settings_timer.timeout.connect(self.save_render_settings)
-        self.geometry_preview_timer = QtCore.QTimer(self)
-        self.geometry_preview_timer.setSingleShot(True)
-        self.geometry_preview_timer.setInterval(80)
-        self.geometry_preview_timer.timeout.connect(self.update_preview)
         self.animation_preview_timer = QtCore.QTimer(self)
         self.animation_preview_timer.setSingleShot(True)
         self.animation_preview_timer.setInterval(80)
@@ -789,23 +787,25 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self.pool_preview.sync(layers, selected, scope=self.state.get('active_profile', ''),
                                assignment=self.active_entry().get('render_assignment'))
 
-    def _preview_geometry_edited(self,identifier,values):
-        if not self._loading and not self.is_batch_busy() and self.layer_panel.set_geometry(identifier,values):
-            if not self.geometry_preview_timer.isActive():
-                self.geometry_preview_timer.start()
+    def _preview_geometry_edited(self, identifier, values):
+        if not self._loading and not self.is_batch_busy():
+            self._geometry_changed = self.layer_panel.set_geometry(identifier, values)
 
     def _preview_order_requested(self,identifier,direction):
         if self._loading or self.is_batch_busy(): return
         self.layer_panel.select_layer_id(identifier)
         self.layer_panel.move_layer(direction)
-        self._finish_geometry_edit()
+        self._finish_geometry_edit(force=True)
 
-    def _finish_geometry_edit(self):
-        self.geometry_preview_timer.stop()
-        self.edit_timer.stop()
+    def _finish_geometry_edit(self, *, force=False):
+        changed = getattr(self, '_geometry_changed', False)
+        refresh = getattr(self, '_preview_after_drag', False)
+        self._geometry_changed = self._preview_after_drag = False
         if not self._loading and not self.is_batch_busy():
-            self.persist()
-            self.update_preview()
+            if changed or force:
+                self.persist_editor()
+            if changed or force or refresh:
+                self.update_preview()
 
     def _commit_edit(self):
         key, identifier = ("copy_pool", self.current_copy_id) if self.current_copy_id else ("jobs", self.current_id)
@@ -950,6 +950,9 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
     def update_preview(self):
         if self.is_batch_busy():
             return
+        if self.preview.drag_active:
+            self._preview_after_drag = True
+            return
         try:
             settings = self.read_settings()
             job = self.active_entry()
@@ -1033,6 +1036,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         except Exception as error:
             self.preview.overlay = QtGui.QImage()
             self.preview.composite_planes = []
+            self.preview.set_drag_frame(None)
             self._overlay_status = str(error)
             self._update_preview_status()
         self.preview.update()
@@ -1087,6 +1091,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         if result.get("error"):
             self.preview.overlay = QtGui.QImage()
             self.preview.composite_planes = []
+            self.preview.set_drag_frame(None)
             self._overlay_status = "图层预览失败：" + result["error"]
             self._log("图层预览失败：" + result["error"] + "\n" + result.get("traceback", ""))
         else:
@@ -1094,6 +1099,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             background_label = "图片背景缩放快览" if preview_settings.get('_still_background') else "背景首帧"
             self.preview.overlay = result["image"]
             self.preview.composite_planes = result.get("planes", [])
+            self.preview.set_drag_frame(result.get('drag_frame'), preview_settings.get('layers', ()))
             if result.get('face_layouts'): self.preview.set_face_layouts(result['face_layouts'])
             editor = getattr(getattr(self.layer_panel, 'editor', None), 'geometry_editor', None)
             if editor and editor.layer and editor.layer.get('position_reference') == 'face':
@@ -2003,7 +2009,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         if not self.isHidden() or any(not window.isHidden() for window in self.findChildren(QtWidgets.QDialog)):
             return False, "请先正常关闭文案视频窗口及其子窗口，再重载插件。"
         if any(timer.isActive() for timer in (self.edit_timer, self.render_settings_timer,
-                                              self.geometry_preview_timer, self.animation_preview_timer)):
+                                              self.animation_preview_timer)):
             return False, "正在保存文案视频设置或收尾，请等结束后再重载。"
         return True, ""
 
@@ -2039,7 +2045,6 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self._batch_after_preview = None
         self.stop_playback()
         self.preview.cancel_drag()
-        self.geometry_preview_timer.stop()
         self._preview_pending = None
         self._overlay_pending = None
         self._overlay_request = None
@@ -2086,7 +2091,6 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             self._set_work_controls(False)
         self.stop_playback()
         self.preview.cancel_drag()
-        self.geometry_preview_timer.stop()
         if not self.is_batch_busy():
             self.edit_timer.stop()
             if not self.persist():

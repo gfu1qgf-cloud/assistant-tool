@@ -308,6 +308,7 @@ class PoolController(CustomPoolController, MattingController):
 
     def clear_editor(self):
         self.preview.composite_planes = []
+        self.preview.set_drag_frame(None)
         self.invalidate_playback()
         self._loading = True
         self.title.clear()
@@ -704,7 +705,6 @@ class PoolController(CustomPoolController, MattingController):
         self._batch_after_preview = None
         self.invalidate_playback()
         self.edit_timer.stop()
-        self.geometry_preview_timer.stop()
         self._loading = True
         self.preview.cancel_drag()
         self.current_id = self.current_copy_id = self.preview_video = ""

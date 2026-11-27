@@ -262,10 +262,12 @@ def image_rect(layer, image, width, height):
                         height*layer["y"]/100-size.height()*ay, size.width(), size.height())
 
 
-def compose_layers(text_images, layers, width, height, darkness, cache=None,tint_color="#000000",tint_strength=0, *, editor_timing=None):
+def compose_layers(text_images, layers, width, height, darkness, cache=None,tint_color="#000000",tint_strength=0, *, editor_timing=None, drag_frame=None):
     image = QtGui.QImage(width, height, QtGui.QImage.Format.Format_ARGB32_Premultiplied)
     # Darkness belongs to the video background, not the overlaid pictures or text.
     image.fill(QtGui.QColor(0, 0, 0, round(darkness*2.55)))
+    if drag_frame is not None:
+        drag_frame.reset(darkness, sum(1 for layer in layers if layer['enabled'] and layer['opacity']))
     painter = QtGui.QPainter(image)
     painter.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
     try:
@@ -276,6 +278,8 @@ def compose_layers(text_images, layers, width, height, darkness, cache=None,tint
                 raise ValueError("背景叠色颜色或强度无效。")
             color.setAlpha(round(strength*2.55))
             painter.fillRect(image.rect(),color)
+            if drag_frame is not None:
+                drag_frame.colors.append(color)
         for layer in layers:
             if not layer["enabled"] or layer["opacity"] == 0:
                 continue
@@ -343,14 +347,21 @@ def compose_layers(text_images, layers, width, height, darkness, cache=None,tint
                     center = rect.center()
                     rect = QtCore.QRectF(center.x()-size.width()/2+dx, center.y()-size.height()/2+dy,
                                          size.width(), size.height())
-                if layer.get('size_mode') == 'cover':
-                    painter.drawImage(rect, source, source_rect(source,width,height))
-                else:
+                crop = source_rect(source, width, height) if layer.get('size_mode') == 'cover' else None
+                if crop is None:
                     painter.drawImage(rect, source)
+                else:
+                    painter.drawImage(rect, source, crop)
                 if degrees:
                     painter.restore()
+                if drag_frame is not None:
+                    drag_frame.add(layer, source, rect, crop, opacity=layer['opacity']/100*opacity,
+                                   rotation=degrees, pivot=(pivot_x, pivot_y))
             else:
-                painter.drawImage(0, 0, text_images[layer["id"]])
+                text = text_images[layer['id']]
+                painter.drawImage(0, 0, text)
+                if drag_frame is not None:
+                    drag_frame.add(layer, text, QtCore.QRectF(text.rect()), opacity=layer['opacity']/100)
     finally:
         painter.end()
     return image

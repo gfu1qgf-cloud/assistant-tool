@@ -80,9 +80,32 @@ class Preview(QtWidgets.QWidget):
         self.layers,self.selected_id = [],""
         self.face_layouts = {}
         self._drag = None
+        self._proxy = None
+        self._pending_drag = None
         self.guides_visible, self.snapping_enabled = True, True
         self._alignment_guides = []
         self.setToolTip(self.toolTip()+' 右键可对齐、调整层级；拖动时智能吸附，按住Alt临时关闭。')
+
+    @property
+    def drag_active(self):
+        return self._drag is not None and self._drag['changed']
+
+    def set_drag_frame(self, frame, layers=()):
+        self._proxy = (frame, {layer['id']: tuple(layer.get(key) for key in GEOMETRY_KEYS)
+                               for layer in layers}) if frame is not None else None
+        if self._drag is None:
+            self._pending_drag = None
+
+    def _drag_frame(self, layer, origin_box):
+        if self._proxy is None:
+            return None
+        frame, geometry = self._proxy
+        identifier = layer['id']
+        if (frame.size != self.canvas_size or not frame.has_layer(identifier)
+                or geometry.get(identifier) != tuple(layer[key] for key in GEOMETRY_KEYS)
+                or origin_box.isEmpty()):
+            return None
+        return frame
 
     def set_guides_visible(self, enabled):
         self.guides_visible = bool(enabled)
@@ -216,8 +239,7 @@ class Preview(QtWidgets.QWidget):
         finally:
             painter.end()
 
-    def _paint_composition(self, painter, canvas):
-        """The polygon editor reuses the actual composition without selection guides."""
+    def _paint_background(self, painter, canvas):
         painter.fillRect(canvas, QtCore.Qt.GlobalColor.black)
         painter.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
         if not self.background.isNull() and getattr(self, 'background_visible', True):
@@ -227,6 +249,30 @@ class Preview(QtWidgets.QWidget):
             size *= self.background_zoom
             rect = QtCore.QRectF(canvas.center().x()-size.width()/2, canvas.center().y()-size.height()/2, size.width(), size.height())
             painter.save(); painter.setClipRect(canvas); painter.drawImage(rect, self.background); painter.restore()
+    def _paint_composition(self, painter, canvas, *, interactive=True):
+        """The polygon editor reuses the exact composition without selection guides."""
+        drag = (self._drag or self._pending_drag) if interactive else None
+        frame = drag.get('frame') if drag else None
+        if frame is not None and drag['changed']:
+            layer = next((layer for layer in self.layers if layer['id'] == drag['id']), None)
+            if layer is not None and canvas == drag['canvas']:
+                box = self.layer_rect(layer)
+                original = drag['box']
+                if layer['kind'] == 'image' and not drag.get('face'):
+                    # Pictures retain their proportions in the quick resize.
+                    image_scale = min(box.width()/original.width(), box.height()/original.height())
+                    size = original.size()*image_scale
+                    box = QtCore.QRectF(box.center().x()-size.width()/2, box.center().y()-size.height()/2,
+                                        size.width(), size.height())
+                key = (self.background.cacheKey(), self.cover, self.background_zoom,
+                       getattr(self, 'background_visible', True))
+                if drag.get('planes_key') != key:
+                    drag['planes'] = frame.layers_for_drag(canvas, drag['id'], self._paint_background)
+                    drag['planes_key'] = key
+                painter.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
+                frame.paint_drag(painter, canvas, drag['planes'], original, box)
+                return
+        self._paint_background(painter, canvas)
         if getattr(self, 'composite_planes', None):
             for mode, image in self.composite_planes:
                 painter.setCompositionMode({'normal': QtGui.QPainter.CompositionMode.CompositionMode_SourceOver,
@@ -243,7 +289,7 @@ class Preview(QtWidgets.QWidget):
         image.fill(QtCore.Qt.GlobalColor.black)
         painter = QtGui.QPainter(image)
         try:
-            self._paint_composition(painter, QtCore.QRectF(image.rect()))
+            self._paint_composition(painter, QtCore.QRectF(image.rect()), interactive=False)
         finally:
             painter.end()
         return image
@@ -317,8 +363,13 @@ class Preview(QtWidgets.QWidget):
         from .size_modes import is_full
         if layer and is_full(layer):
             self._drag=None;self.update();event.accept();return
-        self._drag = ({"id":identifier,"origin":position,"values":{key:layer[key] for key in GEOMETRY_KEYS},
-                       "handle":handle,"changed":False} if layer else None)
+        self._drag = None
+        if layer:
+            box = self.layer_rect(layer)
+            self._drag = {"id": identifier, "origin": position, "values": {key: layer[key] for key in GEOMETRY_KEYS},
+                          "handle": handle, "changed": False, "box": box, "canvas": self.canvas_rect(),
+                          "frame": self._drag_frame(layer, box), "face": layer.get('position_reference') == 'face',
+                          "targets": self.display_layers()}
         self.update()
         event.accept()
 
@@ -333,9 +384,12 @@ class Preview(QtWidgets.QWidget):
                 event.accept()
                 return
             layer = next((layer for layer in self.layers if layer["id"] == self._drag["id"]),None)
+            if not self._drag['changed'] and self._drag['frame'] is None and layer is not None:
+                self._drag['frame'] = self._drag_frame(layer, self._drag['box'])
             from .layers import MAX_VISUAL_SIZE_PERCENT
             values = dragged_geometry(self._drag["values"],delta.x()*100/canvas.width(),delta.y()*100/canvas.height(),self._drag["handle"],
                 max_size=MAX_VISUAL_SIZE_PERCENT if layer and layer['kind'] == 'image' else 100)
+            previous_guides = self._alignment_guides
             self._alignment_guides = []
             face = bool(layer and layer.get('position_reference') == 'face')
             if face and self._drag['handle']:
@@ -345,19 +399,20 @@ class Preview(QtWidgets.QWidget):
             if self.snapping_enabled and face and not self._drag['handle'] and not event.modifiers() & QtCore.Qt.KeyboardModifier.AltModifier:
                 from .preview_guides import targets
                 for axis,pixels in (('x',canvas.width()),('y',canvas.height())):
-                    choices = [(abs(target-values[axis]),target,name) for target,name in targets(self.display_layers(),layer['id'],axis) if 0 <= target <= 100]
+                    choices = [(abs(target-values[axis]),target,name) for target,name in targets(self._drag['targets'],layer['id'],axis) if 0 <= target <= 100]
                     gap,target,name = min(choices)
                     if gap*pixels/100 <= 6:
                         values[axis] = target; self._alignment_guides.append((axis,target,name))
             if self.snapping_enabled and not face and not event.modifiers() & QtCore.Qt.KeyboardModifier.AltModifier:
                 from .preview_guides import snapped_geometry
-                values,self._alignment_guides = snapped_geometry(values,self.display_layers(),self._drag['id'],
+                values,self._alignment_guides = snapped_geometry(values,self._drag['targets'],self._drag['id'],
                     (canvas.width(),canvas.height()),handle=self._drag['handle'],
                     max_size=MAX_VISUAL_SIZE_PERCENT if layer and layer['kind'] == 'image' else 100)
             if layer and any(layer[key] != values[key] for key in GEOMETRY_KEYS):
                 layer.update(values)
                 self._drag["changed"] = True
-                self.geometryEdited.emit(layer["id"],values)
+                self.update()
+            elif self._alignment_guides != previous_guides:
                 self.update()
             event.accept()
             return
@@ -373,12 +428,16 @@ class Preview(QtWidgets.QWidget):
     def mouseReleaseEvent(self,event):
         if self._drag and event.button() == QtCore.Qt.MouseButton.LeftButton:
             self.mouseMoveEvent(event)
-            changed = self._drag["changed"]
-            self._drag = None
+            drag, self._drag = self._drag, None
             self._alignment_guides = []
-            self.update()
-            if changed:
+            layer = next((layer for layer in self.layers if layer['id'] == drag['id']), None)
+            if drag['changed'] and layer is not None:
+                values = {key: layer[key] for key in GEOMETRY_KEYS}
+                if values != drag['values']:
+                    self._pending_drag = drag if drag['frame'] is not None else None
+                    self.geometryEdited.emit(layer['id'], values)
                 self.geometryCommitted.emit()
+            self.update()
             event.accept()
             return
         super().mouseReleaseEvent(event)
