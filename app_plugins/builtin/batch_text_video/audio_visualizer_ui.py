@@ -2,13 +2,14 @@
 from qt_compat import QtCore, QtGui, QtWidgets
 
 from .audio_visualizer import STYLES
+from .audio_visualizer_soft_bars import CONTROLS as BAR_CONTROLS, FIELDS as BAR_FIELDS, STYLE as BAR_STYLE
 from .color_field import ColorField
 from .component_ui import Combo, Spin
 from .palette_rules import set_rule
 from .palette_ui import attach_button
 
 FIELDS = {'source', 'pool_id', 'sequence_items', 'sequence_cursor', 'path', 'name', 'opacity',
-          'visualizer_style', 'visualizer_color', 'visualizer_gain', 'color_rules'}
+          'visualizer_style', 'visualizer_color', 'visualizer_gain', 'color_rules'} | BAR_FIELDS
 
 
 class AudioVisualizerProperties(QtWidgets.QWidget):
@@ -52,7 +53,7 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
         self.style = Combo()
         for label, value in STYLES:
             self.style.addItem(label, value)
-        self.style.currentIndexChanged.connect(self.edit)
+        self.style.currentIndexChanged.connect(self.change_style)
         appearance.addRow('样式', self.style)
         self.color = ColorField('#52e4ff')
         attach_button(self.color, lambda: self.layer, 'visualizer_color', self.edit)
@@ -61,6 +62,13 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
         self.opacity = self.spin(0, 100, appearance, '不透明度')
         self.gain = self.spin(10, 800, appearance, '灵敏度')
         self.gain.setToolTip('提高灵敏度会放大图形响应。')
+        self.bar_controls = {}
+        for field, title, low, high, _, suffix, tip in BAR_CONTROLS:
+            spin = self.spin(low, high, appearance, title)
+            spin.setDecimals(0)
+            spin.setSuffix(suffix)
+            spin.setToolTip(tip)
+            self.bar_controls[field] = (spin, appearance.labelForField(spin))
 
     def spin(self, low, high, form, title):
         spin = Spin()
@@ -99,6 +107,9 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
             self.color.update()
             self.opacity.setValue(layer['opacity'])
             self.gain.setValue(layer['visualizer_gain'])
+            for field, _, _, _, default, _, _ in BAR_CONTROLS:
+                self.bar_controls[field][0].setValue(layer.get(field, default))
+            self.update_style()
         finally:
             self.loading = False
 
@@ -131,6 +142,17 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
             self.update_source()
             self.edit()
 
+    def update_style(self):
+        show_bars = self.style.currentData() == BAR_STYLE
+        for spin, label in self.bar_controls.values():
+            spin.setVisible(show_bars)
+            label.setVisible(show_bars)
+
+    def change_style(self, *_):
+        if not self.loading:
+            self.update_style()
+            self.edit()
+
     def pick_color(self):
         if not self.layer:
             return
@@ -151,6 +173,8 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
         self.layer.update(source=source, pool_id=pool, name=self.name.text().strip() or '音频可视化',
             visualizer_style=self.style.currentData(), visualizer_color=self.color.text(),
             visualizer_gain=self.gain.value(), opacity=self.opacity.value())
+        if self.layer['visualizer_style'] == BAR_STYLE:
+            self.layer.update({field: int(spin.value()) for field, (spin, _) in self.bar_controls.items()})
         self.changed.emit(dict(self.layer))
 
 

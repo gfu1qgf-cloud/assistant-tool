@@ -10,6 +10,7 @@ import numpy as np
 from qt_compat import QtGui, QtWidgets
 from app_plugins.builtin.batch_text_video import engine, render_assignment
 from app_plugins.builtin.batch_text_video.audio_visualizer import KIND, STYLES, new_visualizer
+from app_plugins.builtin.batch_text_video.audio_visualizer_soft_bars import STYLE as BAR_STYLE
 from app_plugins.builtin.batch_text_video.components import commit_sequences, resolve_sources
 from app_plugins.builtin.batch_text_video.layer_ui import LayerPanel
 from app_plugins.builtin.batch_text_video.layers import componentize_layers
@@ -48,11 +49,23 @@ class AudioVisualizerModelTests(unittest.TestCase):
         editor = panel.editor.audio_visualizer_properties
         self.assertEqual(panel.current()['kind'], KIND)
         self.assertEqual(editor.source.currentData(), 'voice')
+        self.assertEqual(editor.style.currentData(), BAR_STYLE)
+        editor.bar_controls['visualizer_bar_count'][0].setValue(40)
+        self.assertEqual(panel.current()['visualizer_bar_count'], 40)
+        editor.bar_controls['visualizer_bar_radius'][0].setValue(73)
+        editor.bar_controls['visualizer_bar_attack'][0].setValue(54)
+        editor.bar_controls['visualizer_bar_smooth'][0].setValue(5)
         editor.source.setCurrentIndex(editor.source.findData('pool'))
         self.assertGreaterEqual(editor.pool.findData('spoken'), 0)
         self.assertEqual(editor.pool.findData('photos'), -1)
         self.assertGreaterEqual(editor.pool.findData('shared:music'), 0)
         editor.pool.setCurrentIndex(editor.pool.findData('spoken'))
+        editor.style.setCurrentIndex(editor.style.findData('spectrum'))
+        self.assertTrue(editor.bar_controls['visualizer_bar_count'][0].isHidden())
+        editor.style.setCurrentIndex(editor.style.findData(BAR_STYLE))
+        self.assertEqual(editor.bar_controls['visualizer_bar_radius'][0].value(), 73)
+        self.assertEqual(editor.bar_controls['visualizer_bar_attack'][0].value(), 54)
+        self.assertEqual(editor.bar_controls['visualizer_bar_smooth'][0].value(), 5)
         editor.style.setCurrentIndex(editor.style.findData('spectrum'))
         editor.opacity.setValue(72.)
         editor.gain.setValue(225.)
@@ -182,11 +195,16 @@ class AudioVisualizerExportTests(unittest.TestCase):
         self.assertFalse(np.array_equal(frames[14], frames[18]))
 
     def test_music_uses_the_prepared_audio_clock_in_preview_and_export(self):
+        for style in ('spectrum', BAR_STYLE):
+            with self.subTest(style=style):
+                self.check_music_preview(style)
+
+    def check_music_preview(self, style):
         music = self.source('music', 1160, 3.5)
         self.state['settings'].update(music_enabled=True, skip_silence=False)
         self.state['music'] = [dict(media_item('song', music), cursor=1.1, audio_key='')]
         self.state['next_music_id'] = 'song'
-        layer = dict(new_visualizer(), source='music', visualizer_style='spectrum')
+        layer = dict(new_visualizer(), source='music', visualizer_style=style)
         result = self.encode(layer)
         reference = self.encode(dict(layer, source='voice'), name='music-baseline')
         self.assertEqual(self.decoded_audio(result), self.decoded_audio(reference))
@@ -234,6 +252,40 @@ class AudioVisualizerExportTests(unittest.TestCase):
                                          QtGui.QImage.Format.Format_RGB888)
                     self.assertTrue(image.save(str(Path(os.environ['BATCH_VISUALIZER_QA']) / (style + '.png'))))
         self.assertEqual(len(set(visible)), len(STYLES))
+
+    def test_rounded_spectrum_mirrors_and_keeps_audio_and_intermediates_clean(self):
+        voice = self.source('bars-voice', 380)
+        self.job['voice_path'] = voice
+        self.state['settings']['use_voice'] = True
+        layer = dict(new_visualizer(), visualizer_style=BAR_STYLE, visualizer_bar_count=24,
+                     width=82, height=56, y=50)
+        output = self.encode(layer)
+        unlit = self.encode(dict(layer, visualizer_bar_glow=0), name='unlit')
+        baseline = self.encode(dict(layer, source='music'), name='baseline')
+        self.assertEqual(self.decoded_audio(output), self.decoded_audio(baseline))
+        sample = self.frames(output)[14]
+        without_glow = self.frames(unlit)[14]
+        self.assertGreater(np.sum(sample[:, :, 0] > 8), np.sum(without_glow[:, :, 0] > 8))
+        mirror = sample[:90, :, 0].astype(np.float32) - sample[90:, :, 0][::-1].astype(np.float32)
+        self.assertLess(np.abs(mirror).mean(), 8)
+        self.assertGreater(sample[:, :, 0].max(), 140)
+        self.assertLess(sample[:30].max(), 18)
+        self.assertFalse(list(self.root.glob('.text-video-*')))
+        self.assertFalse(list(self.root.glob('*.png')))
+
+    def test_soft_bar_roundness_and_release_reach_the_native_compositor(self):
+        audio = self.root / 'short-pulse.wav'
+        self.ffmpeg('-f', 'lavfi', '-i',
+            'aevalsrc=(0.22*sin(2*PI*285*t)+0.18*sin(2*PI*910*t))*lt(t\\,0.75):s=48000:d=1.6', audio)
+        self.state['settings']['use_voice'] = True
+        self.job['voice_path'] = str(audio)
+        layer = dict(new_visualizer(), visualizer_bar_count=32, visualizer_bar_glow=0,
+                     y=50, height=62, visualizer_bar_radius=0, visualizer_bar_release=0)
+        sharp = self.frames(self.encode(layer, name='sharp'))
+        soft = self.frames(self.encode(dict(layer, visualizer_bar_radius=95, visualizer_bar_release=97), name='soft'))
+        self.assertFalse(np.array_equal(sharp[12], soft[12]))
+        self.assertGreater(np.count_nonzero(soft[29, :, :, 0] > 28),
+                           np.count_nonzero(sharp[29, :, :, 0] > 28) + 10)
 
     def test_pool_audio_drives_video_without_adding_audio_and_invalidates_preview(self):
         path = self.source('guide', 499, .76)

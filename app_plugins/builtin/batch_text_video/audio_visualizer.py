@@ -4,17 +4,19 @@ from pathlib import Path
 import uuid
 
 from qt_compat import QtCore, QtGui
+from . import audio_visualizer_soft_bars as soft_bars
 
 KIND = 'audio_visualizer'
 MAX_VISUALIZERS = 4
-STYLES = (('线形波形', 'wave'), ('居中振幅', 'amplitude'), ('频谱柱', 'spectrum'),
+STYLES = (('柔光镜像柱', soft_bars.STYLE), ('线形波形', 'wave'), ('居中振幅', 'amplitude'), ('频谱柱', 'spectrum'),
           ('环形频谱', 'radial'), ('霓虹波形', 'neon'), ('跳动频谱点', 'dots'))
 DEFAULTS = {'visualizer_style': 'wave', 'visualizer_color': '#52e4ff', 'visualizer_gain': 150.}
 
 
 def new_visualizer():
-    return dict(DEFAULTS, id=uuid.uuid4().hex, kind=KIND, name='音频可视化', source='voice',
-                enabled=True, opacity=100, x=50, y=83, width=76, height=14)
+    return dict(DEFAULTS, visualizer_style=soft_bars.STYLE, visualizer_color='#ffffff',
+                id=uuid.uuid4().hex, kind=KIND, name='音频可视化', source='voice',
+                enabled=True, opacity=100, x=50, y=83, width=76, height=14, **soft_bars.DEFAULTS)
 
 
 def normalize(layer):
@@ -22,6 +24,8 @@ def normalize(layer):
         layer.setdefault(key, value)
     if layer['visualizer_style'] not in {value for _, value in STYLES}:
         raise ValueError('音频可视化的样式无效。')
+    if layer['visualizer_style'] == soft_bars.STYLE or soft_bars.FIELDS.intersection(layer):
+        soft_bars.normalize(layer)
     value = layer['visualizer_gain']
     if type(value) not in (int, float) or not math.isfinite(value) or not 10 <= value <= 800:
         raise ValueError('音频可视化的灵敏度须为 10–800%。')
@@ -86,7 +90,9 @@ def poster(layer):
     painter = QtGui.QPainter(image)
     try:
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-        if stage in {'wave', 'neon'}:
+        if stage == soft_bars.STYLE:
+            soft_bars.draw_poster(painter, image, layer, color)
+        elif stage in {'wave', 'neon'}:
             path = QtGui.QPainterPath(QtCore.QPointF(0, 56))
             for x in range(1, 380):
                 amplitude = (9 + 26 * abs(math.sin(x * .024))) * gain
@@ -173,9 +179,12 @@ def radial_maps(directory, size, bands, depth):
 def graphics_chain(args, filters, audio, plane, index, label, layer, size, duration, fps, directory):
     from .layer_transform import angle, native_rotate
     w, h = size
+    style = layer['visualizer_style']
+    if style == soft_bars.STYLE:
+        soft_bars.append(filters, audio, plane, label, layer, w, h, duration, fps)
+        return 0
     factor = min(1., 960 / w, 360 / h)
     aw, ah = max(2, round(w * factor)), max(2, round(h * factor))
-    style = layer['visualizer_style']
     if style == 'radial':
         edge = max(2, min(w, h, 320))
         aw, ah = 64, max(2, round(edge * .23))
