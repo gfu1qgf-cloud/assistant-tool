@@ -10,6 +10,7 @@ import numpy as np
 from qt_compat import QtGui, QtWidgets
 from app_plugins.builtin.batch_text_video import engine, render_assignment
 from app_plugins.builtin.batch_text_video.audio_visualizer import KIND, STYLES, new_visualizer
+from app_plugins.builtin.batch_text_video.audio_visualizer_atmosphere import AFTERGLOW, PARTICLES
 from app_plugins.builtin.batch_text_video.audio_visualizer_soft_bars import STYLE as BAR_STYLE
 from app_plugins.builtin.batch_text_video.components import commit_sequences, resolve_sources
 from app_plugins.builtin.batch_text_video.layer_ui import LayerPanel
@@ -106,6 +107,34 @@ class AudioVisualizerModelTests(unittest.TestCase):
             loaded = store.load()
             self.assertEqual(saved['settings']['layers'][0], loaded['settings']['layers'][0])
 
+    def test_atmosphere_settings_survive_style_changes_and_keep_custom_geometry_and_color(self):
+        state = fresh_state()
+        panel = LayerPanel([], '.', settings=state['settings'])
+        self.addCleanup(panel.deleteLater)
+        panel.add_audio_visualizer()
+        editor = panel.editor.audio_visualizer_properties
+        editor.style.setCurrentIndex(editor.style.findData(AFTERGLOW))
+        self.assertEqual(panel.current()['visualizer_color'], '#ffbd77')
+        self.assertEqual((panel.current()['width'], panel.current()['height']), (100, 100))
+        controls = editor.atmosphere_controls
+        controls['visualizer_atmosphere_strength'][0].setValue(125)
+        controls['visualizer_atmosphere_speed'][0].setValue(180)
+        controls['visualizer_atmosphere_trail'][0].setValue(1.45)
+        panel.editor.geometry_editor.properties['height'].setValue(61)
+        editor.color.setText('#b684e7')
+        editor.edit()
+        editor.style.setCurrentIndex(editor.style.findData(PARTICLES))
+        layer = panel.current()
+        self.assertEqual((layer['height'], layer['visualizer_color']), (61, '#b684e7'))
+        self.assertEqual([layer[field] for field in controls], [125, 180, 1.45])
+        editor.style.setCurrentIndex(editor.style.findData(BAR_STYLE))
+        self.assertTrue(controls['visualizer_atmosphere_trail'][0].isHidden())
+        editor.style.setCurrentIndex(editor.style.findData(AFTERGLOW))
+        self.assertEqual(controls['visualizer_atmosphere_trail'][0].value(), 1.45)
+        state['settings'].update(layers=panel.values(), darkness=0)
+        image, _ = render_overlay('', '', *SIZE, state['settings'])
+        self.assertTrue(any(image.pixelColor(6, y).alpha() > 55 for y in range(50, 131)))
+
     def test_shared_pool_rebind_and_reservation_use_the_same_live_items(self):
         state = fresh_state()
         shared = state['shared_music_pools'][0]
@@ -195,7 +224,7 @@ class AudioVisualizerExportTests(unittest.TestCase):
         self.assertFalse(np.array_equal(frames[14], frames[18]))
 
     def test_music_uses_the_prepared_audio_clock_in_preview_and_export(self):
-        for style in ('spectrum', BAR_STYLE):
+        for style in ('spectrum', BAR_STYLE, AFTERGLOW, PARTICLES):
             with self.subTest(style=style):
                 self.check_music_preview(style)
 
@@ -205,6 +234,8 @@ class AudioVisualizerExportTests(unittest.TestCase):
         self.state['music'] = [dict(media_item('song', music), cursor=1.1, audio_key='')]
         self.state['next_music_id'] = 'song'
         layer = dict(new_visualizer(), source='music', visualizer_style=style)
+        if style in {AFTERGLOW, PARTICLES}:
+            layer.update(y=50, width=100, height=100, visualizer_atmosphere_strength=155)
         result = self.encode(layer)
         reference = self.encode(dict(layer, source='voice'), name='music-baseline')
         self.assertEqual(self.decoded_audio(result), self.decoded_audio(reference))
@@ -220,9 +251,11 @@ class AudioVisualizerExportTests(unittest.TestCase):
         self.assertIn('path', data[0], data)
         preview = self.frames(data[0]['path'])
         final = self.frames(result)
-        self.assertGreater(int(preview[12].max()), 120)
-        export_pixels = (final[12, :, :, 1] > 100).sum()
-        preview_pixels = (preview[12, :, :, 1] > 100).sum()
+        atmosphere = style in {AFTERGLOW, PARTICLES}
+        self.assertGreater(int(preview[12].max()), 55 if atmosphere else 120)
+        level = 35 if atmosphere else 100
+        export_pixels = (final[12, :, :, 1] > level).sum()
+        preview_pixels = (preview[12, :, :, 1] > level).sum()
         self.assertGreater(export_pixels, 10)
         self.assertAlmostEqual(preview_pixels, export_pixels, delta=export_pixels*.25 + 10)
 
@@ -240,7 +273,7 @@ class AudioVisualizerExportTests(unittest.TestCase):
                 result = self.encode(layer, name=style)
                 frames = self.frames(result)
                 first, later = frames[12], frames[17]
-                self.assertGreater(int(first.max()), 110)
+                self.assertGreater(int(first.max()), 24 if style in {AFTERGLOW, PARTICLES} else 110)
                 self.assertLess(int(first[:28, :, :].max()), 20)
                 self.assertFalse(np.array_equal(first, later))
                 visible.append(first.tobytes())
@@ -286,6 +319,43 @@ class AudioVisualizerExportTests(unittest.TestCase):
         self.assertFalse(np.array_equal(sharp[12], soft[12]))
         self.assertGreater(np.count_nonzero(soft[29, :, :, 0] > 28),
                            np.count_nonzero(sharp[29, :, :, 0] > 28) + 10)
+
+    def test_afterglow_follows_audible_signal_and_trail_without_changing_sound(self):
+        audio = self.root / 'afterglow-pulse.wav'
+        self.ffmpeg('-f', 'lavfi', '-i',
+            'aevalsrc=0.37*sin(2*PI*192*t)*between(t\\,0.24\\,0.75):s=48000:d=1.6', audio)
+        self.state['settings']['use_voice'] = True
+        self.job['voice_path'] = str(audio)
+        shape = dict(new_visualizer(), visualizer_style=AFTERGLOW, visualizer_color='#ff9b50',
+                     width=100, height=100, y=50, visualizer_atmosphere_speed=0)
+        short = self.encode(dict(shape, visualizer_atmosphere_trail=0), name='quick-fade')
+        long = self.encode(dict(shape, visualizer_atmosphere_trail=2), name='long-fade')
+        blue = self.frames(self.encode(dict(shape, visualizer_color='#288eff'), name='blue'))[15]
+        self.assertEqual(self.decoded_audio(short), self.decoded_audio(long))
+        quick, slow = self.frames(short), self.frames(long)
+        edge_level = slow[:, :, :70, 0].mean(axis=(1, 2))
+        self.assertGreater(edge_level[15], edge_level[2] + 10)
+        self.assertGreater(edge_level[27], quick[27, :, :70, 0].mean() + 5)
+        self.assertGreater(edge_level[15], slow[15, 60:120, 140:180, 0].mean() * 3)
+        self.assertLess(edge_level[-2], edge_level[15])
+        self.assertGreater(blue[:, :70, 2].mean(), blue[:, :70, 0].mean() + 10)
+
+    def test_particles_follow_pool_audio_and_speed_and_strength_are_independent(self):
+        path = self.source('particle-cue', 499)
+        self.state['resource_pools'] = [{'id': 'dust', 'name': '微粒节奏', 'kind': 'voice',
+                                        'items': [media_item('cue', path)], 'next_id': ''}]
+        layer = dict(new_visualizer(), visualizer_style=PARTICLES, visualizer_color='#8cd8ff',
+                     source='pool', pool_id='dust', width=100, height=100, y=50,
+                     visualizer_atmosphere_trail=0)
+        fast = self.encode(dict(layer, visualizer_atmosphere_speed=180), name='dust-motion')
+        still = self.encode(dict(layer, visualizer_atmosphere_speed=0), name='dust-fixed')
+        off = self.encode(dict(layer, visualizer_atmosphere_strength=0), name='dust-off')
+        ffprobe = str(Path(FFMPEG).with_name('ffprobe.exe'))
+        self.assertFalse(engine.probe(fast, ffprobe)['audio'])
+        a, b, c = map(self.frames, (fast, still, off))
+        self.assertGreater(int(a[16, :, :, 2].max()), 60)
+        self.assertFalse(np.array_equal(a[16], b[16]))
+        self.assertLess(int(c.max()), 14)
 
     def test_pool_audio_drives_video_without_adding_audio_and_invalidates_preview(self):
         path = self.source('guide', 499, .76)

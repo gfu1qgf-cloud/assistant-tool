@@ -2,6 +2,7 @@
 from qt_compat import QtCore, QtGui, QtWidgets
 
 from .audio_visualizer import STYLES
+from . import audio_visualizer_atmosphere as atmosphere
 from .audio_visualizer_soft_bars import CONTROLS as BAR_CONTROLS, FIELDS as BAR_FIELDS, STYLE as BAR_STYLE
 from .color_field import ColorField
 from .component_ui import Combo, Spin
@@ -9,7 +10,11 @@ from .palette_rules import set_rule
 from .palette_ui import attach_button
 
 FIELDS = {'source', 'pool_id', 'sequence_items', 'sequence_cursor', 'path', 'name', 'opacity',
-          'visualizer_style', 'visualizer_color', 'visualizer_gain', 'color_rules'} | BAR_FIELDS
+          'visualizer_style', 'visualizer_color', 'visualizer_gain', 'color_rules',
+          'x', 'y', 'width', 'height'} | BAR_FIELDS | atmosphere.FIELDS
+STYLE_COLORS = {BAR_STYLE: '#ffffff', **atmosphere.COLORS}
+BAR_BOX = {'x': 50., 'y': 83., 'width': 76., 'height': 14.}
+ATMOSPHERE_BOX = {'x': 50., 'y': 50., 'width': 100., 'height': 100.}
 
 
 class AudioVisualizerProperties(QtWidgets.QWidget):
@@ -62,6 +67,14 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
         self.opacity = self.spin(0, 100, appearance, '不透明度')
         self.gain = self.spin(10, 800, appearance, '灵敏度')
         self.gain.setToolTip('提高灵敏度会放大图形响应。')
+        self.atmosphere_controls = {}
+        for field, title, low, high, _, decimals, suffix, tip in atmosphere.CONTROLS:
+            spin = self.spin(low, high, appearance, title)
+            spin.setDecimals(decimals)
+            spin.setSuffix(suffix)
+            spin.setSingleStep(.1 if decimals else 5)
+            spin.setToolTip(tip)
+            self.atmosphere_controls[field] = (spin, appearance.labelForField(spin))
         self.bar_controls = {}
         for field, title, low, high, _, suffix, tip in BAR_CONTROLS:
             spin = self.spin(low, high, appearance, title)
@@ -109,6 +122,8 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
             self.gain.setValue(layer['visualizer_gain'])
             for field, _, _, _, default, _, _ in BAR_CONTROLS:
                 self.bar_controls[field][0].setValue(layer.get(field, default))
+            for field, _, _, _, default, _, _, _ in atmosphere.CONTROLS:
+                self.atmosphere_controls[field][0].setValue(layer.get(field, default))
             self.update_style()
         finally:
             self.loading = False
@@ -143,15 +158,27 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
             self.edit()
 
     def update_style(self):
-        show_bars = self.style.currentData() == BAR_STYLE
-        for spin, label in self.bar_controls.values():
-            spin.setVisible(show_bars)
-            label.setVisible(show_bars)
+        style = self.style.currentData()
+        for fields, shown in ((self.bar_controls, style == BAR_STYLE),
+                              (self.atmosphere_controls, style in atmosphere.COLORS)):
+            for spin, label in fields.values():
+                spin.setVisible(shown)
+                label.setVisible(shown)
 
     def change_style(self, *_):
-        if not self.loading:
-            self.update_style()
-            self.edit()
+        if self.loading or not self.layer:
+            return
+        previous, current = self.layer['visualizer_style'], self.style.currentData()
+        fixed_color = not self.layer.get('color_rules', {}).get('visualizer_color')
+        if fixed_color and self.color.text() == STYLE_COLORS.get(previous, '#52e4ff'):
+            self.color.setText(STYLE_COLORS.get(current, '#52e4ff'))
+        immersive, was_immersive = current in atmosphere.COLORS, previous in atmosphere.COLORS
+        if immersive != was_immersive and self.layer.get('size_mode', 'fixed') == 'fixed':
+            old_box = ATMOSPHERE_BOX if was_immersive else BAR_BOX
+            if all(self.layer.get(key) == value for key, value in old_box.items()):
+                self.layer.update(ATMOSPHERE_BOX if immersive else BAR_BOX)
+        self.update_style()
+        self.edit()
 
     def pick_color(self):
         if not self.layer:
@@ -175,6 +202,8 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
             visualizer_gain=self.gain.value(), opacity=self.opacity.value())
         if self.layer['visualizer_style'] == BAR_STYLE:
             self.layer.update({field: int(spin.value()) for field, (spin, _) in self.bar_controls.items()})
+        elif self.layer['visualizer_style'] in atmosphere.COLORS:
+            self.layer.update({field: spin.value() for field, (spin, _) in self.atmosphere_controls.items()})
         self.changed.emit(dict(self.layer))
 
 

@@ -4,11 +4,13 @@ from pathlib import Path
 import uuid
 
 from qt_compat import QtCore, QtGui
+from . import audio_visualizer_atmosphere as atmosphere
 from . import audio_visualizer_soft_bars as soft_bars
 
 KIND = 'audio_visualizer'
 MAX_VISUALIZERS = 4
-STYLES = (('柔光镜像柱', soft_bars.STYLE), ('线形波形', 'wave'), ('居中振幅', 'amplitude'), ('频谱柱', 'spectrum'),
+STYLES = (('柔光镜像柱', soft_bars.STYLE), *atmosphere.STYLES,
+          ('线形波形', 'wave'), ('居中振幅', 'amplitude'), ('频谱柱', 'spectrum'),
           ('环形频谱', 'radial'), ('霓虹波形', 'neon'), ('跳动频谱点', 'dots'))
 DEFAULTS = {'visualizer_style': 'wave', 'visualizer_color': '#52e4ff', 'visualizer_gain': 150.}
 
@@ -26,6 +28,8 @@ def normalize(layer):
         raise ValueError('音频可视化的样式无效。')
     if layer['visualizer_style'] == soft_bars.STYLE or soft_bars.FIELDS.intersection(layer):
         soft_bars.normalize(layer)
+    if layer['visualizer_style'] in atmosphere.COLORS or atmosphere.FIELDS.intersection(layer):
+        atmosphere.normalize(layer)
     value = layer['visualizer_gain']
     if type(value) not in (int, float) or not math.isfinite(value) or not 10 <= value <= 800:
         raise ValueError('音频可视化的灵敏度须为 10–800%。')
@@ -82,6 +86,8 @@ def box(layer, width, height):
 def poster(layer):
     """A lightweight design placeholder. Playback renders the actual signal."""
     stage = layer['visualizer_style']
+    if stage in atmosphere.COLORS:
+        return atmosphere.poster(layer)
     w, h = (240, 240) if stage == 'radial' else (380, 112)
     image = QtGui.QImage(w, h, QtGui.QImage.Format.Format_ARGB32_Premultiplied)
     image.fill(QtCore.Qt.GlobalColor.transparent)
@@ -180,6 +186,8 @@ def graphics_chain(args, filters, audio, plane, index, label, layer, size, durat
     from .layer_transform import angle, native_rotate
     w, h = size
     style = layer['visualizer_style']
+    if style in atmosphere.COLORS:
+        return atmosphere.append(args, filters, audio, plane, index, label, layer, size, duration, fps, directory)
     if style == soft_bars.STYLE:
         soft_bars.append(filters, audio, plane, label, layer, w, h, duration, fps)
         return 0
@@ -244,10 +252,12 @@ def append(args, filters, layer, index, background, label, width, height, durati
     start, end = bounds(layer, duration)
     source = layer['source']
     path = layer.get('path')
+    invisible = (layer['visualizer_style'] in atmosphere.COLORS
+                 and not layer['visualizer_atmosphere_strength'])
     absent = ((source == 'voice' and not has_voice) or (source == 'music' and not has_music)
               or (source not in {'voice', 'music'} and not path))
-    if start >= end or absent:
-        if absent and start < end:
+    if start >= end or absent or invisible:
+        if absent and start < end and not invisible:
             report(f'{layer["name"]}：没有可用的来源音轨，已隐藏。')
         filters.append(f'[{background}]null[{label}]')
         return 0
