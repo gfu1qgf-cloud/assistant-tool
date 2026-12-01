@@ -794,9 +794,10 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
             from .music_inputs import append_inputs
             needed = duration
             if preview_limit is not None:
-                from .audio_visualizer_soft_bars import STYLE as SOFT_BARS, ANALYSIS_LOOKAHEAD
+                from .audio_visualizer import SHAPED_SPECTRUM
+                from .audio_visualizer_soft_bars import ANALYSIS_LOOKAHEAD
                 reserve_context = 'music' in visualizer_taps and any(
-                    kind == AUDIO_VISUALIZER and layer['source'] == 'music' and layer['visualizer_style'] == SOFT_BARS
+                    kind == AUDIO_VISUALIZER and layer['source'] == 'music' and layer['visualizer_style'] in SHAPED_SPECTRUM
                     for kind, layer in prepared)
                 needed = min(duration, preview_limit + (ANALYSIS_LOOKAHEAD if reserve_context else 0.))
             count, music_input, music_start = append_inputs(args, filters, music, next_index, needed,

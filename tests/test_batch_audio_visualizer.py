@@ -11,6 +11,7 @@ from qt_compat import QtGui, QtWidgets
 from app_plugins.builtin.batch_text_video import engine, render_assignment
 from app_plugins.builtin.batch_text_video.audio_visualizer import KIND, STYLES, new_visualizer
 from app_plugins.builtin.batch_text_video.audio_visualizer_atmosphere import AFTERGLOW, PARTICLES
+from app_plugins.builtin.batch_text_video.audio_visualizer_spectrum import GRID, RIBBON, RINGS
 from app_plugins.builtin.batch_text_video.audio_visualizer_soft_bars import STYLE as BAR_STYLE
 from app_plugins.builtin.batch_text_video.components import commit_sequences, resolve_sources
 from app_plugins.builtin.batch_text_video.layer_ui import LayerPanel
@@ -106,6 +107,31 @@ class AudioVisualizerModelTests(unittest.TestCase):
             saved = store.save(state, 0)
             loaded = store.load()
             self.assertEqual(saved['settings']['layers'][0], loaded['settings']['layers'][0])
+
+    def test_shaped_spectrum_controls_are_independent_of_style_switching(self):
+        panel = LayerPanel([], '.', settings=fresh_state()['settings'])
+        self.addCleanup(panel.deleteLater)
+        panel.add_audio_visualizer()
+        editor = panel.editor.audio_visualizer_properties
+        editor.style.setCurrentIndex(editor.style.findData(RIBBON))
+        fields = editor.spectrum_controls
+        fields['visualizer_spectrum_hue'][0].setValue(-42)
+        fields['visualizer_spectrum_line'][0].setValue(6)
+        self.assertTrue(fields['visualizer_spectrum_rows'][0].isHidden())
+        editor.bar_controls['visualizer_bar_attack'][0].setValue(61)
+        editor.style.setCurrentIndex(editor.style.findData(GRID))
+        fields['visualizer_spectrum_rows'][0].setValue(15)
+        self.assertTrue(fields['visualizer_spectrum_line'][0].isHidden())
+        editor.style.setCurrentIndex(editor.style.findData(RINGS))
+        self.assertEqual(panel.current()['height'], 46)
+        self.assertFalse(editor.bar_controls['visualizer_bar_gap'][0].isHidden())
+        editor.style.setCurrentIndex(editor.style.findData(RIBBON))
+        self.assertEqual(panel.current()['height'], 14)
+        self.assertEqual([panel.current()[key] for key in
+            ('visualizer_spectrum_hue', 'visualizer_spectrum_line',
+             'visualizer_spectrum_rows', 'visualizer_bar_attack')], [-42, 6, 15, 61])
+        image, _ = render_overlay('', '', *SIZE, dict(fresh_state()['settings'], layers=panel.values(), darkness=0))
+        self.assertTrue(any(image.pixelColor(x, 145).alpha() for x in range(40, 270)))
 
     def test_atmosphere_settings_survive_style_changes_and_keep_custom_geometry_and_color(self):
         state = fresh_state()
@@ -224,7 +250,7 @@ class AudioVisualizerExportTests(unittest.TestCase):
         self.assertFalse(np.array_equal(frames[14], frames[18]))
 
     def test_music_uses_the_prepared_audio_clock_in_preview_and_export(self):
-        for style in ('spectrum', BAR_STYLE, AFTERGLOW, PARTICLES):
+        for style in ('spectrum', BAR_STYLE, AFTERGLOW, PARTICLES, RIBBON, RINGS):
             with self.subTest(style=style):
                 self.check_music_preview(style)
 
@@ -236,6 +262,8 @@ class AudioVisualizerExportTests(unittest.TestCase):
         layer = dict(new_visualizer(), source='music', visualizer_style=style)
         if style in {AFTERGLOW, PARTICLES}:
             layer.update(y=50, width=100, height=100, visualizer_atmosphere_strength=155)
+        elif style == RINGS:
+            layer.update(y=50, width=85, height=70)
         result = self.encode(layer)
         reference = self.encode(dict(layer, source='voice'), name='music-baseline')
         self.assertEqual(self.decoded_audio(result), self.decoded_audio(reference))
@@ -251,9 +279,9 @@ class AudioVisualizerExportTests(unittest.TestCase):
         self.assertIn('path', data[0], data)
         preview = self.frames(data[0]['path'])
         final = self.frames(result)
-        atmosphere = style in {AFTERGLOW, PARTICLES}
-        self.assertGreater(int(preview[12].max()), 55 if atmosphere else 120)
-        level = 35 if atmosphere else 100
+        soft = style in {AFTERGLOW, PARTICLES, RIBBON, RINGS}
+        self.assertGreater(int(preview[12].max()), 55 if soft else 120)
+        level = 35 if soft else 100
         export_pixels = (final[12, :, :, 1] > level).sum()
         preview_pixels = (preview[12, :, :, 1] > level).sum()
         self.assertGreater(export_pixels, 10)
@@ -273,11 +301,12 @@ class AudioVisualizerExportTests(unittest.TestCase):
                 result = self.encode(layer, name=style)
                 frames = self.frames(result)
                 first, later = frames[12], frames[17]
-                self.assertGreater(int(first.max()), 24 if style in {AFTERGLOW, PARTICLES} else 110)
+                minimum = 24 if style in {AFTERGLOW, PARTICLES} else 80 if style in {RIBBON, GRID, RINGS} else 110
+                self.assertGreater(int(first.max()), minimum)
                 self.assertLess(int(first[:28, :, :].max()), 20)
                 self.assertFalse(np.array_equal(first, later))
                 visible.append(first.tobytes())
-                if style == 'radial':
+                if style in {'radial', RINGS}:
                     self.assertLess(int(first[83:97, 155:165, :].max()), 20)
                 if os.environ.get('BATCH_VISUALIZER_QA'):
                     data = first.tobytes()
@@ -285,6 +314,19 @@ class AudioVisualizerExportTests(unittest.TestCase):
                                          QtGui.QImage.Format.Format_RGB888)
                     self.assertTrue(image.save(str(Path(os.environ['BATCH_VISUALIZER_QA']) / (style + '.png'))))
         self.assertEqual(len(set(visible)), len(STYLES))
+
+    def test_grid_places_treble_peak_to_the_right_of_bass_on_the_same_audio_clock(self):
+        self.state['settings']['use_voice'] = True
+        layer = dict(new_visualizer(), visualizer_style=GRID, width=92, height=72, y=50,
+                     visualizer_bar_glow=0, visualizer_bar_release=0)
+        centers = []
+        for frequency in (210, 4330):
+            self.job['voice_path'] = self.source('band-'+str(frequency), frequency)
+            frames = self.frames(self.encode(layer, name='band-'+str(frequency)))
+            _, x = np.nonzero(frames[15, :125, :, 0] > 85)
+            self.assertGreater(x.size, 20)
+            centers.append(x.mean())
+        self.assertGreater(centers[1] - centers[0], 35)
 
     def test_rounded_spectrum_mirrors_and_keeps_audio_and_intermediates_clean(self):
         voice = self.source('bars-voice', 380)

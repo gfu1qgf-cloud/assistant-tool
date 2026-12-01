@@ -6,13 +6,15 @@ import uuid
 from qt_compat import QtCore, QtGui
 from . import audio_visualizer_atmosphere as atmosphere
 from . import audio_visualizer_soft_bars as soft_bars
+from . import audio_visualizer_spectrum as spectrum
 
 KIND = 'audio_visualizer'
 MAX_VISUALIZERS = 4
-STYLES = (('柔光镜像柱', soft_bars.STYLE), *atmosphere.STYLES,
+STYLES = (('柔光镜像柱', soft_bars.STYLE), *spectrum.STYLES, *atmosphere.STYLES,
           ('线形波形', 'wave'), ('居中振幅', 'amplitude'), ('频谱柱', 'spectrum'),
           ('环形频谱', 'radial'), ('霓虹波形', 'neon'), ('跳动频谱点', 'dots'))
 DEFAULTS = {'visualizer_style': 'wave', 'visualizer_color': '#52e4ff', 'visualizer_gain': 150.}
+SHAPED_SPECTRUM = {soft_bars.STYLE, *spectrum.COLORS}
 
 
 def new_visualizer():
@@ -26,8 +28,10 @@ def normalize(layer):
         layer.setdefault(key, value)
     if layer['visualizer_style'] not in {value for _, value in STYLES}:
         raise ValueError('音频可视化的样式无效。')
-    if layer['visualizer_style'] == soft_bars.STYLE or soft_bars.FIELDS.intersection(layer):
+    if layer['visualizer_style'] in SHAPED_SPECTRUM or soft_bars.FIELDS.intersection(layer):
         soft_bars.normalize(layer)
+    if layer['visualizer_style'] in spectrum.COLORS or spectrum.FIELDS.intersection(layer):
+        spectrum.normalize(layer)
     if layer['visualizer_style'] in atmosphere.COLORS or atmosphere.FIELDS.intersection(layer):
         atmosphere.normalize(layer)
     value = layer['visualizer_gain']
@@ -77,7 +81,7 @@ def box(layer, width, height):
     from .size_modes import effective
     layer = effective(layer)
     w, h = max(2, round(width * layer['width'] / 100)), max(2, round(height * layer['height'] / 100))
-    if layer['visualizer_style'] == 'radial':
+    if layer['visualizer_style'] in {'radial', spectrum.RINGS}:
         w = h = min(w, h)
     center_x, center_y = width * layer['x'] / 100, height * layer['y'] / 100
     return QtCore.QRectF(center_x - w / 2, center_y - h / 2, w, h)
@@ -88,7 +92,7 @@ def poster(layer):
     stage = layer['visualizer_style']
     if stage in atmosphere.COLORS:
         return atmosphere.poster(layer)
-    w, h = (240, 240) if stage == 'radial' else (380, 112)
+    w, h = (240, 240) if stage in {'radial', spectrum.RINGS} else (380, 112)
     image = QtGui.QImage(w, h, QtGui.QImage.Format.Format_ARGB32_Premultiplied)
     image.fill(QtCore.Qt.GlobalColor.transparent)
     color = QtGui.QColor(layer['visualizer_color'])
@@ -98,6 +102,8 @@ def poster(layer):
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
         if stage == soft_bars.STYLE:
             soft_bars.draw_poster(painter, image, layer, color)
+        elif stage in spectrum.COLORS:
+            spectrum.poster(painter, image, layer, color)
         elif stage in {'wave', 'neon'}:
             path = QtGui.QPainterPath(QtCore.QPointF(0, 56))
             for x in range(1, 380):
@@ -188,6 +194,8 @@ def graphics_chain(args, filters, audio, plane, index, label, layer, size, durat
     style = layer['visualizer_style']
     if style in atmosphere.COLORS:
         return atmosphere.append(args, filters, audio, plane, index, label, layer, size, duration, fps, directory)
+    if style in spectrum.COLORS:
+        return spectrum.append(args, filters, audio, plane, index, label, layer, size, duration, fps, directory)
     if style == soft_bars.STYLE:
         soft_bars.append(filters, audio, plane, label, layer, w, h, duration, fps)
         return 0

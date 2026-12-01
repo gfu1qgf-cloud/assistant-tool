@@ -58,13 +58,8 @@ def draw_poster(painter, canvas, layer, color):
         painter.drawRoundedRect(rect, radius, radius)
 
 
-def append(filters, audio, plane, label, layer, width, height, duration, fps):
-    """Keep temporal filtering and glow inside the encoder's filter graph."""
-    from .layer_transform import angle, native_rotate
-    count = layer['visualizer_bar_count']
-    cell = 12
-    gap = max(1, round(cell * layer['visualizer_bar_gap'] / 100))
-    strip = max(28, min(120, round(height * .43)))
+def spectrum_strip(filters, audio, output, layer, count, strip, duration, fps, *, baseline='white'):
+    """One FFT and the same temporal response for all shaped spectra."""
     rate = min(30, fps)
     decay = (layer['visualizer_bar_release'] / 100) ** (30 / rate)
     smooth = layer['visualizer_bar_smooth']
@@ -77,14 +72,24 @@ def append(filters, audio, plane, label, layer, width, height, duration, fps):
         motion.append(f'lagfun=decay={decay:.8f}:planes=8')
     temporal = ''.join(',' + item for item in motion)
     sensitivity = layer['visualizer_gain'] / 100
-    source, upper = label + '_values', label + '_upper'
     # Replace the FFT floor with a consistent one-pixel base per half.
     filters.append(f'[{audio}]atrim=end={duration:.9f},aresample=48000,aformat=channel_layouts=mono,'
                    'highpass=f=50,highshelf=f=2100:g=5,'
                    f'dynaudnorm=f=125:g=3:p=0.72:m=4:t=0.012,volume={sensitivity:.6f},'
                    f'showfreqs=s={count}x{strip}:r={rate}:mode=bar:fscale=log:ascale=cbrt:'
                    f'win_size=2048:averaging=2:colors=white,format=gbrap,'
-                   f'crop={count}:{strip-1}:0:0:exact=1,pad=iw:{strip}:0:0:white{temporal}[{source}]')
+                   f'crop={count}:{strip-1}:0:0:exact=1,pad=iw:{strip}:0:0:{baseline}{temporal}[{output}]')
+
+
+def append(filters, audio, plane, label, layer, width, height, duration, fps):
+    """Keep temporal filtering and glow inside the encoder's filter graph."""
+    from .layer_transform import angle, native_rotate
+    count = layer['visualizer_bar_count']
+    cell = 12
+    gap = max(1, round(cell * layer['visualizer_bar_gap'] / 100))
+    strip = max(28, min(120, round(height * .43)))
+    source, upper = label + '_values', label + '_upper'
+    spectrum_strip(filters, audio, source, layer, count, strip, duration, fps)
     filters.append(f'[{source}]scale=iw*{cell}:ih:flags=neighbor,format=rgba,'
                    f'drawgrid=w={cell}:h=ih+2:y=-1:c=black@0:t={gap}:replace=1,format=gbrap[{upper}]')
     other, mirror, lower = (label + suffix for suffix in ('_other', '_mirror', '_lower'))

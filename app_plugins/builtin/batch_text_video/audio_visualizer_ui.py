@@ -1,8 +1,9 @@
 """Property pages for the audio visualizer component."""
 from qt_compat import QtCore, QtGui, QtWidgets
 
-from .audio_visualizer import STYLES
+from .audio_visualizer import STYLES, SHAPED_SPECTRUM
 from . import audio_visualizer_atmosphere as atmosphere
+from . import audio_visualizer_spectrum as spectrum
 from .audio_visualizer_soft_bars import CONTROLS as BAR_CONTROLS, FIELDS as BAR_FIELDS, STYLE as BAR_STYLE
 from .color_field import ColorField
 from .component_ui import Combo, Spin
@@ -11,10 +12,16 @@ from .palette_ui import attach_button
 
 FIELDS = {'source', 'pool_id', 'sequence_items', 'sequence_cursor', 'path', 'name', 'opacity',
           'visualizer_style', 'visualizer_color', 'visualizer_gain', 'color_rules',
-          'x', 'y', 'width', 'height'} | BAR_FIELDS | atmosphere.FIELDS
-STYLE_COLORS = {BAR_STYLE: '#ffffff', **atmosphere.COLORS}
+          'x', 'y', 'width', 'height'} | BAR_FIELDS | atmosphere.FIELDS | spectrum.FIELDS
+STYLE_COLORS = {BAR_STYLE: '#ffffff', **spectrum.COLORS, **atmosphere.COLORS}
 BAR_BOX = {'x': 50., 'y': 83., 'width': 76., 'height': 14.}
 ATMOSPHERE_BOX = {'x': 50., 'y': 50., 'width': 100., 'height': 100.}
+RING_BOX = {'x': 50., 'y': 63., 'width': 76., 'height': 46.}
+STYLE_BOXES = {**dict.fromkeys(atmosphere.COLORS, ATMOSPHERE_BOX), spectrum.RINGS: RING_BOX}
+FIELD_STYLES = {'visualizer_spectrum_line': {spectrum.RIBBON},
+                'visualizer_spectrum_rows': {spectrum.GRID},
+                'visualizer_bar_gap': {BAR_STYLE, spectrum.GRID, spectrum.RINGS},
+                'visualizer_bar_radius': {BAR_STYLE}}
 
 
 class AudioVisualizerProperties(QtWidgets.QWidget):
@@ -76,6 +83,13 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
             spin.setToolTip(tip)
             self.atmosphere_controls[field] = (spin, appearance.labelForField(spin))
         self.bar_controls = {}
+        self.spectrum_controls = {}
+        for field, title, low, high, _, suffix, tip in spectrum.CONTROLS:
+            spin = self.spin(low, high, appearance, title)
+            spin.setDecimals(0)
+            spin.setSuffix(suffix)
+            spin.setToolTip(tip)
+            self.spectrum_controls[field] = (spin, appearance.labelForField(spin))
         for field, title, low, high, _, suffix, tip in BAR_CONTROLS:
             spin = self.spin(low, high, appearance, title)
             spin.setDecimals(0)
@@ -122,6 +136,8 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
             self.gain.setValue(layer['visualizer_gain'])
             for field, _, _, _, default, _, _ in BAR_CONTROLS:
                 self.bar_controls[field][0].setValue(layer.get(field, default))
+            for field, _, _, _, default, _, _ in spectrum.CONTROLS:
+                self.spectrum_controls[field][0].setValue(layer.get(field, default))
             for field, _, _, _, default, _, _, _ in atmosphere.CONTROLS:
                 self.atmosphere_controls[field][0].setValue(layer.get(field, default))
             self.update_style()
@@ -159,11 +175,15 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
 
     def update_style(self):
         style = self.style.currentData()
-        for fields, shown in ((self.bar_controls, style == BAR_STYLE),
+        self.bar_controls['visualizer_bar_count'][1].setText('柱条数量' if style == BAR_STYLE else '频带数量')
+        self.bar_controls['visualizer_bar_gap'][1].setText('环条间距' if style == spectrum.RINGS else '柱间距')
+        for fields, shown in ((self.bar_controls, style in SHAPED_SPECTRUM),
+                              (self.spectrum_controls, style in spectrum.COLORS),
                               (self.atmosphere_controls, style in atmosphere.COLORS)):
-            for spin, label in fields.values():
-                spin.setVisible(shown)
-                label.setVisible(shown)
+            for field, (spin, label) in fields.items():
+                visible = shown and (field not in FIELD_STYLES or style in FIELD_STYLES[field])
+                spin.setVisible(visible)
+                label.setVisible(visible)
 
     def change_style(self, *_):
         if self.loading or not self.layer:
@@ -172,11 +192,10 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
         fixed_color = not self.layer.get('color_rules', {}).get('visualizer_color')
         if fixed_color and self.color.text() == STYLE_COLORS.get(previous, '#52e4ff'):
             self.color.setText(STYLE_COLORS.get(current, '#52e4ff'))
-        immersive, was_immersive = current in atmosphere.COLORS, previous in atmosphere.COLORS
-        if immersive != was_immersive and self.layer.get('size_mode', 'fixed') == 'fixed':
-            old_box = ATMOSPHERE_BOX if was_immersive else BAR_BOX
+        old_box, new_box = (STYLE_BOXES.get(style, BAR_BOX) for style in (previous, current))
+        if new_box != old_box and self.layer.get('size_mode', 'fixed') == 'fixed':
             if all(self.layer.get(key) == value for key, value in old_box.items()):
-                self.layer.update(ATMOSPHERE_BOX if immersive else BAR_BOX)
+                self.layer.update(new_box)
         self.update_style()
         self.edit()
 
@@ -200,9 +219,11 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
         self.layer.update(source=source, pool_id=pool, name=self.name.text().strip() or '音频可视化',
             visualizer_style=self.style.currentData(), visualizer_color=self.color.text(),
             visualizer_gain=self.gain.value(), opacity=self.opacity.value())
-        if self.layer['visualizer_style'] == BAR_STYLE:
+        if self.layer['visualizer_style'] in SHAPED_SPECTRUM:
             self.layer.update({field: int(spin.value()) for field, (spin, _) in self.bar_controls.items()})
-        elif self.layer['visualizer_style'] in atmosphere.COLORS:
+        if self.layer['visualizer_style'] in spectrum.COLORS:
+            self.layer.update({field: int(spin.value()) for field, (spin, _) in self.spectrum_controls.items()})
+        if self.layer['visualizer_style'] in atmosphere.COLORS:
             self.layer.update({field: spin.value() for field, (spin, _) in self.atmosphere_controls.items()})
         self.changed.emit(dict(self.layer))
 
