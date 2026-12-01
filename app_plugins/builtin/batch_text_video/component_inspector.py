@@ -14,6 +14,7 @@ EDITOR_FACTORIES = {
     'background': ('.background_visual', 'background_property_panel'),
     'watermark': ('.watermarks', 'watermark_property_panel'),
     'node_effect': ('.node_effect_ui', 'node_property_panel'),
+    'audio_visualizer': ('.audio_visualizer_ui', 'visualizer_property_panel'),
 }
 
 

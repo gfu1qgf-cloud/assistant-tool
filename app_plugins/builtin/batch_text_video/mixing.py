@@ -2,7 +2,7 @@
 import math
 
 
-def audio_graph(settings, duration, voice_index=None, music_index=None, music=None, original_audio=False, *, original_speed=None, voice_ir_index=None, music_input=None, music_start=None, original_input=None, extra_sources=()):
+def audio_graph(settings, duration, voice_index=None, music_index=None, music=None, original_audio=False, *, original_speed=None, voice_ir_index=None, music_input=None, music_start=None, original_input=None, extra_sources=(), visualizer_taps=None):
     from .voice_effects import active, append_effect
     graph, sources = [], []
     voice = voice_index is not None
@@ -36,6 +36,17 @@ def audio_graph(settings, duration, voice_index=None, music_index=None, music=No
                          f"ratio={settings['duck_ratio']}:attack={settings['duck_attack_ms']}:"
                          f"release={settings['duck_release_ms']}:makeup=1:detection=rms[music]")
         sources.append("[music]")
+    if visualizer_taps:
+        positions = {}
+        if voice:
+            positions['voice'] = 0
+        if music_index is not None:
+            positions['music'] = int(voice)
+        for role, outputs in visualizer_taps.items():
+            position = positions[role]
+            base, mixed = sources[position], f'[{role}_for_mix]'
+            graph.append(f'{base}asplit={len(outputs)+1}{mixed}' + ''.join(f'[{tag}]' for tag in outputs))
+            sources[position] = mixed
     if original_audio and settings["keep_audio"] and not voice:
         chain = (original_input or "[0:a]")+"asetpts=PTS-STARTPTS"
         if original_speed is not None:

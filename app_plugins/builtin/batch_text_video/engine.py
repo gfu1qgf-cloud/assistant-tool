@@ -476,7 +476,9 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
     from .palette_rules import resolve_settings
     settings=resolve_settings(settings,settings['_color_scope'])
     from .components import resolve_sources
-    settings["layers"], sequence_plan = resolve_sources(settings["layers"], job.get("title", ""), job.get("body", ""), job=job)
+    from .audio_visualizer import bind_pools as bind_visualizer_pools
+    layers = bind_visualizer_pools(settings['layers'], state)
+    settings["layers"], sequence_plan = resolve_sources(layers, job.get("title", ""), job.get("body", ""), job=job)
     settings=resolve_settings(settings,settings['_color_scope'])
     from .pool_exclusion import freeze_resolved
     settings["layers"] = freeze_resolved(settings["layers"])
@@ -615,16 +617,18 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
         stage(progress, '生成文字／图层')
         overlay, layout = render_overlay(job["title"], job["body"], width, height, settings, _LAYER_CACHE.images)
         from .visual_media import needs_plane, add_plane
+        from .audio_visualizer import KIND as AUDIO_VISUALIZER, append as append_visualizer
         from .scrolling_text import is_scrolling, prepare_scroll_plane, add_scroll_plane
         from . import layer_timing
         planes = static_planes(job["title"], job["body"], width, height, settings, _LAYER_CACHE.images) if captions or any(
-            (needs_plane(layer) or is_scrolling(layer) or layer['kind'] == 'node_effect' or layer_timing.active(layer)) and layer["enabled"] and layer["opacity"] for layer in settings["layers"]) else [("image", overlay)]
+            (needs_plane(layer) or is_scrolling(layer) or layer['kind'] in {'node_effect', AUDIO_VISUALIZER}
+             or layer_timing.active(layer)) and layer["enabled"] and layer["opacity"] for layer in settings["layers"]) else [("image", overlay)]
         prepared = []
         display_layers = {}
         for index, (kind, value) in enumerate(planes):
             if cancel and cancel.is_set():
                 raise Cancelled("已取消。")
-            if kind in {"visual", 'node_effect'}:
+            if kind in {"visual", 'node_effect', AUDIO_VISUALIZER}:
                 display_layers[index] = value
                 prepared.append((kind, value))
                 continue
@@ -726,6 +730,7 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
                 f"enable='{layer_timing.expression(bottom, duration)}'[bottom_timed]"]
             background = 'bottom_timed'
         visual_audio_specs = []
+        visualizer_taps = {}
         for index, (kind, path) in enumerate(prepared):
             label = f"layer{index}"
             control = display_layers.get(index, {})
@@ -746,6 +751,10 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
                     temporary, info, voice_path, ffmpeg)
             elif kind == "visual":
                 next_index += add_plane(args, filters, path, next_index, background, label, width, height, duration, source_fps(media), ffmpeg=ffmpeg, cancel=cancel, audio_specs=visual_audio_specs)
+            elif kind == AUDIO_VISUALIZER:
+                next_index += append_visualizer(args, filters, control, next_index, background, label,
+                    width, height, duration, source_fps(media), has_voice=bool(voice_path),
+                    has_music=bool(music), taps=visualizer_taps, ffprobe=ffprobe, report=report, directory=temporary)
             elif kind == "scroll":
                 show = layer_timing.window(control, duration, clock='restart') if layer_timing.active(control) else None
                 if show and show.end <= show.start:
@@ -803,7 +812,8 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
             original_input = '[trimmed_original_audio]'
         audio_filters, has_audio = audio_graph(settings, duration, voice_index, music_index, music, media["audio"],
             original_speed=adaptation["speed"] if adaptation and not voice_path else None, voice_ir_index=voice_ir_index,
-            music_input=music_input, music_start=music_start, original_input=original_input, extra_sources=visual_audio_labels)
+            music_input=music_input, music_start=music_start, original_input=original_input,
+            extra_sources=visual_audio_labels, visualizer_taps=visualizer_taps)
         filters += audio_filters
         script = temporary / "render.filter"
         data_file(script).write_text(";\n".join(filters), "utf-8")

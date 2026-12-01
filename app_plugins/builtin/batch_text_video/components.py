@@ -10,7 +10,8 @@ import json
 import uuid
 from pathlib import Path
 
-CONTENT_FIELDS = {"title": "text", "body": "text", "text": "text", "image": "path", "caption": "caption_file"}
+CONTENT_FIELDS = {"title": "text", "body": "text", "text": "text", "image": "path",
+                  "caption": "caption_file", "audio_visualizer": "path"}
 MAX_SEQUENCE_ITEMS = 1000
 MAX_TEXT = 40000
 
@@ -25,6 +26,12 @@ def walk_components(layers):
 
 def normalize_source(component):
     kind = component["kind"]
+    if kind == 'audio_visualizer':
+        source = component.setdefault('source', 'voice')
+        if source in {'voice', 'music'}:
+            return
+        if source not in {'pool', 'sequence', 'fixed'}:
+            raise ValueError('音频可视化的来源无效。')
     if kind == "node_effect":
         component.setdefault("source", "workflow")
         if component["source"] != "workflow":
@@ -58,8 +65,12 @@ def normalize_source(component):
         if not isinstance(component["text"], str) or len(component["text"]) > MAX_TEXT:
             raise ValueError("文本框内容过长或格式错误。")
     items = component.setdefault("sequence_items", [])
-    if not isinstance(items, list) or len(items) > MAX_SEQUENCE_ITEMS:
-        raise ValueError(f"每个序列最多允许{MAX_SEQUENCE_ITEMS}项。")
+    maximum = MAX_SEQUENCE_ITEMS
+    if kind == 'audio_visualizer':
+        from .shared_music import MAX_ITEMS
+        maximum = MAX_ITEMS
+    if not isinstance(items, list) or len(items) > maximum:
+        raise ValueError(f"每个序列最多允许{maximum}项。")
     identifiers = set()
     for index, item in enumerate(items):
         if not isinstance(item, dict) or not isinstance(item.get(field), str):
@@ -99,7 +110,7 @@ def resolve_sources(layers, title="", body="", *, job=None, _selection_ready=Fal
             from .cursor_pool import resolve as resolve_cursor
             step=resolve_cursor(layer)
             if step:plan.append(step)
-        if layer["kind"] == "node_effect":
+        if layer["kind"] == "node_effect" or (layer['kind'] == 'audio_visualizer' and layer['source'] in {'voice', 'music'}):
             continue
         if layer["kind"] == "watermark":
             if layer.get("enabled", True) and layer.get("opacity", 100):
@@ -140,12 +151,15 @@ def resolve_sources(layers, title="", body="", *, job=None, _selection_ready=Fal
         elif layer["source"] in {"sequence", "pool"}:
             items = layer["sequence_items"]
             if not items:
+                if layer['kind'] == 'audio_visualizer':
+                    layer['path'] = ''
+                    continue
                 raise ValueError(f"{layer.get('name', '组件')}：序列为空，请先添加内容。")
             cursor = layer["sequence_cursor"]
             selected_cursor = layer.pop("_pool_exclusion_selected_cursor", cursor)
             item = items[selected_cursor]
             layer[field] = item[field]
-            if field == "path":
+            if layer['kind'] == "image":
                 layer["thumbnail"] = item.get("thumbnail", "")
             plan.append({"id": layer["id"], "cursor": cursor,
                          "next_cursor": (selected_cursor+1) % len(items), "signature": source_signature(layer),

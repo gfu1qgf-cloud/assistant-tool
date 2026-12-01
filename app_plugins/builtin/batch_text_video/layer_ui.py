@@ -52,7 +52,7 @@ class LayerPanel(QtWidgets.QWidget):
         menu = QtWidgets.QMenu(self.list)
         from .layer_clipboard_ui import add_actions
         add_actions(self, menu)
-        if layer:
+        if layer and layer['kind'] != 'audio_visualizer':
             menu.addSeparator()
             text = '编辑节点工作流…' if layer['kind'] == 'node_effect' else '转换为节点效果…'
             action = menu.addAction(text)
@@ -96,6 +96,8 @@ class LayerPanel(QtWidgets.QWidget):
         menu.addAction('添加朗读跟随字幕', self.add_follow_caption)
         menu.addAction("四角水印…",self.edit_corner_watermarks)
         menu.addAction("添加图片／视频／GIF…",self.choose_images)
+        if inspector_mode == 'batch':
+            menu.addAction("添加音频可视化", self.add_audio_visualizer)
         menu.addAction("添加节点效果…", self.add_node_effect)
         self.add_button.setText("添加组件…")
         self.add_button.setMenu(menu)
@@ -353,6 +355,16 @@ class LayerPanel(QtWidgets.QWidget):
         layer = new_effect(); self._layers.append(layer)
         self.rebuild(layer['id']); self.reveal_property('node'); self.changed.emit()
 
+    def add_audio_visualizer(self):
+        from .audio_visualizer import KIND, MAX_VISUALIZERS, new_visualizer
+        if sum(layer['kind'] == KIND for layer in self._layers) >= MAX_VISUALIZERS:
+            self.message.emit(f'每个配置最多允许{MAX_VISUALIZERS}个音频可视化控件。')
+            return
+        layer = new_visualizer()
+        self._layers.append(layer)
+        self.rebuild(layer['id'])
+        self.changed.emit()
+
 
     def rebuild(self, selected=None):
         layer = self.current()
@@ -378,6 +390,8 @@ class LayerPanel(QtWidgets.QWidget):
                 item.setToolTip("在右侧「预设」选择字幕样式，在「内容」设置来源与时间戳。可用播放预览核对效果。")
             elif layer['kind'] == 'node_effect':
                 item.setToolTip('节点效果：在此图层位置执行选定工作流，播放预览与导出共用，不重复编码。')
+            elif layer['kind'] == 'audio_visualizer':
+                item.setToolTip('在播放预览中查看音频驱动的动态效果。')
             else:
                 item.setToolTip("选中后在右侧属性区设置字体、位置与来源；标题和正文默认读取任务文案。")
             self.list.addItem(item)
@@ -407,7 +421,8 @@ class LayerPanel(QtWidgets.QWidget):
                 '效果顺序由图层位置决定；元素的位置和样式在工作流中调整。' if kind=='node_effect' else
                 '先选择要调整的角落，再设置来源、样式和内缩；四角文字可以直接填写。' if kind=='watermark' else
                 '直接在预览中拖动框内移动，拖边或角缩放；Esc取消本次拖动。位置单位可切换，对齐在框内生效。图片保持原比例。')
-            self.remove_button.setEnabled(bool(layer and layer['kind'] in {'image','text','watermark','caption','node_effect'}))
+            self.remove_button.setEnabled(bool(layer and layer['kind'] in
+                {'image', 'text', 'watermark', 'caption', 'node_effect', 'audio_visualizer'}))
             row = self.list.currentRow()
             self.up_button.setEnabled(row > 0 and not self._background_selected)
             self.down_button.setEnabled(0 <= row < self.list.count()-1 and not self._background_selected)
@@ -466,6 +481,7 @@ class LayerPanel(QtWidgets.QWidget):
         if editor:
             if hasattr(editor,'content_editor'): editor.content_editor.set_state(state)
             if hasattr(editor,'watermark_properties'): editor.watermark_properties.set_pool_state(state)
+            if hasattr(editor,'audio_visualizer_properties'): editor.audio_visualizer_properties.set_state(state)
 
 
 
@@ -555,7 +571,7 @@ class LayerPanel(QtWidgets.QWidget):
 
     def remove_image(self):
         layer = self.current()
-        if layer and layer["kind"] in {"image","text","watermark","caption","node_effect"}:
+        if layer and layer["kind"] in {"image","text","watermark","caption","node_effect","audio_visualizer"}:
             self._layers.remove(layer)
             self.rebuild()
             self.changed.emit()

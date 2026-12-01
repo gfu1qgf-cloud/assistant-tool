@@ -197,7 +197,7 @@ def apply_pairs(state, pairs):
 def bind_pool_layers(layers, state):
     """Keep the next item by stable ID across edits/reordering of a pool."""
     result = copy.deepcopy(layers)
-    for layer in result:
+    for index, layer in enumerate(result):
         if layer['kind']=='caption':
             from .caption_rotation import bind as bind_styles, active as rotating
             bind_styles(layer,state)
@@ -207,6 +207,10 @@ def bind_pool_layers(layers, state):
             layer["corners"] = dict(zip(layer["corners"], bind_pool_layers(list(layer["corners"].values()), state)))
             continue
         if layer.get("source") != "pool":
+            continue
+        if layer['kind'] == 'audio_visualizer':
+            from .audio_visualizer import bind_pool
+            result[index] = bind_pool(layer, state)
             continue
         old = layer.get("sequence_items", [])
         cursor = layer.get("sequence_cursor", 0)

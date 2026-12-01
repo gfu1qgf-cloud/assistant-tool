@@ -67,6 +67,9 @@ def preview_key(job, state, node_bundle=None, *, preview_limit=None):
         if layer["kind"] == "image":
             paths += [layer.get("path")] + [item.get("path") for item in layer.get("sequence_items", [])]
     paths += [layer["path"] for layer in walk_components(settings["layers"]) if layer.get("kind") == "image" and layer.get("path")]
+    from .audio_visualizer import active as active_visualizer
+    paths += [layer.get('path') for layer in settings['layers']
+              if active_visualizer(layer) and layer['source'] not in {'voice', 'music'}]
     from .chroma_key import active_mask
     paths += [active_mask(layer) for layer in walk_components(settings["layers"]) if layer.get("kind") == "image"]
     fingerprints = []

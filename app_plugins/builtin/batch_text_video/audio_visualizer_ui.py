@@ -1,0 +1,164 @@
+"""Property pages for the audio visualizer component."""
+from qt_compat import QtCore, QtGui, QtWidgets
+
+from .audio_visualizer import STYLES
+from .color_field import ColorField
+from .component_ui import Combo, Spin
+from .palette_rules import set_rule
+from .palette_ui import attach_button
+
+FIELDS = {'source', 'pool_id', 'sequence_items', 'sequence_cursor', 'path', 'name', 'opacity',
+          'visualizer_style', 'visualizer_color', 'visualizer_gain', 'color_rules'}
+
+
+class AudioVisualizerProperties(QtWidgets.QWidget):
+    changed = QtCore.pyqtSignal(object)
+
+    def __init__(self):
+        super().__init__()
+        self.layer, self.state, self.loading = None, {}, False
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.source_widget, self.appearance_widget = QtWidgets.QWidget(), QtWidgets.QWidget()
+        sources = QtWidgets.QFormLayout(self.source_widget)
+        appearance = QtWidgets.QFormLayout(self.appearance_widget)
+        for form in (sources, appearance):
+            form.setContentsMargins(0, 0, 0, 0)
+            form.setFieldGrowthPolicy(form.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+            form.setRowWrapPolicy(form.RowWrapPolicy.WrapLongRows)
+        layout.addWidget(self.source_widget)
+        layout.addWidget(self.appearance_widget)
+
+        self.name = QtWidgets.QLineEdit()
+        self.name.setMaxLength(120)
+        self.name.editingFinished.connect(self.edit)
+        sources.addRow('控件名称', self.name)
+        self.source = Combo()
+        for label, value in (('当前人声', 'voice'), ('当前背景音乐', 'music'), ('音频池', 'pool')):
+            self.source.addItem(label, value)
+        self.source.currentIndexChanged.connect(self.change_source)
+        sources.addRow('来源', self.source)
+
+        self.pool = Combo()
+        self.pool.currentIndexChanged.connect(self.edit)
+        self.pool.setToolTip('每条成片取一项，从开头分析。此来源只驱动画面。')
+        sources.addRow('音频池', self.pool)
+        self.pool_label = sources.labelForField(self.pool)
+        self.track = QtWidgets.QLabel()
+        self.track.setWordWrap(True)
+        self.track.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
+        sources.addRow(self.track)
+
+        self.style = Combo()
+        for label, value in STYLES:
+            self.style.addItem(label, value)
+        self.style.currentIndexChanged.connect(self.edit)
+        appearance.addRow('样式', self.style)
+        self.color = ColorField('#52e4ff')
+        attach_button(self.color, lambda: self.layer, 'visualizer_color', self.edit)
+        self.color.clicked.connect(self.pick_color)
+        appearance.addRow('颜色', self.color)
+        self.opacity = self.spin(0, 100, appearance, '不透明度')
+        self.gain = self.spin(10, 800, appearance, '灵敏度')
+        self.gain.setToolTip('提高灵敏度会放大图形响应。')
+
+    def spin(self, low, high, form, title):
+        spin = Spin()
+        spin.setRange(low, high)
+        spin.setDecimals(1)
+        spin.setSuffix(' %')
+        spin.setKeyboardTracking(False)
+        spin.valueChanged.connect(self.edit)
+        form.addRow(title, spin)
+        return spin
+
+    def set_state(self, state):
+        self.state = state
+        if self.layer:
+            self.set_layer(self.layer)
+
+    def set_layer(self, layer):
+        self.layer = dict(layer) if layer else None
+        if not layer:
+            return
+        self.loading = True
+        try:
+            self.name.setText(layer['name'])
+            source = layer['source']
+            added = self.source.findData(source)
+            while self.source.count() > 3:
+                self.source.removeItem(3)
+            if source in {'sequence', 'fixed'}:
+                self.source.addItem('控件内音频轮换' if source == 'sequence' else '已分配音频', source)
+                added = 3
+            self.source.setCurrentIndex(added)
+            self.reload_pools(layer.get('pool_id', ''))
+            self.update_source()
+            self.style.setCurrentIndex(self.style.findData(layer['visualizer_style']))
+            self.color.setText(layer['visualizer_color'])
+            self.color.update()
+            self.opacity.setValue(layer['opacity'])
+            self.gain.setValue(layer['visualizer_gain'])
+        finally:
+            self.loading = False
+
+    def reload_pools(self, wanted):
+        self.pool.clear()
+        self.pool.addItem('默认音乐池', '')
+        for pool in self.state.get('shared_music_pools', []) + self.state.get('resource_pools', []):
+            if pool['kind'] in {'voice', 'music'}:
+                self.pool.addItem(pool['name'], pool['id'])
+        if self.pool.findData(wanted) < 0:
+            self.pool.addItem('原音频池不可用', wanted)
+        self.pool.setCurrentIndex(self.pool.findData(wanted))
+
+    def update_source(self):
+        source = self.source.currentData()
+        show_pool = source == 'pool'
+        self.pool.setVisible(show_pool)
+        self.pool_label.setVisible(show_pool)
+        items = self.layer.get('sequence_items', [])
+        if source in {'sequence', 'pool'} and items:
+            item = items[self.layer.get('sequence_cursor', 0) % len(items)]
+            from pathlib import Path
+            self.track.setText('下次使用：' + (item.get('name') or Path(item['path']).name))
+        else:
+            self.track.setText('音频池暂无素材' if source in {'sequence', 'pool'} else '')
+        self.track.setVisible(bool(self.track.text()))
+
+    def change_source(self, *_):
+        if not self.loading and self.layer:
+            self.update_source()
+            self.edit()
+
+    def pick_color(self):
+        if not self.layer:
+            return
+        color = QtWidgets.QColorDialog.getColor(QtGui.QColor(self.layer['visualizer_color']), self,
+            '选择可视化颜色', QtWidgets.QColorDialog.ColorDialogOption.ShowAlphaChannel)
+        if color.isValid():
+            self.color.setText(color.name(color.NameFormat.HexArgb if color.alpha() != 255 else color.NameFormat.HexRgb))
+            set_rule(self.layer, 'visualizer_color', None)
+            self.edit()
+
+    def edit(self, *_):
+        if self.loading or not self.layer:
+            return
+        source = self.source.currentData()
+        pool = self.pool.currentData() if source == 'pool' else ''
+        if (source, pool) != (self.layer['source'], self.layer.get('pool_id', '')):
+            self.layer.update(path='', sequence_items=[], sequence_cursor=0)
+        self.layer.update(source=source, pool_id=pool, name=self.name.text().strip() or '音频可视化',
+            visualizer_style=self.style.currentData(), visualizer_color=self.color.text(),
+            visualizer_gain=self.gain.value(), opacity=self.opacity.value())
+        self.changed.emit(dict(self.layer))
+
+
+def visualizer_property_panel(services=None, *, mode='batch'):
+    from .component_inspector import ComponentPropertyPanel
+    panel = ComponentPropertyPanel(mode=mode)
+    panel.audio_visualizer_properties = panel.add_bound('visualizer', '', AudioVisualizerProperties(),
+        fields=FIELDS, section=False)
+    panel.targets['visualizer'] = panel.audio_visualizer_properties.source_widget
+    panel.add_geometry()
+    return panel

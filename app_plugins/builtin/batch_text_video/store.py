@@ -415,7 +415,13 @@ class Store:
         with self._transaction(write=True):
             current=Store.load(self, all_projects=True);pool=get(current,identifier)
             if pool['revision']!=expected_revision:raise SharedMusicChanged('共享音乐库已更新，请刷新后重试。')
-            used=[p['name'] for p in current['profiles'] if profile_data(current,p['id'],DEFAULTS)['settings'].get('music_pool_id')==identifier]
+            used = []
+            for profile in current['profiles']:
+                settings = profile_data(current, profile['id'], DEFAULTS)['settings']
+                if settings.get('music_pool_id') == identifier or any(
+                    layer.get('kind') == 'audio_visualizer' and layer.get('source') == 'pool'
+                    and layer.get('pool_id') == identifier for layer in settings.get('layers', [])):
+                    used.append(profile['name'])
             if used:raise ValueError('以下项目仍在使用此库，请先更换音乐来源：'+'、'.join(used[:8]))
             current['shared_music_pools']=[p for p in current['shared_music_pools'] if p['id']!=identifier]
             current['revision']+=1;self._write_state(current)
@@ -709,7 +715,9 @@ class Store:
         state = copy.deepcopy(state)
         if sequence_plan:
             from .components import commit_sequences
-            state["settings"]["layers"] = commit_sequences(state["settings"]["layers"],sequence_plan)
+            from .audio_visualizer import bind_pools
+            layers = bind_pools(state['settings']['layers'], state)
+            state["settings"]["layers"] = commit_sequences(layers,sequence_plan)
         job = next(item for item in state["jobs"] if item["id"] == job_id)
         job.update(status="已完成", output=str(output), error="", render_checked=False)
         job.pop('render_from_snapshot',None)

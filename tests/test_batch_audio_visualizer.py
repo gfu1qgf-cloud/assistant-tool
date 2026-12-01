@@ -1,0 +1,261 @@
+import copy
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+from qt_compat import QtGui, QtWidgets
+from app_plugins.builtin.batch_text_video import engine, render_assignment
+from app_plugins.builtin.batch_text_video.audio_visualizer import KIND, STYLES, new_visualizer
+from app_plugins.builtin.batch_text_video.components import commit_sequences, resolve_sources
+from app_plugins.builtin.batch_text_video.layer_ui import LayerPanel
+from app_plugins.builtin.batch_text_video.layers import componentize_layers
+from app_plugins.builtin.batch_text_video.layout import render_overlay
+from app_plugins.builtin.batch_text_video.playback import PlaybackWorker, preview_key
+from app_plugins.builtin.batch_text_video.pools import bind_pool_layers
+from app_plugins.builtin.batch_text_video.store import Store, fresh_state
+
+FFMPEG = os.environ.get('NODE_FFMPEG', '')
+SIZE = (320, 180)
+
+
+def layer_settings(state, *values):
+    state['settings']['layers'] = componentize_layers(list(values), state['settings'])
+    return state['settings']['layers']
+
+
+def media_item(identifier, path):
+    return {'id': identifier, 'path': str(path), 'name': Path(path).name}
+
+
+class AudioVisualizerModelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def test_layers_menu_inspector_properties_and_design_overlay(self):
+        state = fresh_state()
+        state['resource_pools'] = [{'id': 'spoken', 'name': '人声素材', 'kind': 'voice', 'items': []},
+                                   {'id': 'photos', 'name': '图片素材', 'kind': 'visual', 'items': []}]
+        panel = LayerPanel([], '.', settings=state['settings'])
+        self.addCleanup(panel.deleteLater)
+        panel.set_pool_state(state)
+        action = next(action for action in panel.add_button.menu().actions() if action.text() == '添加音频可视化')
+        action.trigger()
+        editor = panel.editor.audio_visualizer_properties
+        self.assertEqual(panel.current()['kind'], KIND)
+        self.assertEqual(editor.source.currentData(), 'voice')
+        editor.source.setCurrentIndex(editor.source.findData('pool'))
+        self.assertGreaterEqual(editor.pool.findData('spoken'), 0)
+        self.assertEqual(editor.pool.findData('photos'), -1)
+        self.assertGreaterEqual(editor.pool.findData('shared:music'), 0)
+        editor.pool.setCurrentIndex(editor.pool.findData('spoken'))
+        editor.style.setCurrentIndex(editor.style.findData('spectrum'))
+        editor.opacity.setValue(72.)
+        editor.gain.setValue(225.)
+        panel.editor.geometry_editor.rotation.setValue(12.)
+        state['settings'].update(layers=panel.values(), darkness=0)
+        visualizer = next(item for item in state['settings']['layers'] if item['kind'] == KIND)
+        self.assertEqual((visualizer['pool_id'], visualizer['visualizer_style'], visualizer['opacity'],
+                          visualizer['visualizer_gain'], visualizer['layer_rotation']), ('spoken', 'spectrum', 72., 225., 12.))
+        image, _ = render_overlay('', '', *SIZE, state['settings'])
+        self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+        self.assertTrue(any(image.pixelColor(x, y).alpha() for y in range(110, 173) for x in range(30, 290)))
+        panel.remove_button.click()
+        self.assertFalse(any(item['kind'] == KIND for item in panel.values()))
+
+    def test_pool_rotation_keeps_preview_read_only_and_retry_uses_frozen_file(self):
+        state = fresh_state()
+        pool = {'id': 'spoken', 'name': '口播音频', 'kind': 'voice', 'next_id': '',
+                'items': [media_item('a', 'one.wav'), media_item('b', 'two.wav')]}
+        state['resource_pools'] = [pool]
+        layer = dict(new_visualizer(), source='pool', pool_id='spoken')
+        layer_settings(state, layer)
+        state['settings']['layers'] = bind_pool_layers(state['settings']['layers'], state)
+        original = copy.deepcopy(state)
+        first, plan = resolve_sources(state['settings']['layers'])
+        self.assertEqual(first[0]['path'], 'one.wav')
+        assignment = render_assignment.capture({'path': ''}, state, first, None, '')
+        self.assertEqual(assignment['sources'][layer['id']], {'field': 'path', 'value': 'one.wav'})
+        self.assertEqual(state, original)
+        state['settings']['layers'] = commit_sequences(state['settings']['layers'], plan)
+        second, _ = resolve_sources(state['settings']['layers'])
+        self.assertEqual(second[0]['path'], 'two.wav')
+        _, retry = render_assignment.apply({'render_assignment': assignment}, state)
+        self.assertEqual(retry['settings']['layers'][0]['source'], 'fixed')
+        self.assertEqual(retry['settings']['layers'][0]['path'], 'one.wav')
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / 'private')
+            saved = store.save(state, 0)
+            loaded = store.load()
+            self.assertEqual(saved['settings']['layers'][0], loaded['settings']['layers'][0])
+
+    def test_shared_pool_rebind_and_reservation_use_the_same_live_items(self):
+        state = fresh_state()
+        shared = state['shared_music_pools'][0]
+        shared['items'] = [media_item('a', 'one.wav'), media_item('b', 'two.wav')]
+        layer = dict(new_visualizer(), source='pool', pool_id=shared['id'])
+        layer_settings(state, layer)
+        state['jobs'] = [dict(id='job')]
+        rebound = bind_pool_layers(state['settings']['layers'], state)
+        _, plan = resolve_sources(rebound)
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / 'private')
+            advanced = store.completion_state(state, 'job', 'output.mp4', None, plan)
+            self.assertEqual(advanced['settings']['layers'][0]['sequence_cursor'], 1)
+            self.assertEqual(advanced['shared_music_pools'][0]['next_id'], '')
+            self.assertNotIn('sequence_items', layer)
+            store.save(fresh_state(), 0)
+            library = store.create_shared_music('测试音频库')
+            saved = store.load()
+            layer_settings(saved, dict(layer, pool_id=library['id']))
+            store.save(saved, saved['revision'])
+            with self.assertRaisesRegex(ValueError, '仍在使用'):
+                store.delete_shared_music(library['id'], library['revision'])
+
+
+@unittest.skipUnless(FFMPEG, 'Real FFmpeg required')
+class AudioVisualizerExportTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.state = fresh_state()
+        self.state['settings'].update(ffmpeg_path=FFMPEG, output_dir=str(self.root), darkness=0,
+            unvoiced_duration_mode='fixed', unvoiced_duration_seconds=1.6,
+            music_enabled=False, fade_seconds=0.0)
+        self.job = {'id': 'job', 'name': 'viz-export', 'path': '', 'title': '', 'body': '',
+                    'status': '待生成', 'voice_override': True, 'voice_path': ''}
+
+    def ffmpeg(self, *args):
+        result = subprocess.run([FFMPEG, '-nostdin', '-v', 'error', '-y', *map(str, args)],
+            capture_output=True, timeout=40, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        self.assertEqual(result.returncode, 0, result.stderr.decode('utf8', 'replace'))
+        return result.stdout
+
+    def source(self, name, frequency, duration=1.6):
+        path = self.root / (name + '.wav')
+        # An irregular envelope makes distinct frame output easy to verify.
+        self.ffmpeg('-f', 'lavfi', '-i',
+            f'aevalsrc=0.36*(0.2+0.8*abs(sin(6*t)))*sin(2*PI*{frequency}*t):s=48000:d={duration}', path)
+        return str(path)
+
+    def encode(self, *layers, name='test', preview=False, limit=None, report=None):
+        layer_settings(self.state, *layers)
+        job = dict(self.job, name=name)
+        with patch.object(engine, 'output_size', return_value=SIZE):
+            output, _ = engine.render_static_text(job, self.state, self.root / 'private',
+                preview=preview, preview_limit=limit, report=report)
+        return output
+
+    def frames(self, path):
+        return np.frombuffer(self.ffmpeg('-i', path, '-an', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'),
+                             dtype=np.uint8).reshape(-1, SIZE[1], SIZE[0], 3)
+
+    def decoded_audio(self, path):
+        return self.ffmpeg('-i', path, '-vn', '-f', 's16le', 'pipe:1')
+
+    def test_voice_taps_preserve_audio_and_respect_visibility_and_color(self):
+        self.job['voice_path'] = self.source('voice', 277)
+        self.state['settings']['use_voice'] = True
+        red = dict(new_visualizer(), visualizer_style='wave', visualizer_color='#ff0000',
+                   show_start=.23, show_end=.93, x=50, y=34, height=25)
+        green = dict(new_visualizer(), visualizer_style='amplitude', visualizer_color='#00ff00',
+                     x=50, y=70, layer_rotation=10, height=24)
+        output = self.encode(red, green)
+        baseline = self.encode(dict(red, source='music'), name='baseline')
+        self.assertTrue(self.decoded_audio(baseline))
+        self.assertEqual(self.decoded_audio(output), self.decoded_audio(baseline))
+        frames = self.frames(output)
+        red_region = frames[:, 30:86, :, 0]
+        self.assertLess(int(red_region[0].max()), 50)
+        self.assertGreater(int(red_region[17].max()), 140)
+        self.assertLess(int(red_region[35].max()), 50)
+        self.assertGreater(int(frames[15, 98:150, :, 1].max()), 140)
+        self.assertFalse(np.array_equal(frames[14], frames[18]))
+
+    def test_music_uses_the_prepared_audio_clock_in_preview_and_export(self):
+        music = self.source('music', 1160, 3.5)
+        self.state['settings'].update(music_enabled=True, skip_silence=False)
+        self.state['music'] = [dict(media_item('song', music), cursor=1.1, audio_key='')]
+        self.state['next_music_id'] = 'song'
+        layer = dict(new_visualizer(), source='music', visualizer_style='spectrum')
+        result = self.encode(layer)
+        reference = self.encode(dict(layer, source='voice'), name='music-baseline')
+        self.assertEqual(self.decoded_audio(result), self.decoded_audio(reference))
+        layer_settings(self.state, layer)
+        before = copy.deepcopy(self.state)
+        key = preview_key(self.job, self.state, preview_limit=.8)
+        worker = PlaybackWorker(self.job, self.state, self.root / 'private', key, preview_limit=.8)
+        data = []
+        worker.ready.connect(data.append)
+        with patch.object(engine, 'output_size', return_value=SIZE):
+            worker.run()
+        self.assertEqual(self.state, before)
+        self.assertIn('path', data[0], data)
+        preview = self.frames(data[0]['path'])
+        final = self.frames(result)
+        self.assertGreater(int(preview[12].max()), 120)
+        export_pixels = (final[12, :, :, 1] > 100).sum()
+        preview_pixels = (preview[12, :, :, 1] > 100).sum()
+        self.assertGreater(export_pixels, 10)
+        self.assertAlmostEqual(preview_pixels, export_pixels, delta=export_pixels*.25 + 10)
+
+    def test_all_styles_have_distinct_animated_frames_and_transparent_edges(self):
+        audio = self.root / 'style-voice.wav'
+        self.ffmpeg('-f', 'lavfi', '-i',
+            'anoisesrc=r=48000:c=pink:a=0.33:d=1.6:seed=77',
+            '-af', 'volume=0.55+0.45*sin(18*t):eval=frame', audio)
+        self.job['voice_path'] = str(audio)
+        self.state['settings']['use_voice'] = True
+        visible = []
+        for _, style in STYLES:
+            with self.subTest(style=style):
+                layer = dict(new_visualizer(), visualizer_style=style, width=76, height=62, y=50)
+                result = self.encode(layer, name=style)
+                frames = self.frames(result)
+                first, later = frames[12], frames[17]
+                self.assertGreater(int(first.max()), 110)
+                self.assertLess(int(first[:28, :, :].max()), 20)
+                self.assertFalse(np.array_equal(first, later))
+                visible.append(first.tobytes())
+                if style == 'radial':
+                    self.assertLess(int(first[83:97, 155:165, :].max()), 20)
+                if os.environ.get('BATCH_VISUALIZER_QA'):
+                    data = first.tobytes()
+                    image = QtGui.QImage(data, SIZE[0], SIZE[1], SIZE[0] * 3,
+                                         QtGui.QImage.Format.Format_RGB888)
+                    self.assertTrue(image.save(str(Path(os.environ['BATCH_VISUALIZER_QA']) / (style + '.png'))))
+        self.assertEqual(len(set(visible)), len(STYLES))
+
+    def test_pool_audio_drives_video_without_adding_audio_and_invalidates_preview(self):
+        path = self.source('guide', 499, .76)
+        layer = dict(new_visualizer(), source='pool', pool_id='pool', visualizer_style='amplitude')
+        self.state['resource_pools'] = [{'id': 'pool', 'name': '驱动音频', 'kind': 'voice',
+                                        'items': [media_item('guide', path)], 'next_id': ''}]
+        output = self.encode(layer)
+        ffprobe = str(Path(FFMPEG).with_name('ffprobe.exe'))
+        info = engine.probe(output, ffprobe)
+        self.assertFalse(info['audio'])
+        self.assertAlmostEqual(info['duration'], 1.6, delta=.06)
+        frames = self.frames(output)
+        self.assertGreater(int(frames[10].max()), 140)
+        self.assertLess(int(frames[40].max()), 14)
+        before = preview_key(self.job, self.state)
+        self.source('guide', 620, 1.1)
+        self.assertNotEqual(preview_key(self.job, self.state), before)
+        messages = []
+        missing = self.encode(dict(layer, source='voice', path=''), name='missing', report=messages.append)
+        self.assertTrue(any('没有可用的来源音轨' in line for line in messages))
+        self.assertLess(int(self.frames(missing).max()), 14)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -624,9 +624,9 @@ def static_planes(title, body, width, height, settings, image_cache):
     for layer in layers:
         if not layer["enabled"] or not layer["opacity"]:
             continue
-        if layer["kind"] == "node_effect":
+        if layer["kind"] in {"node_effect", "audio_visualizer"}:
             flush()
-            result.append(("node_effect", layer))
+            result.append((layer["kind"], layer))
         elif layer["kind"] == "caption":
             flush()
             result.append(("caption", layer))

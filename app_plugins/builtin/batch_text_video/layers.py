@@ -11,6 +11,7 @@ import uuid
 
 from qt_compat import QtCore, QtGui
 from .components import normalize_source
+from .audio_visualizer import KIND as AUDIO_VISUALIZER, MAX_VISUALIZERS
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".jfif", ".webp", ".bmp", ".tif", ".tiff"}
 MAX_IMAGES = 32
@@ -40,7 +41,7 @@ def normalize_layers(value=None):
     remap_path_fields(layers,{'path','thumbnail','source_file','caption_file','key_mask_path','caption_cursor_image'})
     from .watermarks import migrate_watermarks, normalize_watermark
     layers = migrate_watermarks(layers)
-    if not isinstance(layers, list) or len(layers) > MAX_IMAGES + MAX_TEXT_BOXES + 15:
+    if not isinstance(layers, list) or len(layers) > MAX_IMAGES + MAX_TEXT_BOXES + 15 + MAX_VISUALIZERS:
         raise ValueError(f"图层格式不正确，最多允许{MAX_IMAGES}个图片图层。")
     # Restore historical title/body slots before validation so they are fully
     # normalized on the first load, rather than changing again on the next one.
@@ -51,7 +52,7 @@ def normalize_layers(value=None):
             layers.append(copy.deepcopy(default))
     ids, kinds = set(), set()
     for layer in layers:
-        if not isinstance(layer, dict) or layer.get("kind") not in {"title", "body", "image", "text", "watermark", "caption", "node_effect"}:
+        if not isinstance(layer, dict) or layer.get("kind") not in {"title", "body", "image", "text", "watermark", "caption", "node_effect", AUDIO_VISUALIZER}:
             raise ValueError("图层类型不支持，请检查插件记录。")
         kind = layer["kind"]
         if kind in {"title", "body"}:
@@ -64,8 +65,11 @@ def normalize_layers(value=None):
         if layer["id"] in ids:
             raise ValueError("图层编号重复。")
         ids.add(layer["id"])
-        layer.setdefault("name", {"title": "标题", "body": "正文", "image": "图片", "text": "文本框", "watermark": "四角水印", "caption": "动态字幕", "node_effect": "节点效果"}[kind])
+        layer.setdefault("name", {"title": "标题", "body": "正文", "image": "图片", "text": "文本框", "watermark": "四角水印", "caption": "动态字幕", "node_effect": "节点效果", AUDIO_VISUALIZER: "音频可视化"}[kind])
         normalize_source(layer)
+        if kind == AUDIO_VISUALIZER:
+            from .audio_visualizer import normalize
+            normalize(layer)
         if 'color_rules' in layer:
             from .palette_rules import normalize
             layer['color_rules']=normalize(layer['color_rules'])
@@ -83,7 +87,7 @@ def normalize_layers(value=None):
         layer.setdefault("opacity", 100)
         layer["name"] = str(layer["name"])[:120]
         fields = [("opacity", 0, 100)]
-        positioned = kind in {"image", "text", "caption"} or kind in TEXT_KINDS and "font_min" in layer
+        positioned = kind in {"image", "text", "caption", AUDIO_VISUALIZER} or kind in TEXT_KINDS and "font_min" in layer
         if positioned:
             layer.setdefault("layer_rotation", 0)
             fields.append(("layer_rotation", -180, 180))
@@ -170,6 +174,8 @@ def normalize_layers(value=None):
         raise ValueError("每个配置最多允许4个动态字幕组件。")
     if sum(layer["kind"] == "node_effect" for layer in layers) > 8:
         raise ValueError("每个配置最多允许8个节点效果组件。")
+    if sum(layer["kind"] == AUDIO_VISUALIZER for layer in layers) > MAX_VISUALIZERS:
+        raise ValueError(f"每个配置最多允许{MAX_VISUALIZERS}个音频可视化控件。")
     return layers
 
 
@@ -357,6 +363,9 @@ def compose_layers(text_images, layers, width, height, darkness, cache=None,tint
                 if drag_frame is not None:
                     drag_frame.add(layer, source, rect, crop, opacity=layer['opacity']/100*opacity,
                                    rotation=degrees, pivot=(pivot_x, pivot_y))
+            elif layer["kind"] == AUDIO_VISUALIZER:
+                from .audio_visualizer import draw
+                draw(painter, layer, width, height, drag_frame)
             else:
                 text = text_images[layer['id']]
                 painter.drawImage(0, 0, text)

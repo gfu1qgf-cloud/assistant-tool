@@ -320,6 +320,10 @@ def install_pages(panel, kind):
         panel.body.addWidget(editor.corner_group)
         panel.targets['watermark'] = editor.content_group
         editor.hide()
+    elif kind == 'audio_visualizer':
+        form = panel.audio_visualizer_properties
+        groups = [('内容', [form.source_widget]), ('变换', [panel.geometry_editor]),
+                  ('外观', [form.appearance_widget]), ('动画', [panel.timing_editor])]
     else:
         groups = [('内容', [panel.node_effect_properties]), ('动画', [panel.timing_editor])]
 
