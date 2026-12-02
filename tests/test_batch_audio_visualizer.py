@@ -214,13 +214,15 @@ class AudioVisualizerModelTests(unittest.TestCase):
         editor.style.setCurrentIndex(editor.style.findData(perspective.STYLE))
         self.assertEqual(panel.current()['width'], 88)
         self.assertEqual(panel.current()[perspective.CROP], 100)
+        self.assertEqual(panel.current()[perspective.BEND], 25)
         self.assertEqual(panel.current()[perspective.SEAM], 50)
+        self.assertEqual(editor.perspective_controls[perspective.BEND][1].text(), '弯曲程度')
+        self.assertNotIn(perspective.LEGACY_WIDTH, editor.perspective_controls)
         self.assertEqual(editor.seam_mode.currentData(), perspective.FIXED)
         self.assertFalse(editor.perspective_controls[perspective.PERIOD][0].isHidden())
         editor.seam_mode.setCurrentIndex(editor.seam_mode.findData(perspective.SWEEP))
         self.assertFalse(editor.perspective_controls[perspective.PERIOD][0].isHidden())
-        values = {perspective.CROP: 28, perspective.BEND: 39, perspective.WIDTH: 82,
-                  perspective.SEAM: 36, perspective.PERIOD: 1.6}
+        values = {perspective.CROP: 28, perspective.BEND: 39, perspective.SEAM: 36, perspective.PERIOD: 1.6}
         for field, value in values.items():
             editor.perspective_controls[field][0].setValue(value)
         editor.style.setCurrentIndex(editor.style.findData(GRID))
@@ -235,17 +237,21 @@ class AudioVisualizerModelTests(unittest.TestCase):
         self.assertEqual({key: layer[key] for key in values}, values)
         self.assertFalse(perspective.poster(layer).isNull())
 
-    def test_perspective_depth_clip_and_ellipse_axes_are_independent(self):
-        config = dict(new_visualizer(), visualizer_style=perspective.STYLE)
+    def test_perspective_curvature_changes_only_the_baseline(self):
+        config = dict(new_visualizer(), visualizer_style=perspective.STYLE, **{perspective.BEND: 55})
         layer = next(layer for layer in componentize_layers([config], fresh_state()['settings'])
                      if layer['kind'] == KIND)
         wide = perspective._geometry(layer, 400, 200)
         flatter = perspective._geometry(dict(layer, **{perspective.BEND: 25}), 400, 200)
-        narrow = perspective._geometry(dict(layer, **{perspective.WIDTH: 70}), 400, 200)
+        narrow = perspective._geometry(layer, 280, 200)
         self.assertGreater(wide[3](wide[2])[1], flatter[3](flatter[2])[1])
+        self.assertEqual(wide[3](0.)[:2], flatter[3](0.)[:2])
         self.assertAlmostEqual(wide[3](wide[2])[0], 200, places=2)
         self.assertAlmostEqual(wide[3](wide[2])[1], narrow[3](narrow[2])[1], places=2)
         self.assertGreater(wide[3](0.)[0], narrow[3](0.)[0])
+        bars = list(perspective._bars(layer, 200, wide))
+        shallow_bars = list(perspective._bars(layer, 200, flatter))
+        self.assertEqual([(bar[1], bar[4:]) for bar in bars], [(bar[1], bar[4:]) for bar in shallow_bars])
         cut, _ = perspective._maps(layer, 400, 200)
         full, _ = perspective._maps(dict(layer, **{perspective.CROP: 0}), 400, 200)
         partly, _ = perspective._maps(dict(layer, **{perspective.CROP: 63}), 400, 200)
@@ -257,8 +263,30 @@ class AudioVisualizerModelTests(unittest.TestCase):
         self.assertLess(min(phases), 8)
         self.assertIn(perspective.STRIP_WIDTH, phases)
         self.assertGreater(len(phases), 180)
+        flat = dict(layer, **{perspective.BEND: 0, perspective.CROP: 0})
+        xmap, ymap = perspective._maps(flat, 400, 200)
+        rails = (xmap < perspective.STRIP_WIDTH) & (ymap == perspective.ROWS-1)
+        self.assertEqual(xmap.shape, (200, 400))
+        self.assertEqual(np.nonzero(rails.any(axis=1))[0].tolist(), [152])
         tiny, _ = perspective._maps(layer, 2, 2)
         self.assertEqual(tiny.shape, (2, 2))
+
+    def test_perspective_old_ellipse_width_is_folded_into_transform_once(self):
+        config = dict(new_visualizer(), visualizer_style=perspective.STYLE,
+                      width=88, height=32, **{perspective.LEGACY_WIDTH: 80, perspective.BEND: 55})
+        state = fresh_state()
+        for _ in range(2):
+            config = next(layer for layer in componentize_layers([config], state['settings'])
+                          if layer['kind'] == KIND)
+            self.assertAlmostEqual(config['width'], 70.4)
+            self.assertEqual(config['height'], 32)
+            self.assertEqual(config[perspective.BEND], 55)
+            self.assertNotIn(perspective.LEGACY_WIDTH, config)
+        from app_plugins.builtin.batch_text_video.audio_visualizer import box
+        normal = box(config, 1000, 600)
+        expanded = box(dict(config, width=100), 1000, 600)
+        self.assertGreater(expanded.width(), normal.width())
+        self.assertEqual(expanded.height(), normal.height())
 
     def test_shared_pool_rebind_and_reservation_use_the_same_live_items(self):
         state = fresh_state()
@@ -675,7 +703,7 @@ class AudioVisualizerExportTests(unittest.TestCase):
                 self.assertLess(frames[17, far, 2].mean(), 12)
                 self.assertGreater(frames[35, far, 2].mean(), 20)
                 _, _, seam, project = perspective._geometry(layer, *SIZE)
-                x, y, _, _ = project(seam)
+                x, y, _ = project(seam)
                 left, top, right, bottom = perspective._seam_bar(x, y, *SIZE)
                 core = frames[:, round(top)+2:round(bottom)-2, round(x), 0].astype(float)
                 ys = np.arange(core.shape[1])

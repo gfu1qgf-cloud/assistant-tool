@@ -7,7 +7,7 @@ STYLE = 'spectrum_perspective'
 COLOR = '#76dce8'
 CROP = 'visualizer_perspective_crop'
 BEND = 'visualizer_perspective_bend'
-WIDTH = 'visualizer_perspective_width'
+LEGACY_WIDTH = 'visualizer_perspective_width'
 SEAM = 'visualizer_perspective_seam'
 MODE = 'visualizer_perspective_mode'
 PERIOD = 'visualizer_perspective_period'
@@ -15,8 +15,7 @@ FIXED, SWEEP = 'fixed', 'sweep'
 MODES = (('固定接点', FIXED), ('沿环扫光', SWEEP))
 CONTROLS = (
     (CROP, '深度裁切', 0, 100, 100, 0, ' %', '0% 保留整圈；100% 裁去远处半圈。'),
-    (BEND, '弧度', 0, 100, 55, 0, ' %', '控制前后方向的弯曲程度；0% 压成直带。'),
-    (WIDTH, '椭圆宽度', 35, 100, 100, 0, ' %', '控制椭圆横向展开多少，频谱柱高度单独计算。'),
+    (BEND, '弯曲程度', 0, 100, 25, 0, ' %', '0% 是直线，数值越大弧线越深。横向长度在「变换」中调宽度。'),
     (SEAM, '接点位置', 0, 100, 50, 0, ' %', '0% 为左端、50% 为控件水平居中、100% 为右端。新频谱从这里向前流动。'),
     (PERIOD, '每圈流动时间', .5, 12, 2.1, 1, ' s', '控制频谱柱走完一圈的速度。扫光开启时沿用此时长。'),
 )
@@ -35,33 +34,27 @@ def normalize(layer):
             if value != int(value):
                 raise ValueError(f'{title}须为整数。')
             layer[key] = int(value)
+    if layer['visualizer_style'] == STYLE and LEGACY_WIDTH in layer:
+        old_width = layer.pop(LEGACY_WIDTH)
+        if type(old_width) in (float, int) and 35 <= old_width < 100:
+            # Fold the old inner width into the editable component width once.
+            layer['width'] = max(1., float(layer.get('width', 30))*old_width/100)
 
 
 def _geometry(layer, width, height):
     """Return the visible angular span, the front seam and its projection."""
-    cutoff = math.asin(layer[CROP]/100 - 1)
-    span = math.pi - 2*cutoff
     bend = layer[BEND]/100
-    radius = .452*width*layer[WIDTH]/100
+    cutoff = math.asin(layer[CROP]/100 - 1) if bend else 0.
+    span = math.pi - 2*cutoff
+    radius = .452*width
 
     def project(theta):
         depth = math.sin(theta)
-        perspective = 1 + .18*bend*depth
         x = width*.5 + radius*math.cos(theta)
         y = height*(.76 + .192*bend*depth)
-        return x, y, depth, perspective
+        return x, y, depth
 
-    # Solve the position in projected screen space. A simple angle slider
-    # moves very slowly near the tips and does not represent X as a percentage.
-    target = width*.5 + radius*(layer[SEAM]/50-1)
-    low, high = 0., math.pi
-    for _ in range(20):
-        mid = (low+high)*.5
-        if project(mid)[0] > target:
-            low = mid
-        else:
-            high = mid
-    seam = (low+high)*.5
+    seam = math.acos(layer[SEAM]/50-1)
     return cutoff, span, seam, project
 
 
@@ -72,12 +65,12 @@ def _bars(layer, height, geometry):
     step = span/count
     for band in range(count):
         theta = start + (seam-start + (band+.5)*step) % span
-        x, y, depth, perspective = project(theta)
+        x, y, depth = project(theta)
         left = project(max(start, theta-step/2))
         right = project(min(start+span, theta+step/2))
-        distance = math.hypot(right[0]-left[0], right[1]-left[1])
+        distance = abs(right[0]-left[0])
         bar_width = max(.90, distance*inset)
-        yield band, x, y, depth, bar_width, height*.59*perspective
+        yield band, x, y, depth, bar_width, height*.59
 
 
 def _seam_bar(x, y, width, height):
@@ -126,7 +119,7 @@ def poster(layer, width=430, height=155):
 def _maps(layer, width, height):
     import numpy as np
 
-    decks = 1 if layer[CROP] == 100 else 2
+    decks = _decks(layer)
     xmap = np.full((height*decks, width), 65535, dtype=np.uint16)
     ymap = np.full_like(xmap, 65535)
     start, span, seam, project = _geometry(layer, width, height)
@@ -140,9 +133,9 @@ def _maps(layer, width, height):
             angle = theta if front else (-theta if theta < math.pi/2 else math.tau-theta)
             if not start <= angle <= start+span:
                 continue
-            _, y, _, perspective = project(angle)
+            _, y, _ = project(angle)
             offset = height if decks == 2 and front else 0
-            tall = height*.59*perspective
+            tall = height*.59
             top, bottom = max(0, math.ceil(y-tall)), min(height, math.floor(y)+1)
             region = np.s_[top+offset:bottom+offset, px]
             phase = ((angle-seam)/span) % 1.
@@ -153,7 +146,7 @@ def _maps(layer, width, height):
             xmap[rail, px], ymap[rail, px] = column, ROWS-1
 
     if width >= 4 and height >= 4:
-        x, y, _, _ = project(seam)
+        x, y, _ = project(seam)
         left, top, right, bottom = _seam_bar(x, y, width, height)
         offset = height if decks == 2 else 0
         first, stop = round(top), round(bottom)+1
@@ -163,11 +156,15 @@ def _maps(layer, width, height):
     return xmap, ymap
 
 
+def _decks(layer):
+    return 1 if layer[CROP] == 100 or layer[BEND] == 0 else 2
+
+
 def _write_maps(directory, layer, width, height):
     from model.AppDataStorage import data_file
 
-    values = '-'.join(str(layer[k]) for k in (CROP, BEND, WIDTH, SEAM))
-    paths = [directory/f'perspective-gate-{width}x{height}-{values}-{axis}.pgm' for axis in ('x', 'y')]
+    values = '-'.join(str(layer[k]) for k in (CROP, BEND, SEAM))
+    paths = [directory/f'perspective-curve-{width}x{height}-{values}-{axis}.pgm' for axis in ('x', 'y')]
     if not all(path.is_file() for path in paths):
         for path, table in zip(paths, _maps(layer, width, height)):
             header = f'P5\n{width} {table.shape[0]}\n65535\n'.encode('ascii')
@@ -266,7 +263,7 @@ def append(args, filters, audio, plane, index, label, layer, size, duration, fps
     paths = _write_maps(directory, layer, aw, ah)
     args += ['-i', str(paths[0]), '-i', str(paths[1])]
     filters.append(f'[{tint}][{index}:v][{index+1}:v]remap=fill=black@0,format=gbrap[{projected}]')
-    if layer[CROP] != 100:
+    if _decks(layer) == 2:
         far, near, faded, front, joined = (label+s for s in ('_far', '_near', '_faded', '_front', '_joined'))
         filters += [f'[{projected}]split=2[{far}][{near}]',
                     f"[{far}]crop={aw}:{ah}:0:0:exact=1,lutrgb=a='val*0.46'[{faded}]",
