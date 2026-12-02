@@ -6,16 +6,18 @@ import uuid
 from qt_compat import QtCore, QtGui
 from . import audio_visualizer_atmosphere as atmosphere
 from . import audio_visualizer_particles as particles
+from . import audio_visualizer_perspective as perspective
 from . import audio_visualizer_soft_bars as soft_bars
 from . import audio_visualizer_spectrum as spectrum
 
 KIND = 'audio_visualizer'
 MAX_VISUALIZERS = 4
-STYLES = (('柔光镜像柱', soft_bars.STYLE), *spectrum.STYLES, *atmosphere.STYLES, *particles.STYLES,
+STYLES = (('柔光镜像柱', soft_bars.STYLE), *spectrum.STYLES, ('透视环形频谱', perspective.STYLE),
+          *atmosphere.STYLES, *particles.STYLES,
           ('线形波形', 'wave'), ('居中振幅', 'amplitude'), ('频谱柱', 'spectrum'),
           ('环形频谱', 'radial'), ('霓虹波形', 'neon'), ('跳动频谱点', 'dots'))
 DEFAULTS = {'visualizer_style': 'wave', 'visualizer_color': '#52e4ff', 'visualizer_gain': 150.}
-SHAPED_SPECTRUM = {soft_bars.STYLE, *spectrum.COLORS}
+SHAPED_SPECTRUM = {soft_bars.STYLE, perspective.STYLE, *spectrum.COLORS}
 LIGHT_STYLES = atmosphere.COLORS.keys() | particles.COLORS.keys()
 
 
@@ -34,6 +36,8 @@ def normalize(layer):
         soft_bars.normalize(layer)
     if layer['visualizer_style'] in spectrum.COLORS or spectrum.FIELDS.intersection(layer):
         spectrum.normalize(layer)
+    if layer['visualizer_style'] == perspective.STYLE or perspective.FIELDS.intersection(layer):
+        perspective.normalize(layer)
     if layer['visualizer_style'] in LIGHT_STYLES or atmosphere.FIELDS.intersection(layer):
         atmosphere.normalize(layer)
     if layer['visualizer_style'] in particles.COLORS or particles.FIELDS.intersection(layer):
@@ -98,6 +102,8 @@ def poster(layer):
         return atmosphere.poster(layer)
     if stage in particles.COLORS:
         return particles.poster(layer)
+    if stage == perspective.STYLE:
+        return perspective.poster(layer)
     w, h = (240, 240) if stage in {'radial', spectrum.RINGS} else (380, 112)
     image = QtGui.QImage(w, h, QtGui.QImage.Format.Format_ARGB32_Premultiplied)
     image.fill(QtCore.Qt.GlobalColor.transparent)
@@ -157,6 +163,8 @@ def draw(painter, layer, width, height, drag_frame):
     degrees = angle(layer)
     if layer['visualizer_style'] in particles.COLORS:
         image = particles.poster(layer, int(rect.width()), int(rect.height()))
+    elif layer['visualizer_style'] == perspective.STYLE:
+        image = perspective.poster(layer, int(rect.width()), int(rect.height()))
     else:
         image = poster(layer)
     painter.save()
@@ -205,6 +213,8 @@ def graphics_chain(args, filters, audio, plane, index, label, layer, size, durat
         return atmosphere.append(args, filters, audio, plane, index, label, layer, size, duration, fps, directory)
     if style in particles.COLORS:
         return particles.append(args, filters, audio, plane, index, label, layer, size, duration, fps, directory)
+    if style == perspective.STYLE:
+        return perspective.append(args, filters, audio, plane, index, label, layer, size, duration, fps, directory)
     if style in spectrum.COLORS:
         return spectrum.append(args, filters, audio, plane, index, label, layer, size, duration, fps, directory)
     if style == soft_bars.STYLE:

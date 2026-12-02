@@ -12,6 +12,7 @@ from app_plugins.builtin.batch_text_video import engine, render_assignment
 from app_plugins.builtin.batch_text_video.audio_visualizer import KIND, STYLES, new_visualizer
 from app_plugins.builtin.batch_text_video.audio_visualizer_atmosphere import AFTERGLOW, BUFFER, COLORS, PARTICLES
 from app_plugins.builtin.batch_text_video import audio_visualizer_particles as particle_styles
+from app_plugins.builtin.batch_text_video import audio_visualizer_perspective as perspective
 from app_plugins.builtin.batch_text_video.audio_visualizer_spectrum import GRID, RIBBON, RINGS
 from app_plugins.builtin.batch_text_video.audio_visualizer_soft_bars import STYLE as BAR_STYLE
 from app_plugins.builtin.batch_text_video.components import commit_sequences, resolve_sources
@@ -204,6 +205,58 @@ class AudioVisualizerModelTests(unittest.TestCase):
         self.assertGreater(np.count_nonzero(dense > 24), np.count_nonzero(sparse > 24) * 2)
         self.assertGreater(np.count_nonzero(wide > 24), np.count_nonzero(sparse > 24) * 2)
 
+    def test_perspective_controls_round_trip_and_stay_with_the_layer(self):
+        state = fresh_state()
+        panel = LayerPanel([], '.', settings=state['settings'])
+        self.addCleanup(panel.deleteLater)
+        panel.add_audio_visualizer()
+        editor = panel.editor.audio_visualizer_properties
+        editor.style.setCurrentIndex(editor.style.findData(perspective.STYLE))
+        self.assertEqual(panel.current()['width'], 88)
+        self.assertEqual(panel.current()[perspective.CROP], 100)
+        self.assertEqual(panel.current()[perspective.SEAM], 50)
+        self.assertEqual(editor.seam_mode.currentData(), perspective.FIXED)
+        self.assertTrue(editor.perspective_controls[perspective.PERIOD][0].isHidden())
+        editor.seam_mode.setCurrentIndex(editor.seam_mode.findData(perspective.SWEEP))
+        self.assertFalse(editor.perspective_controls[perspective.PERIOD][0].isHidden())
+        values = {perspective.CROP: 28, perspective.BEND: 39, perspective.WIDTH: 82,
+                  perspective.SEAM: 36, perspective.PERIOD: 1.6}
+        for field, value in values.items():
+            editor.perspective_controls[field][0].setValue(value)
+        editor.style.setCurrentIndex(editor.style.findData(GRID))
+        self.assertTrue(editor.seam_mode.isHidden())
+        editor.style.setCurrentIndex(editor.style.findData(perspective.STYLE))
+        state['settings']['layers'] = panel.values()
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder)/'private')
+            store.save(state, 0)
+            layer = next(layer for layer in store.load()['settings']['layers'] if layer['kind'] == KIND)
+        self.assertEqual(layer[perspective.MODE], perspective.SWEEP)
+        self.assertEqual({key: layer[key] for key in values}, values)
+        self.assertFalse(perspective.poster(layer).isNull())
+
+    def test_perspective_depth_clip_and_ellipse_axes_are_independent(self):
+        config = dict(new_visualizer(), visualizer_style=perspective.STYLE)
+        layer = next(layer for layer in componentize_layers([config], fresh_state()['settings'])
+                     if layer['kind'] == KIND)
+        wide = perspective._geometry(layer, 400, 200)
+        flatter = perspective._geometry(dict(layer, **{perspective.BEND: 25}), 400, 200)
+        narrow = perspective._geometry(dict(layer, **{perspective.WIDTH: 70}), 400, 200)
+        self.assertGreater(wide[3](wide[2])[1], flatter[3](flatter[2])[1])
+        self.assertAlmostEqual(wide[3](wide[2])[0], 200, places=2)
+        self.assertAlmostEqual(wide[3](wide[2])[1], narrow[3](narrow[2])[1], places=2)
+        self.assertGreater(wide[3](0.)[0], narrow[3](0.)[0])
+        cut, _ = perspective._maps(layer, 400, 200)
+        full, _ = perspective._maps(dict(layer, **{perspective.CROP: 0}), 400, 200)
+        partly, _ = perspective._maps(dict(layer, **{perspective.CROP: 63}), 400, 200)
+        self.assertEqual(cut.shape, (200, 400))
+        self.assertEqual(full.shape, (400, 400))
+        self.assertGreater(np.count_nonzero(full[:200] != 65535), np.count_nonzero(partly[:200] != 65535))
+        self.assertGreater(np.count_nonzero(partly[:200] != 65535), 0)
+        self.assertEqual(set(np.unique(cut)) - {65535}, set(range(layer['visualizer_bar_count']+2)))
+        tiny, _ = perspective._maps(layer, 2, 2)
+        self.assertEqual(tiny.shape, (2, 2))
+
     def test_shared_pool_rebind_and_reservation_use_the_same_live_items(self):
         state = fresh_state()
         shared = state['shared_music_pools'][0]
@@ -293,7 +346,7 @@ class AudioVisualizerExportTests(unittest.TestCase):
         self.assertFalse(np.array_equal(frames[14], frames[18]))
 
     def test_music_uses_the_prepared_audio_clock_in_preview_and_export(self):
-        for style in ('spectrum', BAR_STYLE, *COLORS, *particle_styles.COLORS, RIBBON, RINGS):
+        for style in ('spectrum', BAR_STYLE, *COLORS, *particle_styles.COLORS, RIBBON, RINGS, perspective.STYLE):
             with self.subTest(style=style):
                 self.check_music_preview(style)
 
@@ -305,7 +358,7 @@ class AudioVisualizerExportTests(unittest.TestCase):
         layer = dict(new_visualizer(), source='music', visualizer_style=style)
         if style in COLORS or style in particle_styles.COLORS:
             layer.update(y=50, width=100, height=100, visualizer_atmosphere_strength=155)
-        elif style == RINGS:
+        elif style in {RINGS, perspective.STYLE}:
             layer.update(y=50, width=85, height=70)
         result = self.encode(layer)
         reference = self.encode(dict(layer, source='voice'), name='music-baseline')
@@ -322,7 +375,7 @@ class AudioVisualizerExportTests(unittest.TestCase):
         self.assertIn('path', data[0], data)
         preview = self.frames(data[0]['path'])
         final = self.frames(result)
-        soft = style in COLORS or style in particle_styles.COLORS or style in {RIBBON, RINGS}
+        soft = style in COLORS or style in particle_styles.COLORS or style in {RIBBON, RINGS, perspective.STYLE}
         self.assertGreater(int(preview[12].max()), 55 if soft else 120)
         level = 35 if soft else 100
         export_pixels = (final[12, :, :, 1] > level).sum()
@@ -519,6 +572,48 @@ class AudioVisualizerExportTests(unittest.TestCase):
         self.assertGreater(np.count_nonzero(c[20] > 25), 1.08*np.count_nonzero(b[20] > 25))
         self.assertLess(c[:4].max(), 10)
         self.assertLess(c[36:].max(), 10)
+
+    def test_perspective_seam_stays_fixed_and_sweep_moves_independently(self):
+        self.state['settings']['use_voice'] = True
+        self.job['voice_path'] = self.source('perspective-voice', 385)
+        base = dict(new_visualizer(), visualizer_style=perspective.STYLE, visualizer_color='#205faf',
+                    width=100, height=100, y=50, visualizer_bar_glow=0,
+                    **{perspective.CROP: 100, perspective.BEND: 55})
+        fixed_path = self.encode(base, name='fixed seam')
+        shift_path = self.encode(dict(base, **{perspective.SEAM: 25}), name='shifted seam')
+        sweep_path = self.encode(dict(base, **{perspective.MODE: perspective.SWEEP, perspective.PERIOD: .9}),
+                                 name='sweep')
+        self.assertEqual(self.decoded_audio(fixed_path), self.decoded_audio(sweep_path))
+        fixed, shift, moving = map(self.frames, (fixed_path, shift_path, sweep_path))
+        for i in (7, 19, 33):
+            ys, xs = np.where(fixed[i, :, :, 0] > 125)
+            self.assertGreater(xs.size, 2)
+            self.assertAlmostEqual(xs.mean(), 160, delta=3)
+            self.assertGreater(np.ptp(ys), 55)
+            self.assertGreater(ys.max(), 148)
+            xs = np.where(shift[i, :, :, 0] > 125)[1]
+            self.assertGreater(xs.size, 2)
+            self.assertAlmostEqual(xs.mean(), 88, delta=3)
+        x0 = np.where((moving[9, :, :, 0] > 125) & (fixed[9, :, :, 0] < 100))[1]
+        x1 = np.where((moving[22, :, :, 0] > 125) & (fixed[22, :, :, 0] < 100))[1]
+        self.assertGreater(x0.size, 10)
+        self.assertGreater(x1.size, 10)
+        self.assertGreater(abs(x0.mean()-x1.mean()), 10)
+
+    def test_fixed_divider_flow_replaces_older_values_with_new_ones(self):
+        filters = ["[0:v]format=gbrap,geq=r=255:g=255:b=255:a='if(gte(N,6),255,0)'[values]"]
+        perspective._at_seam(filters, 'values', 'updated', 'test', 30)
+        filters.append('[updated]alphaextract[mask]')
+        raw = self.ffmpeg('-f', 'lavfi', '-i', 'nullsrc=s=20x2:r=30:d=0.8',
+                          '-filter_complex', ';'.join(filters), '-map', '[mask]',
+                          '-pix_fmt', 'gray', '-f', 'rawvideo', 'pipe:1')
+        values = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 2, 20)
+        self.assertEqual(values[5, 0, 0], 0)
+        self.assertEqual(values[8, 0, 0], 255)
+        self.assertEqual(values[8, 0, -1], 0)
+        self.assertGreater(values[8, 0, 10], 80)
+        self.assertLess(values[8, 0, 10], 180)
+        self.assertEqual(values[17, 0, -1], 255)
 
     def test_pool_audio_drives_video_without_adding_audio_and_invalidates_preview(self):
         path = self.source('guide', 499, .76)
