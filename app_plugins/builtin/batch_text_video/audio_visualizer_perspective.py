@@ -98,25 +98,12 @@ def poster(layer, width=430, height=155):
     image.fill(QtCore.Qt.GlobalColor.transparent)
     painter = QtGui.QPainter(image)
     geometry = _geometry(layer, width, height)
-    start, span, seam, project = geometry
+    _, _, seam, project = geometry
     color = QtGui.QColor(layer['visualizer_color'])
     try:
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
         for front in (False, True):
             painter.setOpacity(1. if front else .46)
-            painter.setPen(QtGui.QPen(color, .7))
-            painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
-            path = QtGui.QPainterPath()
-            for i in range(257):
-                theta = start + span*i/256
-                x, y, depth, _ = project(theta)
-                if (depth >= 0) != front:
-                    if not path.isEmpty():
-                        painter.drawPath(path)
-                    path = QtGui.QPainterPath()
-                    continue
-                (path.moveTo if path.elementCount() == 0 else path.lineTo)(x, y)
-            painter.drawPath(path)
             painter.setPen(QtCore.Qt.PenStyle.NoPen)
             painter.setBrush(color)
             for band, x, y, depth, wide, tall in _bars(layer, height, geometry):
@@ -161,7 +148,7 @@ def _maps(layer, width, height):
             phase = ((angle-seam)/span) % 1.
             column = min(STRIP_WIDTH-1, int(phase*STRIP_WIDTH))
             xmap[region] = column
-            ymap[region] = np.rint((1-(y-np.arange(top, bottom))/tall)*(ROWS-1))
+            ymap[region] = np.rint((1-(y-np.arange(top, bottom))/tall)*(ROWS-2))
             rail = min(height-1, round(y))+offset
             xmap[rail, px], ymap[rail, px] = column, ROWS-1
 
@@ -169,8 +156,10 @@ def _maps(layer, width, height):
         x, y, _, _ = project(seam)
         left, top, right, bottom = _seam_bar(x, y, width, height)
         offset = height if decks == 2 else 0
-        region = np.s_[round(top)+offset:round(bottom)+offset+1, max(0, round(left)):min(width, round(right))]
-        xmap[region], ymap[region] = STRIP_WIDTH, ROWS-1
+        first, stop = round(top), round(bottom)+1
+        region = np.s_[first+offset:stop+offset, max(0, round(left)):min(width, round(right))]
+        xmap[region] = STRIP_WIDTH
+        ymap[region] = np.rint(np.linspace(0, ROWS-1, stop-first))[:, None]
     return xmap, ymap
 
 
@@ -178,7 +167,7 @@ def _write_maps(directory, layer, width, height):
     from model.AppDataStorage import data_file
 
     values = '-'.join(str(layer[k]) for k in (CROP, BEND, WIDTH, SEAM))
-    paths = [directory/f'perspective-flow-{width}x{height}-{values}-{axis}.pgm' for axis in ('x', 'y')]
+    paths = [directory/f'perspective-gate-{width}x{height}-{values}-{axis}.pgm' for axis in ('x', 'y')]
     if not all(path.is_file() for path in paths):
         for path, table in zip(paths, _maps(layer, width, height)):
             header = f'P5\n{width} {table.shape[0]}\n65535\n'.encode('ascii')
@@ -237,8 +226,17 @@ def _moving_mask(layer, fps=RATE):
     return (f'st(0,mod(T*{count}/{seconds:.8f},1));st(1,(X+.5)/{cell:.9f}-ld(0));'
             f'st(2,(floor(ld(1))+.5+ld(0))*{cell:.9f}-.5);'
             f'st(3,{gap});'
-            f'st(4,2+(H-4)*r(clip(ld(2),0,{STRIP_WIDTH-1}),0)/255);'
-            '255*ld(3)*clip(ld(4)-(H-1-Y),0,1)')
+            f'st(4,(H-3)*r(clip(ld(2),0,{STRIP_WIDTH-1}),0)/255);'
+            '255*ld(3)*clip(ld(4)-(H-2-Y),0,1)')
+
+
+def _seam_light(period):
+    # The divider stays put. Slide a short highlight toward its foot with
+    # the recent energy, easing it out before restarting at the top.
+    step = STRIP_WIDTH*.04/period
+    return (f'st(0,mod(T/1.10,1));st(1,clip(((r(0,0)+2*r({step:.6f},0)'
+            f'+r({2*step:.6f},0))/4-4)/125,0,1));'
+            '162+ld(1)*(18+75*max(0,1-4.1*abs(Y/(H-1)-ld(0)))^2*sin(PI*ld(0)))')
 
 
 def append(args, filters, audio, plane, index, label, layer, size, duration, fps, directory):
@@ -258,8 +256,11 @@ def append(args, filters, audio, plane, index, label, layer, size, duration, fps
     channels = []
     for key, base, bright in zip('rgb', color.getRgb()[:3], highlight.getRgb()[:3]):
         channels.append(f"{key}='if(eq(X,{STRIP_WIDTH}),{bright},{base}+{bright-base}*({sweep}))'")
-    rail = f'if(eq(Y,H-1),92+177*({sweep}),0)'
-    alpha = f'if(eq(X,{STRIP_WIDTH}),255,max(({_moving_mask(layer, fps)}),{rail}))'
+    # The guide shares the rolling history at its exact position, including
+    # its silence and fading tail, even when an optional sweep is running.
+    rail = f'clip((r(X,0)-3)/48,0,1)*(85+176*({sweep}))'
+    alpha = (f'if(eq(X,{STRIP_WIDTH}),({_seam_light(layer[PERIOD])}),'
+             f'if(eq(Y,H-1),{rail},({_moving_mask(layer, fps)})))')
     filters.append(f'[{values}]pad=iw+1:ih:0:0:white,format=gbrap,geq='
                    + ':'.join(channels) + f":a='{alpha}'[{tint}]")
     paths = _write_maps(directory, layer, aw, ah)

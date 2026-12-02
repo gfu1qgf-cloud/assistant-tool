@@ -68,8 +68,9 @@ def preview_key(job, state, node_bundle=None, *, preview_limit=None):
             paths += [layer.get("path")] + [item.get("path") for item in layer.get("sequence_items", [])]
     paths += [layer["path"] for layer in walk_components(settings["layers"]) if layer.get("kind") == "image" and layer.get("path")]
     from .audio_visualizer import active as active_visualizer
-    paths += [layer.get('path') for layer in settings['layers']
-              if active_visualizer(layer) and layer['source'] not in {'voice', 'music'}]
+    from .audio_visualizer_perspective import STYLE as PERSPECTIVE
+    visualizers = [layer for layer in settings['layers'] if active_visualizer(layer)]
+    paths += [layer.get('path') for layer in visualizers if layer['source'] not in {'voice', 'music'}]
     from .chroma_key import active_mask
     paths += [active_mask(layer) for layer in walk_components(settings["layers"]) if layer.get("kind") == "image"]
     fingerprints = []
@@ -85,6 +86,8 @@ def preview_key(job, state, node_bundle=None, *, preview_limit=None):
     from .text_colors import job_color_scope
     from .palette_rules import palette_scope
     cache_version = "playback-v44-caption-effects" if captions or effects else "playback-v43-text-gradients"
+    if any(layer['visualizer_style'] == PERSPECTIVE for layer in visualizers):
+        cache_version += '-perspective-guide-v1'
     values = [cache_version, job.get("render_cache_token"), preview_limit, job_color_scope(job), palette_scope(job), settings, job.get("title", ""), job.get("body", ""),
               job.get("requires_title", False), job.get("voice_override", False), fingerprints, music, next_id]
     from .node_effects import cache_snapshot

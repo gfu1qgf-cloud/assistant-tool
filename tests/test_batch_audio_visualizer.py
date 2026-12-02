@@ -581,20 +581,20 @@ class AudioVisualizerExportTests(unittest.TestCase):
         self.job['voice_path'] = self.source('perspective-voice', 385)
         base = dict(new_visualizer(), visualizer_style=perspective.STYLE, visualizer_color='#205faf',
                     width=100, height=100, y=50, visualizer_bar_glow=0,
-                    **{perspective.CROP: 100, perspective.BEND: 55})
+                    **{perspective.CROP: 100, perspective.BEND: 55, perspective.PERIOD: .9})
         fixed_path = self.encode(base, name='fixed seam')
         shift_path = self.encode(dict(base, **{perspective.SEAM: 25}), name='shifted seam')
-        sweep_path = self.encode(dict(base, **{perspective.MODE: perspective.SWEEP, perspective.PERIOD: .9}),
+        sweep_path = self.encode(dict(base, **{perspective.MODE: perspective.SWEEP}),
                                  name='sweep')
         self.assertEqual(self.decoded_audio(fixed_path), self.decoded_audio(sweep_path))
         fixed, shift, moving = map(self.frames, (fixed_path, shift_path, sweep_path))
         for i in (7, 19, 33):
-            ys, xs = np.where(fixed[i, :, :, 0] > 125)
+            ys, xs = np.where(fixed[i, :, :, 0] > 100)
             self.assertGreater(xs.size, 2)
             self.assertAlmostEqual(xs.mean(), 160, delta=3)
             self.assertGreater(np.ptp(ys), 55)
             self.assertGreater(ys.max(), 148)
-            xs = np.where(shift[i, :, :, 0] > 125)[1]
+            xs = np.where(shift[i, :, :, 0] > 100)[1]
             self.assertGreater(xs.size, 2)
             self.assertAlmostEqual(xs.mean(), 88, delta=3)
         diff = moving.astype(np.int16) - fixed.astype(np.int16)
@@ -652,6 +652,38 @@ class AudioVisualizerExportTests(unittest.TestCase):
         self.assertGreater(first.size, 12)
         self.assertGreater(later.size, 12)
         self.assertGreater(first.mean() - later.mean(), 20)
+
+    def test_perspective_guide_follows_the_spectrum_and_seam_light_travels_down(self):
+        path = self.root/'guide-and-seam.wav'
+        self.ffmpeg('-f', 'lavfi', '-i',
+            'aevalsrc=0.8*sin(2*PI*300*t)*between(t\\,0.25\\,0.8):s=48000:d=1.8', path)
+        self.state['settings']['use_voice'] = True
+        self.job['voice_path'] = str(path)
+        base = dict(new_visualizer(), visualizer_style=perspective.STYLE, visualizer_color='#26a0e8',
+                    width=100, height=100, y=50, visualizer_bar_glow=0, visualizer_bar_smooth=1,
+                    visualizer_bar_release=0, **{perspective.PERIOD: 1.7})
+        for mode in (perspective.FIXED, perspective.SWEEP):
+            with self.subTest(mode=mode):
+                frames = self.frames(self.encode(dict(base, **{perspective.MODE: mode}), name=mode))
+                layer = next(layer for layer in self.state['settings']['layers'] if layer['kind'] == KIND)
+                xmap, ymap = perspective._maps(layer, *SIZE)
+                rail = (xmap < perspective.STRIP_WIDTH) & (ymap == perspective.ROWS-1)
+                near = rail & (xmap >= 40) & (xmap <= 100)
+                far = rail & (xmap >= 215) & (xmap <= 275)
+                self.assertLess(frames[:6, rail, 2].max(), 12)
+                self.assertGreater(frames[17, near, 2].mean(), 20)
+                self.assertLess(frames[17, far, 2].mean(), 12)
+                self.assertGreater(frames[35, far, 2].mean(), 20)
+                _, _, seam, project = perspective._geometry(layer, *SIZE)
+                x, y, _, _ = project(seam)
+                left, top, right, bottom = perspective._seam_bar(x, y, *SIZE)
+                core = frames[:, round(top)+2:round(bottom)-2, round(x), 0].astype(float)
+                ys = np.arange(core.shape[1])
+                early = np.maximum(core[11]-core[3]-13, 0)
+                late = np.maximum(core[21]-core[3]-13, 0)
+                self.assertGreater(early.sum(), 30)
+                self.assertGreater(late.sum(), 30)
+                self.assertGreater(np.average(ys, weights=late)-np.average(ys, weights=early), 12)
 
     def test_pool_audio_drives_video_without_adding_audio_and_invalidates_preview(self):
         path = self.source('guide', 499, .76)
