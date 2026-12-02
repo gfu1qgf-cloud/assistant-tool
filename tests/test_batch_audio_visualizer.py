@@ -10,7 +10,7 @@ import numpy as np
 from qt_compat import QtGui, QtWidgets
 from app_plugins.builtin.batch_text_video import engine, render_assignment
 from app_plugins.builtin.batch_text_video.audio_visualizer import KIND, STYLES, new_visualizer
-from app_plugins.builtin.batch_text_video.audio_visualizer_atmosphere import AFTERGLOW, PARTICLES
+from app_plugins.builtin.batch_text_video.audio_visualizer_atmosphere import AFTERGLOW, BUFFER, COLORS, PARTICLES
 from app_plugins.builtin.batch_text_video.audio_visualizer_spectrum import GRID, RIBBON, RINGS
 from app_plugins.builtin.batch_text_video.audio_visualizer_soft_bars import STYLE as BAR_STYLE
 from app_plugins.builtin.batch_text_video.components import commit_sequences, resolve_sources
@@ -146,17 +146,20 @@ class AudioVisualizerModelTests(unittest.TestCase):
         controls['visualizer_atmosphere_strength'][0].setValue(125)
         controls['visualizer_atmosphere_speed'][0].setValue(180)
         controls['visualizer_atmosphere_trail'][0].setValue(1.45)
+        self.assertEqual(controls[BUFFER][0].value(), .28)
+        controls[BUFFER][0].setValue(.64)
         panel.editor.geometry_editor.properties['height'].setValue(61)
         editor.color.setText('#b684e7')
         editor.edit()
         editor.style.setCurrentIndex(editor.style.findData(PARTICLES))
         layer = panel.current()
         self.assertEqual((layer['height'], layer['visualizer_color']), (61, '#b684e7'))
-        self.assertEqual([layer[field] for field in controls], [125, 180, 1.45])
+        self.assertEqual([layer[field] for field in controls], [125, 180, 1.45, .64])
         editor.style.setCurrentIndex(editor.style.findData(BAR_STYLE))
         self.assertTrue(controls['visualizer_atmosphere_trail'][0].isHidden())
         editor.style.setCurrentIndex(editor.style.findData(AFTERGLOW))
         self.assertEqual(controls['visualizer_atmosphere_trail'][0].value(), 1.45)
+        self.assertEqual(controls[BUFFER][0].value(), .64)
         state['settings'].update(layers=panel.values(), darkness=0)
         image, _ = render_overlay('', '', *SIZE, state['settings'])
         self.assertTrue(any(image.pixelColor(6, y).alpha() > 55 for y in range(50, 131)))
@@ -250,7 +253,7 @@ class AudioVisualizerExportTests(unittest.TestCase):
         self.assertFalse(np.array_equal(frames[14], frames[18]))
 
     def test_music_uses_the_prepared_audio_clock_in_preview_and_export(self):
-        for style in ('spectrum', BAR_STYLE, AFTERGLOW, PARTICLES, RIBBON, RINGS):
+        for style in ('spectrum', BAR_STYLE, *COLORS, RIBBON, RINGS):
             with self.subTest(style=style):
                 self.check_music_preview(style)
 
@@ -260,7 +263,7 @@ class AudioVisualizerExportTests(unittest.TestCase):
         self.state['music'] = [dict(media_item('song', music), cursor=1.1, audio_key='')]
         self.state['next_music_id'] = 'song'
         layer = dict(new_visualizer(), source='music', visualizer_style=style)
-        if style in {AFTERGLOW, PARTICLES}:
+        if style in COLORS:
             layer.update(y=50, width=100, height=100, visualizer_atmosphere_strength=155)
         elif style == RINGS:
             layer.update(y=50, width=85, height=70)
@@ -279,7 +282,7 @@ class AudioVisualizerExportTests(unittest.TestCase):
         self.assertIn('path', data[0], data)
         preview = self.frames(data[0]['path'])
         final = self.frames(result)
-        soft = style in {AFTERGLOW, PARTICLES, RIBBON, RINGS}
+        soft = style in COLORS or style in {RIBBON, RINGS}
         self.assertGreater(int(preview[12].max()), 55 if soft else 120)
         level = 35 if soft else 100
         export_pixels = (final[12, :, :, 1] > level).sum()
@@ -301,7 +304,7 @@ class AudioVisualizerExportTests(unittest.TestCase):
                 result = self.encode(layer, name=style)
                 frames = self.frames(result)
                 first, later = frames[12], frames[17]
-                minimum = 24 if style in {AFTERGLOW, PARTICLES} else 80 if style in {RIBBON, GRID, RINGS} else 110
+                minimum = 24 if style in COLORS else 80 if style in {RIBBON, GRID, RINGS} else 110
                 self.assertGreater(int(first.max()), minimum)
                 self.assertLess(int(first[:28, :, :].max()), 20)
                 self.assertFalse(np.array_equal(first, later))
@@ -381,6 +384,26 @@ class AudioVisualizerExportTests(unittest.TestCase):
         self.assertGreater(edge_level[15], slow[15, 60:120, 140:180, 0].mean() * 3)
         self.assertLess(edge_level[-2], edge_level[15])
         self.assertGreater(blue[:, :70, 2].mean(), blue[:, :70, 0].mean() + 10)
+
+    def test_afterglow_buffer_reduces_brightness_jumps_and_keeps_silence_dark(self):
+        audio = self.root / 'afterglow-bursts.wav'
+        self.ffmpeg('-f', 'lavfi', '-i',
+            'aevalsrc=0.60*sin(2*PI*262*t)*lt(mod(t-0.25\\,0.16)\\,0.065)'
+            '*between(t\\,0.25\\,1.0):s=48000:d=1.6', audio)
+        self.state['settings']['use_voice'] = True
+        self.job['voice_path'] = str(audio)
+        layer = dict(new_visualizer(), visualizer_style=AFTERGLOW, visualizer_color='#ffbd77',
+                     width=100, height=100, y=50, visualizer_atmosphere_speed=0,
+                     visualizer_atmosphere_trail=0)
+        unbuffered = self.encode(dict(layer, **{BUFFER: 0}), name='unbuffered')
+        buffered = self.encode(layer, name='buffered')
+        self.assertEqual(self.decoded_audio(unbuffered), self.decoded_audio(buffered))
+        raw, smooth = (self.frames(path)[:, :, :65, 0].mean(axis=(1, 2))
+                       for path in (unbuffered, buffered))
+        self.assertGreater(smooth.max(), 10)
+        self.assertLess(abs(np.diff(smooth)).max(), .45*abs(np.diff(raw)).max())
+        self.assertLess(smooth[:6].max(), 3)
+        self.assertLess(smooth[-6:].max(), 3)
 
     def test_particles_follow_pool_audio_and_speed_and_strength_are_independent(self):
         path = self.source('particle-cue', 499)
