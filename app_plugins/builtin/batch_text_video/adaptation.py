@@ -6,7 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
-import tempfile
+import time
 
 
 def source_fps(media):
@@ -86,7 +86,6 @@ def base_filter(width, height, settings, plan, fps):
 
 
 def prepare_cycle(source, directory, ffmpeg, ffprobe, width, height, settings, plan, fps, cancel, report, *, leases=None):
-    from .engine import _run, filter_file_option, probe
     info = Path(source).stat()
     values = ["cycle-v4-sdr709", str(Path(source).resolve()), info.st_size, info.st_mtime_ns,
               width, height, settings["fit"], settings["slow_interpolation"],
@@ -118,13 +117,18 @@ def _prepare_cycle_cached(source, cache, target, ffmpeg, ffprobe, width, height,
         try:
             duration = probe(target, ffprobe)["duration"]
             if abs(duration - (plan["clip_duration"] - plan["fade"])) < 2/float(fps):
-                os.utime(target, None)
+                # Retain cache eviction order without invalidating the shared
+                # input metadata on every use of a just-read cycle.
+                if time.time() - target.stat().st_mtime > 60:
+                    os.utime(target, None)
                 return target, duration
         except (ValueError, OSError):
             pass
     report("准备可复用的叠化循环；不会为每次重复创建一个大型视频。")
     fade, end = plan["fade"], plan["clip_duration"]
     from model.MediaColor import sdr_output_filter, sdr_output_args
+    from model.MediaEncoding import filter_thread_args
+    from .export_preparation import current_encoding_workers
     graph = [f"[0:v]{base_filter(width,height,settings,plan,fps)},split=3[head][tail][middle]",
              f"[head]trim=start=0:end={fade:.9f},setpts=PTS-STARTPTS[h]",
              f"[tail]trim=start={end-fade:.9f}:end={end:.9f},setpts=PTS-STARTPTS[t]",
@@ -134,7 +138,8 @@ def _prepare_cycle_cached(source, cache, target, ffmpeg, ffprobe, width, height,
     with data_io.TemporaryDirectory(dir=cache, prefix="cycle-") as folder:
         script, output = Path(folder)/"cycle.filter", Path(folder)/"cycle.mp4"
         data_file(script).write_text(";\n".join(graph), "utf-8")
-        _run([ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", source,
+        _run([ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+              *filter_thread_args(current_encoding_workers()), "-i", source,
               filter_file_option(ffmpeg), str(script), "-map", "[out]", "-an", "-c:v", "libx264",
               "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", *sdr_output_args(), str(output)], cancel,
              timeout=max(600, end*60))

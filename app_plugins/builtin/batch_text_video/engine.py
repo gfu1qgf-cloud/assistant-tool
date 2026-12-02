@@ -159,7 +159,12 @@ def _run_inputs(inputs, cancel=None, progress=None, duration=0, timeout=3600, *,
                         if progress and percent != last_percent:
                             progress(percent)
                             last_percent = percent
-                    time.sleep(0.1)
+                    # Wake as soon as FFmpeg exits while keeping the existing
+                    # cancellation, storage and progress polling interval.
+                    try:
+                        process.wait(timeout=0.1)
+                    except subprocess.TimeoutExpired:
+                        pass
             except BaseException:
                 process.kill()
                 process.wait(timeout=10)
