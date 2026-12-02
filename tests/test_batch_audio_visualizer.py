@@ -11,6 +11,7 @@ from qt_compat import QtGui, QtWidgets
 from app_plugins.builtin.batch_text_video import engine, render_assignment
 from app_plugins.builtin.batch_text_video.audio_visualizer import KIND, STYLES, new_visualizer
 from app_plugins.builtin.batch_text_video.audio_visualizer_atmosphere import AFTERGLOW, BUFFER, COLORS, PARTICLES
+from app_plugins.builtin.batch_text_video import audio_visualizer_particles as particle_styles
 from app_plugins.builtin.batch_text_video.audio_visualizer_spectrum import GRID, RIBBON, RINGS
 from app_plugins.builtin.batch_text_video.audio_visualizer_soft_bars import STYLE as BAR_STYLE
 from app_plugins.builtin.batch_text_video.components import commit_sequences, resolve_sources
@@ -154,7 +155,8 @@ class AudioVisualizerModelTests(unittest.TestCase):
         editor.style.setCurrentIndex(editor.style.findData(PARTICLES))
         layer = panel.current()
         self.assertEqual((layer['height'], layer['visualizer_color']), (61, '#b684e7'))
-        self.assertEqual([layer[field] for field in controls], [125, 180, 1.45, .64])
+        self.assertEqual([layer[field] for field in controls if field not in particle_styles.FIELDS],
+                         [125, 180, 1.45, .64])
         editor.style.setCurrentIndex(editor.style.findData(BAR_STYLE))
         self.assertTrue(controls['visualizer_atmosphere_trail'][0].isHidden())
         editor.style.setCurrentIndex(editor.style.findData(AFTERGLOW))
@@ -163,6 +165,44 @@ class AudioVisualizerModelTests(unittest.TestCase):
         state['settings'].update(layers=panel.values(), darkness=0)
         image, _ = render_overlay('', '', *SIZE, state['settings'])
         self.assertTrue(any(image.pixelColor(6, y).alpha() > 55 for y in range(50, 131)))
+
+    def test_particle_controls_round_trip_across_styles_and_saved_projects(self):
+        state = fresh_state()
+        panel = LayerPanel([], '.', settings=state['settings'])
+        self.addCleanup(panel.deleteLater)
+        panel.add_audio_visualizer()
+        editor = panel.editor.audio_visualizer_properties
+        editor.style.setCurrentIndex(editor.style.findData(particle_styles.STREAM))
+        self.assertEqual(panel.current()['visualizer_color'], particle_styles.COLORS[particle_styles.STREAM])
+        values = dict(zip((particle_styles.SIZE, particle_styles.DENSITY, *particle_styles.BANDS, BUFFER),
+                          (142, 82, 60, 115, 0, .46)))
+        for field, value in values.items():
+            editor.atmosphere_controls[field][0].setValue(value)
+        editor.color.setText('#ded4a6')
+        editor.edit()
+        editor.style.setCurrentIndex(editor.style.findData(AFTERGLOW))
+        self.assertTrue(editor.atmosphere_controls[particle_styles.SIZE][0].isHidden())
+        self.assertFalse(editor.atmosphere_controls[BUFFER][0].isHidden())
+        editor.style.setCurrentIndex(editor.style.findData(particle_styles.SPHERE))
+        self.assertFalse(editor.atmosphere_controls[particle_styles.SIZE][0].isHidden())
+        state['settings']['layers'] = panel.values()
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / 'private')
+            store.save(state, 0)
+            layer = next(layer for layer in store.load()['settings']['layers'] if layer['kind'] == KIND)
+        self.assertEqual(layer['visualizer_color'], '#ded4a6')
+        self.assertEqual({key: layer[key] for key in values}, values)
+        image = particle_styles.poster(layer)
+        self.assertFalse(image.isNull())
+        self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+
+    def test_particle_density_and_radius_change_the_static_texture(self):
+        style = particle_styles.STREAM
+        sparse = particle_styles.dot_mask(style, 0, 256, 256, 50, 100)
+        dense = particle_styles.dot_mask(style, 0, 256, 256, 150, 100)
+        wide = particle_styles.dot_mask(style, 0, 256, 256, 50, 240)
+        self.assertGreater(np.count_nonzero(dense > 24), np.count_nonzero(sparse > 24) * 2)
+        self.assertGreater(np.count_nonzero(wide > 24), np.count_nonzero(sparse > 24) * 2)
 
     def test_shared_pool_rebind_and_reservation_use_the_same_live_items(self):
         state = fresh_state()
@@ -253,7 +293,7 @@ class AudioVisualizerExportTests(unittest.TestCase):
         self.assertFalse(np.array_equal(frames[14], frames[18]))
 
     def test_music_uses_the_prepared_audio_clock_in_preview_and_export(self):
-        for style in ('spectrum', BAR_STYLE, *COLORS, RIBBON, RINGS):
+        for style in ('spectrum', BAR_STYLE, *COLORS, *particle_styles.COLORS, RIBBON, RINGS):
             with self.subTest(style=style):
                 self.check_music_preview(style)
 
@@ -263,7 +303,7 @@ class AudioVisualizerExportTests(unittest.TestCase):
         self.state['music'] = [dict(media_item('song', music), cursor=1.1, audio_key='')]
         self.state['next_music_id'] = 'song'
         layer = dict(new_visualizer(), source='music', visualizer_style=style)
-        if style in COLORS:
+        if style in COLORS or style in particle_styles.COLORS:
             layer.update(y=50, width=100, height=100, visualizer_atmosphere_strength=155)
         elif style == RINGS:
             layer.update(y=50, width=85, height=70)
@@ -282,7 +322,7 @@ class AudioVisualizerExportTests(unittest.TestCase):
         self.assertIn('path', data[0], data)
         preview = self.frames(data[0]['path'])
         final = self.frames(result)
-        soft = style in COLORS or style in {RIBBON, RINGS}
+        soft = style in COLORS or style in particle_styles.COLORS or style in {RIBBON, RINGS}
         self.assertGreater(int(preview[12].max()), 55 if soft else 120)
         level = 35 if soft else 100
         export_pixels = (final[12, :, :, 1] > level).sum()
@@ -304,7 +344,8 @@ class AudioVisualizerExportTests(unittest.TestCase):
                 result = self.encode(layer, name=style)
                 frames = self.frames(result)
                 first, later = frames[12], frames[17]
-                minimum = 24 if style in COLORS else 80 if style in {RIBBON, GRID, RINGS} else 110
+                minimum = 24 if style in COLORS or style in particle_styles.COLORS else (
+                    80 if style in {RIBBON, GRID, RINGS} else 110)
                 self.assertGreater(int(first.max()), minimum)
                 self.assertLess(int(first[:28, :, :].max()), 20)
                 self.assertFalse(np.array_equal(first, later))
@@ -421,6 +462,63 @@ class AudioVisualizerExportTests(unittest.TestCase):
         self.assertGreater(int(a[16, :, :, 2].max()), 60)
         self.assertFalse(np.array_equal(a[16], b[16]))
         self.assertLess(int(c.max()), 14)
+
+    def test_frequency_particle_controls_isolate_bands_and_buffer_reduces_jumps(self):
+        bass, mid, high = particle_styles.BANDS
+        audio = self.root / 'particle-bands.wav'
+        self.ffmpeg('-f', 'lavfi', '-i',
+            'aevalsrc=0.60*sin(2*PI*70*t)*between(t\\,0.20\\,0.42)'
+            '+0.60*sin(2*PI*580*t)*between(t\\,0.66\\,0.91)'
+            '+0.60*sin(2*PI*5900*t)*between(t\\,1.13\\,1.37):s=48000:d=1.6', audio)
+        self.state['settings']['use_voice'] = True
+        self.job['voice_path'] = str(audio)
+        base = dict(new_visualizer(), visualizer_style=particle_styles.SPHERE,
+                    visualizer_color=particle_styles.COLORS[particle_styles.SPHERE],
+                    width=100, height=100, y=50, visualizer_atmosphere_speed=0,
+                    visualizer_atmosphere_trail=0, visualizer_atmosphere_strength=160,
+                    **{BUFFER: 0, bass: 0, mid: 0, high: 0})
+        codec = patch('model.MediaEncoding.video_encoding_args',
+                      return_value=['-c:v', 'libx264', '-crf', '0', '-preset', 'ultrafast'])
+        codec.start()
+        self.addCleanup(codec.stop)
+        baseline = self.encode(base, name='particle-no-bands')
+        reference = self.frames(baseline).astype(np.float32)
+        for band, (start, stop) in zip((bass, mid, high), ((7, 12), (22, 27), (36, 41))):
+            with self.subTest(band=band):
+                output = self.encode(dict(base, **{band: 175}), name=band)
+                delta = abs(self.frames(output) - reference).mean(axis=(1, 2, 3))
+                self.assertGreater(delta[start:stop].mean(), .10)
+                self.assertLess(delta[:4].max(), .03)
+                for left, right in ((7, 12), (22, 27), (36, 41)):
+                    if left != start:
+                        self.assertLess(delta[left:right].max(), .40*delta[start:stop].max())
+                self.assertEqual(self.decoded_audio(baseline), self.decoded_audio(output))
+        burst = dict(base, visualizer_style=particle_styles.STREAM, **{bass: 170})
+        unbuffered = self.frames(self.encode(burst, name='particle sharp')).astype(np.float32)
+        smooth = self.frames(self.encode(dict(burst, **{BUFFER: .35}), name='particle smooth')).astype(np.float32)
+        jump = lambda frames: abs(np.diff(frames[:18], axis=0)).mean(axis=(1, 2, 3)).max()
+        self.assertLess(jump(smooth), .79*jump(unbuffered))
+        self.assertGreater(jump(smooth), .03)
+
+    def test_frequency_particles_use_pool_audio_and_apply_speed_trail_and_visibility(self):
+        path = self.source('particle-drive', 560)
+        self.state['resource_pools'] = [{'id': 'motion', 'name': '驱动音频', 'kind': 'voice',
+                                        'items': [media_item('cue', path)], 'next_id': ''}]
+        layer = dict(new_visualizer(), visualizer_style=particle_styles.WAVE,
+                     visualizer_color='#85ddf0', source='pool', pool_id='motion',
+                     width=100, height=100, y=50, show_start=.16, show_end=1.10,
+                     visualizer_atmosphere_trail=0)
+        fixed = self.encode(dict(layer, visualizer_atmosphere_speed=0), name='still motion')
+        moving = self.encode(dict(layer, visualizer_atmosphere_speed=200), name='fast drift')
+        trailing = self.encode(dict(layer, visualizer_atmosphere_speed=200,
+                                    visualizer_atmosphere_trail=1.5), name='visible trails')
+        probe = str(Path(FFMPEG).with_name('ffprobe.exe'))
+        self.assertFalse(engine.probe(trailing, probe)['audio'])
+        a, b, c = map(self.frames, (fixed, moving, trailing))
+        self.assertFalse(np.array_equal(a[20], b[20]))
+        self.assertGreater(np.count_nonzero(c[20] > 25), 1.08*np.count_nonzero(b[20] > 25))
+        self.assertLess(c[:4].max(), 10)
+        self.assertLess(c[36:].max(), 10)
 
     def test_pool_audio_drives_video_without_adding_audio_and_invalidates_preview(self):
         path = self.source('guide', 499, .76)

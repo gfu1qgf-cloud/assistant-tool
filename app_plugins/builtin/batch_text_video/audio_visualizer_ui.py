@@ -1,8 +1,9 @@
 """Property pages for the audio visualizer component."""
 from qt_compat import QtCore, QtGui, QtWidgets
 
-from .audio_visualizer import STYLES, SHAPED_SPECTRUM
+from .audio_visualizer import LIGHT_STYLES, STYLES, SHAPED_SPECTRUM
 from . import audio_visualizer_atmosphere as atmosphere
+from . import audio_visualizer_particles as particles
 from . import audio_visualizer_spectrum as spectrum
 from .audio_visualizer_soft_bars import CONTROLS as BAR_CONTROLS, FIELDS as BAR_FIELDS, STYLE as BAR_STYLE
 from .color_field import ColorField
@@ -12,12 +13,12 @@ from .palette_ui import attach_button
 
 FIELDS = {'source', 'pool_id', 'sequence_items', 'sequence_cursor', 'path', 'name', 'opacity',
           'visualizer_style', 'visualizer_color', 'visualizer_gain', 'color_rules',
-          'x', 'y', 'width', 'height'} | BAR_FIELDS | atmosphere.FIELDS | spectrum.FIELDS
-STYLE_COLORS = {BAR_STYLE: '#ffffff', **spectrum.COLORS, **atmosphere.COLORS}
+          'x', 'y', 'width', 'height'} | BAR_FIELDS | atmosphere.FIELDS | spectrum.FIELDS | particles.FIELDS
+STYLE_COLORS = {BAR_STYLE: '#ffffff', **spectrum.COLORS, **atmosphere.COLORS, **particles.COLORS}
 BAR_BOX = {'x': 50., 'y': 83., 'width': 76., 'height': 14.}
 ATMOSPHERE_BOX = {'x': 50., 'y': 50., 'width': 100., 'height': 100.}
 RING_BOX = {'x': 50., 'y': 63., 'width': 76., 'height': 46.}
-STYLE_BOXES = {**dict.fromkeys(atmosphere.COLORS, ATMOSPHERE_BOX), spectrum.RINGS: RING_BOX}
+STYLE_BOXES = {**dict.fromkeys(LIGHT_STYLES, ATMOSPHERE_BOX), spectrum.RINGS: RING_BOX}
 FIELD_STYLES = {'visualizer_spectrum_line': {spectrum.RIBBON},
                 'visualizer_spectrum_rows': {spectrum.GRID},
                 'visualizer_bar_gap': {BAR_STYLE, spectrum.GRID, spectrum.RINGS},
@@ -75,7 +76,7 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
         self.gain = self.spin(10, 800, appearance, '灵敏度')
         self.gain.setToolTip('提高灵敏度会放大图形响应。')
         self.atmosphere_controls = {}
-        for field, title, low, high, _, decimals, suffix, tip in atmosphere.CONTROLS:
+        for field, title, low, high, _, decimals, suffix, tip in (*particles.CONTROLS, *atmosphere.CONTROLS):
             spin = self.spin(low, high, appearance, title)
             spin.setDecimals(decimals)
             spin.setSuffix(suffix)
@@ -138,7 +139,7 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
                 self.bar_controls[field][0].setValue(layer.get(field, default))
             for field, _, _, _, default, _, _ in spectrum.CONTROLS:
                 self.spectrum_controls[field][0].setValue(layer.get(field, default))
-            for field, _, _, _, default, _, _, _ in atmosphere.CONTROLS:
+            for field, _, _, _, default, _, _, _ in (*atmosphere.CONTROLS, *particles.CONTROLS):
                 self.atmosphere_controls[field][0].setValue(layer.get(field, default))
             self.update_style()
         finally:
@@ -175,13 +176,19 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
 
     def update_style(self):
         style = self.style.currentData()
+        buffer, buffer_label = self.atmosphere_controls[atmosphere.BUFFER]
+        particle = style in particles.COLORS
+        buffer_label.setText('响应缓冲' if particle else '亮度缓冲')
+        buffer.setToolTip('平滑每个频段引发的位移和亮度变化。设为 0 可关闭缓冲。' if particle else
+                          '数值越大，亮起和回落越平缓。设为 0 可关闭缓冲。')
         self.bar_controls['visualizer_bar_count'][1].setText('柱条数量' if style == BAR_STYLE else '频带数量')
         self.bar_controls['visualizer_bar_gap'][1].setText('环条间距' if style == spectrum.RINGS else '柱间距')
         for fields, shown in ((self.bar_controls, style in SHAPED_SPECTRUM),
                               (self.spectrum_controls, style in spectrum.COLORS),
-                              (self.atmosphere_controls, style in atmosphere.COLORS)):
+                              (self.atmosphere_controls, style in LIGHT_STYLES)):
             for field, (spin, label) in fields.items():
-                visible = shown and (field not in FIELD_STYLES or style in FIELD_STYLES[field])
+                visible = (shown and (field not in FIELD_STYLES or style in FIELD_STYLES[field])
+                           and (field not in particles.FIELDS or particle))
                 spin.setVisible(visible)
                 label.setVisible(visible)
 
@@ -223,8 +230,10 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
             self.layer.update({field: int(spin.value()) for field, (spin, _) in self.bar_controls.items()})
         if self.layer['visualizer_style'] in spectrum.COLORS:
             self.layer.update({field: int(spin.value()) for field, (spin, _) in self.spectrum_controls.items()})
-        if self.layer['visualizer_style'] in atmosphere.COLORS:
-            self.layer.update({field: spin.value() for field, (spin, _) in self.atmosphere_controls.items()})
+        if self.layer['visualizer_style'] in LIGHT_STYLES:
+            fields = (atmosphere.FIELDS | particles.FIELDS if self.layer['visualizer_style'] in particles.COLORS
+                      else atmosphere.FIELDS)
+            self.layer.update({field: self.atmosphere_controls[field][0].value() for field in fields})
         self.changed.emit(dict(self.layer))
 
 

@@ -22,6 +22,23 @@ CONTROLS = (
 FIELDS = frozenset(field for field, *_ in CONTROLS)
 
 
+def buffer_filter(seconds, rate):
+    # Smooth the 1-pixel energy signal. Padding with silence avoids a flash
+    # on the first sample without shifting the output clock.
+    window = round(seconds*rate)
+    if window <= 1:
+        return ''
+    padding = window - 1
+    return (f',tpad=start={padding},tmix=frames={window}:planes=1,'
+            f'trim=start_frame={padding},setpts=N/({rate}*TB)')
+
+
+def meter(rate):
+    # Sum across the whole meter so a narrow bar for quiet audio is detected.
+    return (f'showvolume=w=256:h=1:r={rate}:b=0:t=0:v=0:p=0:f=0:m=r:ds=lin:c=4294967295,'
+            "format=rgba,alphaextract,format=gray,geq=lum='psum(W-1,0)/W',crop=1:1:0:0:exact=1")
+
+
 def normalize(layer):
     for field, title, low, high, default, _, _, _ in CONTROLS:
         value = layer.setdefault(field, default)
@@ -166,21 +183,12 @@ def append(args, filters, audio, plane, index, label, layer, size, duration, fps
     if trail:
         # The exposed time is the duration to fade to 1/16 of a peak.
         persistence = f',lagfun=decay={2**(-4/(trail*float(rate))):.9f}:planes=1'
-    # Apply the temporal filter to the 1-pixel energy signal, never to the
-    # full light texture. Seed it with silence without shifting the clock.
-    window = round(layer[BUFFER]*rate)
-    if window > 1:
-        padding = window - 1
-        persistence += (f',tpad=start={padding},tmix=frames={window}:planes=1,'
-                        f'trim=start_frame={padding},setpts=N/({rate}*TB)')
+    persistence += buffer_filter(layer[BUFFER], rate)
     response = 'clip((val-2)*4.2,0,255)' if particle else '255*max(0,val-2)/(40+max(0,val-2))'
-    # Sum the populated pixels across the full meter. A one-pixel resize
-    # can miss a narrow bar altogether, dropping quiet narration.
     filters.append(f'[{audio}]atrim=end={duration:.9f},aresample=48000,aformat=channel_layouts=mono,'
                    f'highpass=f={65 if particle else 45},volume={gain:.6f},'
                    f'apad=whole_dur={length:.9f},atrim=end={length:.9f},'
-                   f'showvolume=w=256:h=1:r={rate}:b=0:t=0:v=0:p=0:f=0:m=r:ds=lin:c=4294967295,'
-                   "format=rgba,alphaextract,format=gray,geq=lum='psum(W-1,0)/W',crop=1:1:0:0:exact=1,"
+                   f'{meter(rate)},'
                    f"lut=y='{response}'{persistence},scale={aw}:{ah}:flags=neighbor[{energy}]")
     balance, gainmap, horizontal, vertical = (label+'_accents', label+'_strength', label+'_dx', label+'_dy')
     tracks = (balance, gainmap, horizontal, vertical) if particle else (balance, gainmap)

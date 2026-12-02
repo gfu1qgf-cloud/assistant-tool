@@ -5,16 +5,18 @@ import uuid
 
 from qt_compat import QtCore, QtGui
 from . import audio_visualizer_atmosphere as atmosphere
+from . import audio_visualizer_particles as particles
 from . import audio_visualizer_soft_bars as soft_bars
 from . import audio_visualizer_spectrum as spectrum
 
 KIND = 'audio_visualizer'
 MAX_VISUALIZERS = 4
-STYLES = (('柔光镜像柱', soft_bars.STYLE), *spectrum.STYLES, *atmosphere.STYLES,
+STYLES = (('柔光镜像柱', soft_bars.STYLE), *spectrum.STYLES, *atmosphere.STYLES, *particles.STYLES,
           ('线形波形', 'wave'), ('居中振幅', 'amplitude'), ('频谱柱', 'spectrum'),
           ('环形频谱', 'radial'), ('霓虹波形', 'neon'), ('跳动频谱点', 'dots'))
 DEFAULTS = {'visualizer_style': 'wave', 'visualizer_color': '#52e4ff', 'visualizer_gain': 150.}
 SHAPED_SPECTRUM = {soft_bars.STYLE, *spectrum.COLORS}
+LIGHT_STYLES = atmosphere.COLORS.keys() | particles.COLORS.keys()
 
 
 def new_visualizer():
@@ -32,8 +34,10 @@ def normalize(layer):
         soft_bars.normalize(layer)
     if layer['visualizer_style'] in spectrum.COLORS or spectrum.FIELDS.intersection(layer):
         spectrum.normalize(layer)
-    if layer['visualizer_style'] in atmosphere.COLORS or atmosphere.FIELDS.intersection(layer):
+    if layer['visualizer_style'] in LIGHT_STYLES or atmosphere.FIELDS.intersection(layer):
         atmosphere.normalize(layer)
+    if layer['visualizer_style'] in particles.COLORS or particles.FIELDS.intersection(layer):
+        particles.normalize(layer)
     value = layer['visualizer_gain']
     if type(value) not in (int, float) or not math.isfinite(value) or not 10 <= value <= 800:
         raise ValueError('音频可视化的灵敏度须为 10–800%。')
@@ -92,6 +96,8 @@ def poster(layer):
     stage = layer['visualizer_style']
     if stage in atmosphere.COLORS:
         return atmosphere.poster(layer)
+    if stage in particles.COLORS:
+        return particles.poster(layer)
     w, h = (240, 240) if stage in {'radial', spectrum.RINGS} else (380, 112)
     image = QtGui.QImage(w, h, QtGui.QImage.Format.Format_ARGB32_Premultiplied)
     image.fill(QtCore.Qt.GlobalColor.transparent)
@@ -149,7 +155,10 @@ def draw(painter, layer, width, height, drag_frame):
     rect = box(layer, width, height)
     pivot = rect.center()
     degrees = angle(layer)
-    image = poster(layer)
+    if layer['visualizer_style'] in particles.COLORS:
+        image = particles.poster(layer, int(rect.width()), int(rect.height()))
+    else:
+        image = poster(layer)
     painter.save()
     try:
         turn_painter(painter, degrees, pivot.x(), pivot.y())
@@ -194,6 +203,8 @@ def graphics_chain(args, filters, audio, plane, index, label, layer, size, durat
     style = layer['visualizer_style']
     if style in atmosphere.COLORS:
         return atmosphere.append(args, filters, audio, plane, index, label, layer, size, duration, fps, directory)
+    if style in particles.COLORS:
+        return particles.append(args, filters, audio, plane, index, label, layer, size, duration, fps, directory)
     if style in spectrum.COLORS:
         return spectrum.append(args, filters, audio, plane, index, label, layer, size, duration, fps, directory)
     if style == soft_bars.STYLE:
@@ -260,7 +271,7 @@ def append(args, filters, layer, index, background, label, width, height, durati
     start, end = bounds(layer, duration)
     source = layer['source']
     path = layer.get('path')
-    invisible = (layer['visualizer_style'] in atmosphere.COLORS
+    invisible = (layer['visualizer_style'] in LIGHT_STYLES
                  and not layer['visualizer_atmosphere_strength'])
     absent = ((source == 'voice' and not has_voice) or (source == 'music' and not has_music)
               or (source not in {'voice', 'music'} and not path))
