@@ -588,7 +588,7 @@ def filter_path(path):
     return "".join("\\"+char if char in "\\'[],;" else char for char in value)
 
 
-def static_planes(title, body, width, height, settings, image_cache):
+def static_planes(title, body, width, height, settings, image_cache, *, text_rasters=None):
     """Split static runs at caption layers, preserving user-controlled Z order."""
     from .palette_rules import resolve_settings
     settings=resolve_settings(settings,settings.get('_color_scope','design'))
@@ -615,7 +615,7 @@ def static_planes(title, body, width, height, settings, image_cache):
             image, _ = render_overlay(title, body, width, height,
                 {**settings, "layers": selected, "_text_wrap_layers": layers, "darkness": settings["darkness"] if first else 0,
                  "background_tint_strength": settings.get("background_tint_strength",0) if first else 0},
-                image_cache, allow_empty=True)
+                image_cache, allow_empty=True, text_rasters=text_rasters)
         else:
             image = compose_layers({}, [], width, height, settings["darkness"], image_cache,
                 settings.get("background_tint_color", "#000000"), settings.get("background_tint_strength", 0))

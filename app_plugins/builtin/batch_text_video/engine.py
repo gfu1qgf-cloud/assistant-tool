@@ -185,13 +185,18 @@ def filter_file_option(ffmpeg):
     return "-/filter_complex" if version and int(version.group(1)) >= 7 else "-filter_complex_script"
 
 
-def probe(path, ffprobe, audio_only=False):
+def _probe_media(path, ffprobe):
     result = subprocess.run([ffprobe, "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
                             capture_output=True, timeout=30,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if result.returncode:
         raise ValueError("无法读取媒体：" + Path(path).name)
-    data = json.loads(result.stdout)
+    return result.stdout
+
+
+def probe(path, ffprobe, audio_only=False):
+    from .probe_metadata import read_probe
+    data = json.loads(read_probe(path, ffprobe, _probe_media))
     stream = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), None)
     duration_stream = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), None) if audio_only else stream
     raw_duration = (duration_stream or {}).get("duration") or data.get("format", {}).get("duration")
@@ -415,6 +420,7 @@ def source_paths(state):
 
 
 def safe_output(folder, name, inputs, *, input_identities=None):
+    from .source_identities import source_identities
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(name)).strip(" .")
     if not name:
         raise ValueError("输出文件名为空。")
@@ -424,7 +430,7 @@ def safe_output(folder, name, inputs, *, input_identities=None):
         name = "_" + name
     result = Path(folder).resolve() / (name + ".mp4")
     identities = (input_identities if input_identities is not None else
-                  {file_identity(path) for path in dict.fromkeys(inputs)})
+                  source_identities(inputs, identify=file_identity))
     if file_identity(result) in identities:
         raise ValueError("输出会覆盖源文件，已阻止。请另选目录或文件名。")
     return result
@@ -553,7 +559,8 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
         inputs.append(voice_path)
     from .export_destination import output_stem
     name = job["name"] if preview else output_stem(job, routing)
-    identities = frozenset(file_identity(value) for value in dict.fromkeys(inputs))
+    from .source_identities import source_identities
+    identities = source_identities(inputs, identify=file_identity)
     requested_output = safe_output(folder, name, inputs, input_identities=identities)
     output = requested_output if settings['overwrite'] else OutputNames().choose(requested_output, input_identities=identities)
     report("成品目录："+str(output.parent))
@@ -615,14 +622,23 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
             _LAYER_CACHE.images = (ImageCache(limit=64*1024**2//workers)
                                    if reserve_assignment is not None else ImageCache())
         stage(progress, '生成文字／图层')
-        overlay, layout = render_overlay(job["title"], job["body"], width, height, settings, _LAYER_CACHE.images)
         from .visual_media import needs_plane, add_plane
         from .audio_visualizer import KIND as AUDIO_VISUALIZER, append as append_visualizer
         from .scrolling_text import is_scrolling, prepare_scroll_plane, add_scroll_plane
         from . import layer_timing
-        planes = static_planes(job["title"], job["body"], width, height, settings, _LAYER_CACHE.images) if captions or any(
+        split_planes = captions or any(
             (needs_plane(layer) or is_scrolling(layer) or layer['kind'] in {'node_effect', AUDIO_VISUALIZER}
-             or layer_timing.active(layer)) and layer["enabled"] and layer["opacity"] for layer in settings["layers"]) else [("image", overlay)]
+             or layer_timing.active(layer)) and layer["enabled"] and layer["opacity"] for layer in settings["layers"])
+        text_rasters = {} if split_planes and settings.get('_editor_timing') is None else None
+        overlay, layout = render_overlay(job["title"], job["body"], width, height, settings, _LAYER_CACHE.images,
+                                        text_rasters=text_rasters)
+        if split_planes:
+            del overlay
+            planes = static_planes(job["title"], job["body"], width, height, settings, _LAYER_CACHE.images,
+                                   text_rasters=text_rasters)
+            del text_rasters
+        else:
+            planes = [("image", overlay)]
         prepared = []
         display_layers = {}
         for index, (kind, value) in enumerate(planes):
@@ -869,13 +885,14 @@ def prepare_static_text(job, state, directory, cancel=None, progress=None, repor
         raise ValueError('预览时长限制只用于播放预览，须为0–86400秒之间的正数；不会截短正式导出。')
     from .music_preparation import MusicPreparationSession, current_music_session, music_session
     from .alpha_bounds import cancel_scope
+    from .probe_metadata import preparation_probes
     with ExitStack() as stack:
         if not state['settings'].get('keep_media_cache', True) and current_music_session() is None:
             session = stack.enter_context(MusicPreparationSession(cancel, 1))
             stack.enter_context(music_session(session))
         # Preparation and encoding/publication can live on different workers.
         # Restore this thread's cancellation scope before yielding the export.
-        with cancel_scope(cancel):
+        with cancel_scope(cancel), preparation_probes():
             prepared = stack.enter_context(_prepare_static_text(job, state, directory, cancel, progress, report, preview,
                 node_effects=node_effects, preview_limit=preview_limit, reserve_assignment=reserve_assignment))
         yield prepared

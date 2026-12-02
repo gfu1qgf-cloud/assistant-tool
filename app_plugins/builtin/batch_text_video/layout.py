@@ -157,7 +157,8 @@ def _text_layout(text, family, size, width, alignment, spacing,font_options=None
     return layouts, height
 
 
-def render_overlay(title, body, width, height, settings, image_cache=None, *, allow_empty=False, drag_frame=None):
+def render_overlay(title, body, width, height, settings, image_cache=None, *, allow_empty=False, drag_frame=None,
+                   text_rasters=None):
     from .palette_rules import resolve_settings
     settings=resolve_settings(settings,settings.get('_color_scope','design'))
     from .layers import normalize_layers, compose_layers
@@ -182,12 +183,28 @@ def render_overlay(title, body, width, height, settings, image_cache=None, *, al
         raise TextDoesNotFit("没有启用的文字或图片图层，请填写文案或添加图片。")
     if len(title) + len(body) + sum(len(layer["text"]) for layer in custom) > 40000:
         raise TextDoesNotFit("文案过长，请拆分后生成。")
+
+    def raster(layer):
+        if text_rasters is None:
+            return _render_component(layer, width, height, settings)
+        identifier = layer['id']
+        old = text_rasters.get(identifier)
+        # Check the fully resolved layer, including wrapping exclusions and
+        # colours, since those can differ between the full layout and a plane.
+        if old is not None and old[0] == layer:
+            return old[1]
+        result = _render_component(layer, width, height, settings)
+        # Bound the extra raster lifetime when many lanes prepare at once.
+        if len(text_rasters) < 2 and result[0].sizeInBytes() <= 8 * 1024**2:
+            text_rasters[identifier] = (layer, result)
+        return result
+
     if all("font_min" in layer for layer in layers if layer["kind"] in {"title","body"}):
         # Fully independent components never consult obsolete global text fields.
         from .text_components import render_text_box
         text_images,component_sizes = {},{}
         for layer in custom:
-            text_images[layer["id"]],size = _render_component(layer,width,height,settings)
+            text_images[layer["id"]],size = raster(layer)
             if size:
                 component_sizes[layer["id"]] = size
         return compose_layers(text_images,layers,width,height,settings["darkness"],image_cache,
@@ -257,7 +274,7 @@ def render_overlay(title, body, width, height, settings, image_cache=None, *, al
     component_sizes = {}
     from .text_components import render_text_box
     for layer in custom:
-        text_images[layer["id"]], component_sizes[layer["id"]] = _render_component(layer,width,height,settings)
+        text_images[layer["id"]], component_sizes[layer["id"]] = raster(layer)
     image = compose_layers(text_images, layers, width, height, settings["darkness"], image_cache,
         settings.get("background_tint_color","#000000"),settings.get("background_tint_strength",0),
         editor_timing=settings.get('_editor_timing'), drag_frame=drag_frame)

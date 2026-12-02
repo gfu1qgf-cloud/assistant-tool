@@ -61,7 +61,8 @@ def execute_batch(store, state, ids, cancel, progress, message, done, renderers=
     timing = BatchTiming(ids)
     measured_progress, measured_done = timing.callbacks(progress, done)
     from model.MediaEncoding import batch_encoder_session
-    with batch_encoder_session():
+    from .probe_metadata import batch_probe_session
+    with batch_encoder_session(), batch_probe_session():
         result, state = _execute_batch(store, state, ids, cancel, measured_progress, message, measured_done,
             renderers, node_effects=node_effects, elevenlabs_binding=elevenlabs_binding)
     result['timing'] = timing.result(result)
