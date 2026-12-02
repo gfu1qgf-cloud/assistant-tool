@@ -216,7 +216,7 @@ class AudioVisualizerModelTests(unittest.TestCase):
         self.assertEqual(panel.current()[perspective.CROP], 100)
         self.assertEqual(panel.current()[perspective.SEAM], 50)
         self.assertEqual(editor.seam_mode.currentData(), perspective.FIXED)
-        self.assertTrue(editor.perspective_controls[perspective.PERIOD][0].isHidden())
+        self.assertFalse(editor.perspective_controls[perspective.PERIOD][0].isHidden())
         editor.seam_mode.setCurrentIndex(editor.seam_mode.findData(perspective.SWEEP))
         self.assertFalse(editor.perspective_controls[perspective.PERIOD][0].isHidden())
         values = {perspective.CROP: 28, perspective.BEND: 39, perspective.WIDTH: 82,
@@ -253,7 +253,10 @@ class AudioVisualizerModelTests(unittest.TestCase):
         self.assertEqual(full.shape, (400, 400))
         self.assertGreater(np.count_nonzero(full[:200] != 65535), np.count_nonzero(partly[:200] != 65535))
         self.assertGreater(np.count_nonzero(partly[:200] != 65535), 0)
-        self.assertEqual(set(np.unique(cut)) - {65535}, set(range(layer['visualizer_bar_count']+2)))
+        phases = set(np.unique(cut)) - {65535}
+        self.assertLess(min(phases), 8)
+        self.assertIn(perspective.STRIP_WIDTH, phases)
+        self.assertGreater(len(phases), 180)
         tiny, _ = perspective._maps(layer, 2, 2)
         self.assertEqual(tiny.shape, (2, 2))
 
@@ -594,26 +597,61 @@ class AudioVisualizerExportTests(unittest.TestCase):
             xs = np.where(shift[i, :, :, 0] > 125)[1]
             self.assertGreater(xs.size, 2)
             self.assertAlmostEqual(xs.mean(), 88, delta=3)
-        x0 = np.where((moving[9, :, :, 0] > 125) & (fixed[9, :, :, 0] < 100))[1]
-        x1 = np.where((moving[22, :, :, 0] > 125) & (fixed[22, :, :, 0] < 100))[1]
+        diff = moving.astype(np.int16) - fixed.astype(np.int16)
+        x0 = np.where(diff[9, :, :, 0] > 50)[1]
+        x1 = np.where(diff[22, :, :, 0] > 50)[1]
         self.assertGreater(x0.size, 10)
         self.assertGreater(x1.size, 10)
         self.assertGreater(abs(x0.mean()-x1.mean()), 10)
 
-    def test_fixed_divider_flow_replaces_older_values_with_new_ones(self):
-        filters = ["[0:v]format=gbrap,geq=r=255:g=255:b=255:a='if(gte(N,6),255,0)'[values]"]
-        perspective._at_seam(filters, 'values', 'updated', 'test', 30)
-        filters.append('[updated]alphaextract[mask]')
-        raw = self.ffmpeg('-f', 'lavfi', '-i', 'nullsrc=s=20x2:r=30:d=0.8',
-                          '-filter_complex', ';'.join(filters), '-map', '[mask]',
+    def test_perspective_history_carries_a_frequency_pulse_forward(self):
+        layer = dict(new_visualizer(), visualizer_bar_smooth=1, visualizer_bar_release=0,
+                     **{perspective.PERIOD: 1.2})
+        filters = []
+        perspective._history(filters, '0:a', 'history', layer, 1.6)
+        filters.append('[history]crop=iw:1:0:0:exact=1,extractplanes=r[values]')
+        raw = self.ffmpeg('-f', 'lavfi', '-i',
+            'aevalsrc=0.6*sin(2*PI*285*t)*between(t\\,0.22\\,0.32):s=48000:d=1.6',
+            '-filter_complex', ';'.join(filters), '-map', '[values]', '-pix_fmt', 'gray',
+            '-f', 'rawvideo', 'pipe:1')
+        values = np.frombuffer(raw, dtype=np.uint8).reshape(-1, perspective.STRIP_WIDTH)
+        hot = [np.nonzero(values[frame] > 85)[0] for frame in (10, 16, 24)]
+        self.assertTrue(all(indices.size for indices in hot))
+        self.assertGreater(hot[1].mean() - hot[0].mean(), 65)
+        self.assertGreater(hot[2].mean() - hot[1].mean(), 90)
+        self.assertLess(values[20, :40].max(), 15)
+
+    def test_perspective_column_positions_move_even_at_constant_level(self):
+        layer = dict(new_visualizer(), visualizer_bar_count=16, **{perspective.PERIOD: 2.1})
+        width, rows = perspective.STRIP_WIDTH, perspective.ROWS
+        shape = perspective._moving_mask(layer)
+        raw = self.ffmpeg('-f', 'lavfi', '-i', f'color=c=gray:s={width}x{rows}:r=30:d=0.3',
+                          '-vf', f"format=gbrap,geq=r=128:g=128:b=128:a='{shape}',"
+                                 'alphaextract,crop=iw:1:0:ih-6:exact=1',
                           '-pix_fmt', 'gray', '-f', 'rawvideo', 'pipe:1')
-        values = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 2, 20)
-        self.assertEqual(values[5, 0, 0], 0)
-        self.assertEqual(values[8, 0, 0], 255)
-        self.assertEqual(values[8, 0, -1], 0)
-        self.assertGreater(values[8, 0, 10], 80)
-        self.assertLess(values[8, 0, 10], 180)
-        self.assertEqual(values[17, 0, -1], 255)
+        values = np.frombuffer(raw, dtype=np.uint8).reshape(-1, width)
+        view = slice(71, 87)
+        positions = [np.nonzero(values[frame, view] > 128)[0] for frame in (0, 1)]
+        self.assertTrue(all(indices.size for indices in positions))
+        self.assertGreater(positions[1].min() - positions[0].min(), 5)
+
+    def test_perspective_pulse_moves_leftward_out_of_the_fixed_divider_in_export(self):
+        pulse = self.root/'travel.wav'
+        self.ffmpeg('-f', 'lavfi', '-i',
+            'aevalsrc=0.8*sin(2*PI*250*t)*between(t\\,0.33\\,0.51):s=48000:d=1.6', pulse)
+        self.state['settings']['use_voice'] = True
+        self.job['voice_path'] = str(pulse)
+        layer = dict(new_visualizer(), visualizer_style=perspective.STYLE, visualizer_color='#4ac5ff',
+                     width=100, height=100, y=50, visualizer_bar_glow=0, visualizer_bar_count=20,
+                     visualizer_bar_smooth=1, visualizer_bar_release=0,
+                     **{perspective.PERIOD: 1.65})
+        frames = self.frames(self.encode(layer))
+        left = frames[:, :135, :145, 2]
+        first = np.where(left[19] > 105)[1]
+        later = np.where(left[26] > 105)[1]
+        self.assertGreater(first.size, 12)
+        self.assertGreater(later.size, 12)
+        self.assertGreater(first.mean() - later.mean(), 20)
 
     def test_pool_audio_drives_video_without_adding_audio_and_invalidates_preview(self):
         path = self.source('guide', 499, .76)

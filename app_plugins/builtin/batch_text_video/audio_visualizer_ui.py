@@ -81,9 +81,9 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
         self.seam_mode = Combo()
         for label, value in perspective.MODES:
             self.seam_mode.addItem(label, value)
+        self.seam_mode.setToolTip('频谱在两种模式下都会沿弧线流动。扫光只增加一圈移动的高光。')
         appearance.addRow('接点动效', self.seam_mode)
         self.seam_mode_label = appearance.labelForField(self.seam_mode)
-        self.seam_mode.currentIndexChanged.connect(self.update_style)
         self.seam_mode.currentIndexChanged.connect(self.edit)
         self.perspective_controls = {}
         for field, title, low, high, _, decimals, suffix, tip in perspective.CONTROLS:
@@ -194,7 +194,7 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
             self.update_source()
             self.edit()
 
-    def update_style(self, *_):
+    def update_style(self):
         style = self.style.currentData()
         buffer, buffer_label = self.atmosphere_controls[atmosphere.BUFFER]
         particle = style in particles.COLORS
@@ -206,10 +206,8 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
         is_perspective = style == perspective.STYLE
         self.seam_mode.setVisible(is_perspective)
         self.seam_mode_label.setVisible(is_perspective)
-        for field, (spin, label) in self.perspective_controls.items():
-            visible = is_perspective and (field != perspective.PERIOD or self.seam_mode.currentData() == perspective.SWEEP)
-            spin.setVisible(visible)
-            label.setVisible(visible)
+        for spin, label in self.perspective_controls.values():
+            spin.setVisible(is_perspective)
         for fields, shown in ((self.bar_controls, style in SHAPED_SPECTRUM),
                               (self.spectrum_controls, style in spectrum.COLORS),
                               (self.atmosphere_controls, style in LIGHT_STYLES)):

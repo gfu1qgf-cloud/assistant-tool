@@ -1,9 +1,7 @@
-"""Project a spectrum strip onto a shallow, optionally cropped ellipse."""
+"""Carry a scrolling history of the audio spectrum along a perspective arc."""
 import math
 
 from qt_compat import QtCore, QtGui
-
-from .audio_visualizer_soft_bars import spectrum_strip
 
 STYLE = 'spectrum_perspective'
 COLOR = '#76dce8'
@@ -19,11 +17,11 @@ CONTROLS = (
     (CROP, '深度裁切', 0, 100, 100, 0, ' %', '0% 保留整圈；100% 裁去远处半圈。'),
     (BEND, '弧度', 0, 100, 55, 0, ' %', '控制前后方向的弯曲程度；0% 压成直带。'),
     (WIDTH, '椭圆宽度', 35, 100, 100, 0, ' %', '控制椭圆横向展开多少，频谱柱高度单独计算。'),
-    (SEAM, '接点位置', 0, 100, 50, 0, ' %', '0% 为左端、50% 为控件水平居中、100% 为右端。竖条处衔接新旧频谱。'),
-    (PERIOD, '每圈扫光时间', .5, 12, 2.1, 1, ' s', '扫光回到接点所需的时间。'),
+    (SEAM, '接点位置', 0, 100, 50, 0, ' %', '0% 为左端、50% 为控件水平居中、100% 为右端。新频谱从这里向前流动。'),
+    (PERIOD, '每圈流动时间', .5, 12, 2.1, 1, ' s', '控制频谱柱走完一圈的速度。扫光开启时沿用此时长。'),
 )
 FIELDS = frozenset((MODE, *(field for field, *_ in CONTROLS)))
-ROWS = 80
+STRIP_WIDTH, ROWS, RATE = 512, 64, 30
 
 
 def normalize(layer):
@@ -141,71 +139,46 @@ def poster(layer, width=430, height=155):
 def _maps(layer, width, height):
     import numpy as np
 
-    count = layer['visualizer_bar_count']
     decks = 1 if layer[CROP] == 100 else 2
     xmap = np.full((height*decks, width), 65535, dtype=np.uint16)
     ymap = np.full_like(xmap, 65535)
-    geometry = _geometry(layer, width, height)
-    start, span, seam, project = geometry
+    start, span, seam, project = _geometry(layer, width, height)
+    radius = project(0.)[0]-width*.5
 
-    def row_offset(depth):
-        return height if decks == 2 and depth >= 0 else 0
+    # Map continuous positions rather than pre-cut slots. The source strip
+    # can now move underneath the ellipse without stepping from bar to bar.
+    for px in range(max(0, math.ceil(width*.5-radius)), min(width, math.floor(width*.5+radius)+1)):
+        theta = math.acos((px-width*.5)/radius)
+        for front in (False, True) if decks == 2 else (True,):
+            angle = theta if front else (-theta if theta < math.pi/2 else math.tau-theta)
+            if not start <= angle <= start+span:
+                continue
+            _, y, _, perspective = project(angle)
+            offset = height if decks == 2 and front else 0
+            tall = height*.59*perspective
+            top, bottom = max(0, math.ceil(y-tall)), min(height, math.floor(y)+1)
+            region = np.s_[top+offset:bottom+offset, px]
+            phase = ((angle-seam)/span) % 1.
+            column = min(STRIP_WIDTH-1, int(phase*STRIP_WIDTH))
+            xmap[region] = column
+            ymap[region] = np.rint((1-(y-np.arange(top, bottom))/tall)*(ROWS-1))
+            rail = min(height-1, round(y))+offset
+            xmap[rail, px], ymap[rail, px] = column, ROWS-1
 
-    by_deck = [[] for _ in range(decks)]
-    for bar in _bars(layer, height, geometry):
-        by_deck[row_offset(bar[3])//height].append(bar)
-    for deck, bars in enumerate(by_deck):
-        bars.sort(key=lambda bar: bar[1])
-        centers = _column_centers(bars, width)
-        offset = height*deck
-        for i, ((band, _, y, _, wide, tall), center) in enumerate(zip(bars, centers)):
-            left = (centers[i-1]+center)//2+1 if i and centers[i-1] < center else 0
-            right = (center+centers[i+1])//2+1 if i+1 < len(bars) and center < centers[i+1] else width
-            stepx = max(left, round(center-wide/2))
-            stopx = min(right, max(center+1, round(center+wide/2)))
-            top = max(0, math.ceil(y-tall))
-            bottom = min(height, math.floor(y)+1)
-            region = np.s_[top+offset:bottom+offset, stepx:stopx]
-            xmap[region] = band
-            source = np.rint((1-(y-np.arange(top, bottom))/tall)*(ROWS-1)).astype(np.uint16)
-            ymap[region] = source[:, None]
-
-    # These columns in the source strip carry the unbroken base and the
-    # stationary divider. Empty pixels remain out-of-range so remap is clear.
-    for theta in np.linspace(start, start+span, width*7):
-        x, y, depth, _ = project(theta)
-        px = min(width-1, round(x))
-        py = min(height-1, round(y))+row_offset(depth)
-        xmap[py, px], ymap[py, px] = count, ROWS-1
     if width >= 4 and height >= 4:
-        x, y, depth, _ = project(seam)
+        x, y, _, _ = project(seam)
         left, top, right, bottom = _seam_bar(x, y, width, height)
-        offset = row_offset(depth)
+        offset = height if decks == 2 else 0
         region = np.s_[round(top)+offset:round(bottom)+offset+1, max(0, round(left)):min(width, round(right))]
-        xmap[region], ymap[region] = count+1, ROWS-1
+        xmap[region], ymap[region] = STRIP_WIDTH, ROWS-1
     return xmap, ymap
-
-
-def _column_centers(bars, width):
-    """Keep foreshortened neighbours from replacing each other's columns."""
-    positions = [max(0, min(width-1, round(bar[1]))) for bar in bars]
-    if len(bars) > width:
-        return positions
-    centers = []
-    minimum = 0
-    for i, position in enumerate(positions):
-        center = max(minimum, min(position, width-len(bars)+i))
-        centers.append(center)
-        minimum = center + 1
-    return centers
 
 
 def _write_maps(directory, layer, width, height):
     from model.AppDataStorage import data_file
 
-    values = '-'.join(str(layer[k]) for k in (CROP, BEND, WIDTH, SEAM,
-                                             'visualizer_bar_count', 'visualizer_bar_gap'))
-    paths = [directory/f'perspective-{width}x{height}-{values}-{axis}.pgm' for axis in ('x', 'y')]
+    values = '-'.join(str(layer[k]) for k in (CROP, BEND, WIDTH, SEAM))
+    paths = [directory/f'perspective-flow-{width}x{height}-{values}-{axis}.pgm' for axis in ('x', 'y')]
     if not all(path.is_file() for path in paths):
         for path, table in zip(paths, _maps(layer, width, height)):
             header = f'P5\n{width} {table.shape[0]}\n65535\n'.encode('ascii')
@@ -213,16 +186,59 @@ def _write_maps(directory, layer, width, height):
     return paths
 
 
-def _at_seam(filters, values, transition, label, fps):
-    live, older, delayed = (label+s for s in ('_live', '_older', '_delay'))
-    delay = max(1, round(min(30, fps)*.30))
-    # Band zero exits the divider with the newest data. The end of the
-    # strip is delayed; the gradient across the strip joins the two moments
-    # without flashing or caching a rendered composition.
-    lookback = 'clip((X/max(1,W-1)-.14)/.72,0,1)'
-    filters += [f'[{values}]split=2[{live}][{older}]',
-                f'[{older}]tpad=start={delay}:start_mode=clone[{delayed}]',
-                f"[{live}][{delayed}]blend=c3_expr='A+(B-A)*{lookback}':shortest=1[{transition}]"]
+def _history(filters, audio, output, layer, duration):
+    # An FFT of 1024 with a hop of 800 at 24 kHz writes exactly one column
+    # per video tick. New data enters at X=0 and pushes old samples right.
+    history = round(layer[PERIOD]*RATE)
+    volume = layer['visualizer_gain']/100
+    length = duration+2/RATE
+    motion = []
+    smooth = layer['visualizer_bar_smooth']
+    if smooth > 1:
+        previous = 1-layer['visualizer_bar_attack']/100
+        weights = ' '.join(f'{previous**(i/1.4):.6f}' for i in range(smooth-1, -1, -1))
+        motion.append(f"tmix=frames={smooth}:weights='{weights}':planes=1")
+    release = layer['visualizer_bar_release']/100
+    if release:
+        motion.append(f'lagfun=decay={release:.6f}:planes=1')
+    response = ','.join([*motion, f'scale={STRIP_WIDTH}:1:flags=bilinear',
+                        f'scale=iw:{ROWS}:flags=neighbor,format=gbrap'])
+    # Reduce the log-frequency spectrogram to three broad-band magnitudes
+    # before laying out the history. Weight each band so higher tones still
+    # produce visible columns without introducing a whole-image flash.
+    filters.append(f'[{audio}]atrim=end={duration:.9f},aresample=24000,aformat=channel_layouts=mono,'
+                   f'highpass=f=43,volume={volume:.6f},apad=whole_dur={length:.9f},atrim=end={length:.9f},'
+                   f'showspectrum=s={history}x512:slide=rscroll:color=channel:saturation=0:'
+                   'scale=cbrt:fscale=log:overlap=.21875:fps=30,format=gray,'
+                   f'scale={history}:3:flags=area,'
+                   "geq=lum='clip(max(1.15*lum(X,0),max(1.07*lum(X,1),.92*lum(X,2)))-15,0,255)',"
+                   f'crop=iw:1:0:0:exact=1,{response}[{output}]')
+
+
+def _moving_mask(layer, fps=RATE):
+    count = layer['visualizer_bar_count']
+    cell = STRIP_WIDTH/count
+    half = (1-layer['visualizer_bar_gap']/100)*.5
+    seconds = layer[PERIOD]
+    advance = count/(seconds*min(RATE, fps))
+    gap = f'clip(({half:.6f}-abs(mod(ld(1)+{count},1)-.5))*{cell:.9f},0,1)'
+    if advance > .5:
+        # When many fine bars pass a pixel each frame, average their pixel
+        # coverage over part of the frame to limit reverse-motion aliasing.
+        exposure = min(1., .81*advance)
+        def accumulated(x):
+            return (f'({2*half:.6f}*floor({x})+'
+                    f'clip(mod({x}+{count+1},1)-{.5-half:.6f},0,{2*half:.6f}))')
+        before = f'ld(1)-{exposure/2:.8f}'
+        after = f'ld(1)+{exposure/2:.8f}'
+        gap = f'clip(({accumulated(after)}-{accumulated(before)})/{exposure:.8f},0,1)'
+    # The cell itself travels at the writing speed. Sample its centre
+    # from the matching age in the history to keep its crest coherent.
+    return (f'st(0,mod(T*{count}/{seconds:.8f},1));st(1,(X+.5)/{cell:.9f}-ld(0));'
+            f'st(2,(floor(ld(1))+.5+ld(0))*{cell:.9f}-.5);'
+            f'st(3,{gap});'
+            f'st(4,2+(H-4)*r(clip(ld(2),0,{STRIP_WIDTH-1}),0)/255);'
+            '255*ld(3)*clip(ld(4)-(H-1-Y),0,1)')
 
 
 def append(args, filters, audio, plane, index, label, layer, size, duration, fps, directory):
@@ -231,21 +247,20 @@ def append(args, filters, audio, plane, index, label, layer, size, duration, fps
     width, height = size
     factor = min(1., 640/width, 360/height)
     aw, ah = max(2, round(width*factor)), max(2, round(height*factor))
-    count = layer['visualizer_bar_count']
-    values, transition, tint, projected = (label+s for s in ('_values', '_junction', '_tint', '_perspective'))
-    spectrum_strip(filters, audio, values, layer, count, ROWS, duration, fps)
-    _at_seam(filters, values, transition, label, fps)
+    values, tint, projected = (label+s for s in ('_history', '_tint', '_perspective'))
+    _history(filters, audio, values, layer, duration)
     color = QtGui.QColor(layer['visualizer_color'])
     highlight = _highlight(color)
     sweep = '0'
     if layer[MODE] == SWEEP:
         seconds = layer[PERIOD]
-        sweep = f'0.88*max(0,1-mod(T/{seconds}-X/{count}+1,1)/.145)^2'
+        sweep = f'0.92*max(0,1-mod(T/{seconds}-X/{STRIP_WIDTH}+1,1)/.18)^2'
     channels = []
     for key, base, bright in zip('rgb', color.getRgb()[:3], highlight.getRgb()[:3]):
-        channels.append(f"{key}='if(eq(X,{count+1}),{bright},{base}+{bright-base}*({sweep}))'")
-    alpha = f"if(eq(X,{count}),153,alpha(X,Y))"
-    filters.append(f'[{transition}]pad=iw+2:ih:0:0:white,format=gbrap,geq='
+        channels.append(f"{key}='if(eq(X,{STRIP_WIDTH}),{bright},{base}+{bright-base}*({sweep}))'")
+    rail = f'if(eq(Y,H-1),92+177*({sweep}),0)'
+    alpha = f'if(eq(X,{STRIP_WIDTH}),255,max(({_moving_mask(layer, fps)}),{rail}))'
+    filters.append(f'[{values}]pad=iw+1:ih:0:0:white,format=gbrap,geq='
                    + ':'.join(channels) + f":a='{alpha}'[{tint}]")
     paths = _write_maps(directory, layer, aw, ah)
     args += ['-i', str(paths[0]), '-i', str(paths[1])]
