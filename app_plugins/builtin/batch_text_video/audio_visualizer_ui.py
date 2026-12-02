@@ -85,6 +85,12 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
         appearance.addRow('接点动效', self.seam_mode)
         self.seam_mode_label = appearance.labelForField(self.seam_mode)
         self.seam_mode.currentIndexChanged.connect(self.edit)
+        self.flow_direction = Combo()
+        for label, value in perspective.DIRECTIONS:
+            self.flow_direction.addItem(label, value)
+        appearance.addRow('流动方向', self.flow_direction)
+        self.flow_direction_label = appearance.labelForField(self.flow_direction)
+        self.flow_direction.currentIndexChanged.connect(self.edit)
         self.perspective_controls = {}
         for field, title, low, high, _, decimals, suffix, tip in perspective.CONTROLS:
             spin = self.spin(low, high, appearance, title)
@@ -153,6 +159,7 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
             self.opacity.setValue(layer['opacity'])
             self.gain.setValue(layer['visualizer_gain'])
             self.seam_mode.setCurrentIndex(self.seam_mode.findData(layer.get(perspective.MODE, perspective.FIXED)))
+            self.flow_direction.setCurrentIndex(self.flow_direction.findData(layer.get(perspective.DIRECTION, perspective.LEFT)))
             for field, _, _, _, default, *_ in perspective.CONTROLS:
                 self.perspective_controls[field][0].setValue(layer.get(field, default))
             for field, _, _, _, default, _, _ in BAR_CONTROLS:
@@ -206,6 +213,8 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
         is_perspective = style == perspective.STYLE
         self.seam_mode.setVisible(is_perspective)
         self.seam_mode_label.setVisible(is_perspective)
+        self.flow_direction.setVisible(is_perspective)
+        self.flow_direction_label.setVisible(is_perspective)
         for spin, label in self.perspective_controls.values():
             spin.setVisible(is_perspective)
         for fields, shown in ((self.bar_controls, style in SHAPED_SPECTRUM),
@@ -257,6 +266,7 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
             self.layer.update({field: int(spin.value()) for field, (spin, _) in self.spectrum_controls.items()})
         if self.layer['visualizer_style'] == perspective.STYLE:
             self.layer[perspective.MODE] = self.seam_mode.currentData()
+            self.layer[perspective.DIRECTION] = self.flow_direction.currentData()
             self.layer.update({field: spin.value() for field, (spin, _) in self.perspective_controls.items()})
         if self.layer['visualizer_style'] in LIGHT_STYLES:
             fields = (atmosphere.FIELDS | particles.FIELDS if self.layer['visualizer_style'] in particles.COLORS

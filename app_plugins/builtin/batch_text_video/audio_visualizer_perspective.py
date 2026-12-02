@@ -11,21 +11,30 @@ LEGACY_WIDTH = 'visualizer_perspective_width'
 SEAM = 'visualizer_perspective_seam'
 MODE = 'visualizer_perspective_mode'
 PERIOD = 'visualizer_perspective_period'
+DIRECTION = 'visualizer_perspective_direction'
+DIVIDER = 'visualizer_perspective_divider'
+GUIDE = 'visualizer_perspective_guide'
 FIXED, SWEEP = 'fixed', 'sweep'
+LEFT, RIGHT = 'left', 'right'
 MODES = (('固定接点', FIXED), ('沿环扫光', SWEEP))
+DIRECTIONS = (('向左流', LEFT), ('向右流', RIGHT))
 CONTROLS = (
     (CROP, '深度裁切', 0, 100, 100, 0, ' %', '0% 保留整圈；100% 裁去远处半圈。'),
     (BEND, '弯曲程度', 0, 100, 25, 0, ' %', '0% 是直线，数值越大弧线越深。横向长度在「变换」中调宽度。'),
     (SEAM, '接点位置', 0, 100, 50, 0, ' %', '0% 为左端、50% 为控件水平居中、100% 为右端。新频谱从这里向前流动。'),
     (PERIOD, '每圈流动时间', .5, 12, 2.1, 1, ' s', '控制频谱柱走完一圈的速度。扫光开启时沿用此时长。'),
+    (DIVIDER, '接点亮度', 0, 100, 100, 0, ' %', '调低竖条和流光的亮度；0% 隐藏竖条。'),
+    (GUIDE, '底线强度', 0, 100, 100, 0, ' %', '调整随频谱出现的底线；0% 隐藏底线。'),
 )
-FIELDS = frozenset((MODE, *(field for field, *_ in CONTROLS)))
+FIELDS = frozenset((MODE, DIRECTION, *(field for field, *_ in CONTROLS)))
 STRIP_WIDTH, ROWS, RATE = 512, 64, 30
 
 
 def normalize(layer):
     if layer.setdefault(MODE, FIXED) not in (FIXED, SWEEP):
         raise ValueError('频谱接点动效无效。')
+    if layer.setdefault(DIRECTION, LEFT) not in (LEFT, RIGHT):
+        raise ValueError('频谱流动方向无效。')
     for key, title, low, high, default, decimals, *_ in CONTROLS:
         value = layer.setdefault(key, default)
         if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
@@ -58,13 +67,18 @@ def _geometry(layer, width, height):
     return cutoff, span, seam, project
 
 
+def _direction(layer):
+    return 1 if layer[DIRECTION] == LEFT else -1
+
+
 def _bars(layer, height, geometry):
     start, span, seam, project = geometry
     count = layer['visualizer_bar_count']
     inset = 1-layer['visualizer_bar_gap']/100
     step = span/count
+    direction = _direction(layer)
     for band in range(count):
-        theta = start + (seam-start + (band+.5)*step) % span
+        theta = start + (seam-start + direction*(band+.5)*step) % span
         x, y, depth = project(theta)
         left = project(max(start, theta-step/2))
         right = project(min(start+span, theta+step/2))
@@ -109,6 +123,7 @@ def poster(layer, width=430, height=155):
                 painter.drawRoundedRect(QtCore.QRectF(x-wide*.5, y-rise, wide, rise), radius, radius)
         x, y, *_ = project(seam)
         left, top, right, bottom = _seam_bar(x, y, width, height)
+        painter.setOpacity(layer[DIVIDER]/100)
         painter.setBrush(_highlight(color))
         painter.drawRoundedRect(QtCore.QRectF(left, top, right-left, bottom-top), 1., 1.)
     finally:
@@ -124,6 +139,7 @@ def _maps(layer, width, height):
     ymap = np.full_like(xmap, 65535)
     start, span, seam, project = _geometry(layer, width, height)
     radius = project(0.)[0]-width*.5
+    direction = _direction(layer)
 
     # Map continuous positions rather than pre-cut slots. The source strip
     # can now move underneath the ellipse without stepping from bar to bar.
@@ -138,14 +154,14 @@ def _maps(layer, width, height):
             tall = height*.59
             top, bottom = max(0, math.ceil(y-tall)), min(height, math.floor(y)+1)
             region = np.s_[top+offset:bottom+offset, px]
-            phase = ((angle-seam)/span) % 1.
+            phase = (direction*(angle-seam)/span) % 1.
             column = min(STRIP_WIDTH-1, int(phase*STRIP_WIDTH))
             xmap[region] = column
             ymap[region] = np.rint((1-(y-np.arange(top, bottom))/tall)*(ROWS-2))
             rail = min(height-1, round(y))+offset
             xmap[rail, px], ymap[rail, px] = column, ROWS-1
 
-    if width >= 4 and height >= 4:
+    if width >= 4 and height >= 4 and layer[DIVIDER]:
         x, y, _ = project(seam)
         left, top, right, bottom = _seam_bar(x, y, width, height)
         offset = height if decks == 2 else 0
@@ -163,8 +179,9 @@ def _decks(layer):
 def _write_maps(directory, layer, width, height):
     from model.AppDataStorage import data_file
 
-    values = '-'.join(str(layer[k]) for k in (CROP, BEND, SEAM))
-    paths = [directory/f'perspective-curve-{width}x{height}-{values}-{axis}.pgm' for axis in ('x', 'y')]
+    values = '-'.join(str(layer[k]) for k in (CROP, BEND, SEAM, DIRECTION))
+    divider = int(bool(layer[DIVIDER]))
+    paths = [directory/f'perspective-curve-{width}x{height}-{values}-{divider}-{axis}.pgm' for axis in ('x', 'y')]
     if not all(path.is_file() for path in paths):
         for path, table in zip(paths, _maps(layer, width, height)):
             header = f'P5\n{width} {table.shape[0]}\n65535\n'.encode('ascii')
@@ -187,8 +204,7 @@ def _history(filters, audio, output, layer, duration):
     release = layer['visualizer_bar_release']/100
     if release:
         motion.append(f'lagfun=decay={release:.6f}:planes=1')
-    response = ','.join([*motion, f'scale={STRIP_WIDTH}:1:flags=bilinear',
-                        f'scale=iw:{ROWS}:flags=neighbor,format=gbrap'])
+    response = ','.join([*motion, f'scale={STRIP_WIDTH}:1:flags=bilinear,format=gbrp'])
     # Reduce the log-frequency spectrogram to three broad-band magnitudes
     # before laying out the history. Weight each band so higher tones still
     # produce visible columns without introducing a whole-image flash.
@@ -201,7 +217,8 @@ def _history(filters, audio, output, layer, duration):
                    f'crop=iw:1:0:0:exact=1,{response}[{output}]')
 
 
-def _moving_mask(layer, fps=RATE):
+def _column_profile(layer, fps):
+    """Calculate per-column coverage and sampled height on a single row."""
     count = layer['visualizer_bar_count']
     cell = STRIP_WIDTH/count
     half = (1-layer['visualizer_bar_gap']/100)*.5
@@ -218,13 +235,15 @@ def _moving_mask(layer, fps=RATE):
         before = f'ld(1)-{exposure/2:.8f}'
         after = f'ld(1)+{exposure/2:.8f}'
         gap = f'clip(({accumulated(after)}-{accumulated(before)})/{exposure:.8f},0,1)'
-    # The cell itself travels at the writing speed. Sample its centre
-    # from the matching age in the history to keep its crest coherent.
-    return (f'st(0,mod(T*{count}/{seconds:.8f},1));st(1,(X+.5)/{cell:.9f}-ld(0));'
-            f'st(2,(floor(ld(1))+.5+ld(0))*{cell:.9f}-.5);'
-            f'st(3,{gap});'
-            f'st(4,(H-3)*r(clip(ld(2),0,{STRIP_WIDTH-1}),0)/255);'
-            '255*ld(3)*clip(ld(4)-(H-2-Y),0,1)')
+    phase = f'st(0,mod(T*{count}/{seconds:.8f},1));st(1,(X+.5)/{cell:.9f}-ld(0));'
+    sample = f'(floor(ld(1))+.5+ld(0))*{cell:.9f}-.5'
+    return (f"geq=r='r(X,0)':g='{phase}floor(255*{gap}+.5)':"
+            f"b='{phase}floor(r(clip({sample},0,{STRIP_WIDTH-1}),0)+.5)',"
+            f'scale=iw:{ROWS}:flags=neighbor,format=gbrap')
+
+
+def _moving_mask():
+    return 'g(X,Y)*clip((H-3)*b(X,Y)/255-(H-2-Y),0,1)'
 
 
 def _seam_light(period):
@@ -242,8 +261,9 @@ def append(args, filters, audio, plane, index, label, layer, size, duration, fps
     width, height = size
     factor = min(1., 640/width, 360/height)
     aw, ah = max(2, round(width*factor)), max(2, round(height*factor))
-    values, tint, projected = (label+s for s in ('_history', '_tint', '_perspective'))
+    values, profile, tint, projected = (label+s for s in ('_history', '_profile', '_tint', '_perspective'))
     _history(filters, audio, values, layer, duration)
+    filters.append(f'[{values}]{_column_profile(layer, fps)}[{profile}]')
     color = QtGui.QColor(layer['visualizer_color'])
     highlight = _highlight(color)
     sweep = '0'
@@ -255,10 +275,10 @@ def append(args, filters, audio, plane, index, label, layer, size, duration, fps
         channels.append(f"{key}='if(eq(X,{STRIP_WIDTH}),{bright},{base}+{bright-base}*({sweep}))'")
     # The guide shares the rolling history at its exact position, including
     # its silence and fading tail, even when an optional sweep is running.
-    rail = f'clip((r(X,0)-3)/48,0,1)*(85+176*({sweep}))'
-    alpha = (f'if(eq(X,{STRIP_WIDTH}),({_seam_light(layer[PERIOD])}),'
-             f'if(eq(Y,H-1),{rail},({_moving_mask(layer, fps)})))')
-    filters.append(f'[{values}]pad=iw+1:ih:0:0:white,format=gbrap,geq='
+    rail = f'clip((r(X,0)-3)/48,0,1)*({layer[GUIDE]/100:.4f})*(85+176*({sweep}))'
+    alpha = (f'if(eq(X,{STRIP_WIDTH}),({_seam_light(layer[PERIOD])})*{layer[DIVIDER]/100:.4f},'
+             f'if(eq(Y,H-1),{rail},{_moving_mask()}))')
+    filters.append(f'[{profile}]pad=iw+1:ih:0:0:white,format=gbrap,geq='
                    + ':'.join(channels) + f":a='{alpha}'[{tint}]")
     paths = _write_maps(directory, layer, aw, ah)
     args += ['-i', str(paths[0]), '-i', str(paths[1])]

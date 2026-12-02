@@ -222,11 +222,14 @@ class AudioVisualizerModelTests(unittest.TestCase):
         self.assertFalse(editor.perspective_controls[perspective.PERIOD][0].isHidden())
         editor.seam_mode.setCurrentIndex(editor.seam_mode.findData(perspective.SWEEP))
         self.assertFalse(editor.perspective_controls[perspective.PERIOD][0].isHidden())
-        values = {perspective.CROP: 28, perspective.BEND: 39, perspective.SEAM: 36, perspective.PERIOD: 1.6}
+        editor.flow_direction.setCurrentIndex(editor.flow_direction.findData(perspective.RIGHT))
+        values = {perspective.CROP: 28, perspective.BEND: 39, perspective.SEAM: 36, perspective.PERIOD: 1.6,
+                  perspective.DIVIDER: 35, perspective.GUIDE: 0}
         for field, value in values.items():
             editor.perspective_controls[field][0].setValue(value)
         editor.style.setCurrentIndex(editor.style.findData(GRID))
         self.assertTrue(editor.seam_mode.isHidden())
+        self.assertTrue(editor.flow_direction.isHidden())
         editor.style.setCurrentIndex(editor.style.findData(perspective.STYLE))
         state['settings']['layers'] = panel.values()
         with tempfile.TemporaryDirectory() as folder:
@@ -234,6 +237,7 @@ class AudioVisualizerModelTests(unittest.TestCase):
             store.save(state, 0)
             layer = next(layer for layer in store.load()['settings']['layers'] if layer['kind'] == KIND)
         self.assertEqual(layer[perspective.MODE], perspective.SWEEP)
+        self.assertEqual(layer[perspective.DIRECTION], perspective.RIGHT)
         self.assertEqual({key: layer[key] for key in values}, values)
         self.assertFalse(perspective.poster(layer).isNull())
 
@@ -651,10 +655,11 @@ class AudioVisualizerExportTests(unittest.TestCase):
 
     def test_perspective_column_positions_move_even_at_constant_level(self):
         layer = dict(new_visualizer(), visualizer_bar_count=16, **{perspective.PERIOD: 2.1})
-        width, rows = perspective.STRIP_WIDTH, perspective.ROWS
-        shape = perspective._moving_mask(layer)
-        raw = self.ffmpeg('-f', 'lavfi', '-i', f'color=c=gray:s={width}x{rows}:r=30:d=0.3',
-                          '-vf', f"format=gbrap,geq=r=128:g=128:b=128:a='{shape}',"
+        width = perspective.STRIP_WIDTH
+        profile = perspective._column_profile(layer, perspective.RATE)
+        shape = perspective._moving_mask()
+        raw = self.ffmpeg('-f', 'lavfi', '-i', f'nullsrc=s={width}x1:r=30:d=0.3,format=gbrp',
+                          '-vf', f"geq=r=128:g=128:b=128,{profile},geq=r=128:g=128:b=128:a='{shape}',"
                                  'alphaextract,crop=iw:1:0:ih-6:exact=1',
                           '-pix_fmt', 'gray', '-f', 'rawvideo', 'pipe:1')
         values = np.frombuffer(raw, dtype=np.uint8).reshape(-1, width)
@@ -663,7 +668,7 @@ class AudioVisualizerExportTests(unittest.TestCase):
         self.assertTrue(all(indices.size for indices in positions))
         self.assertGreater(positions[1].min() - positions[0].min(), 5)
 
-    def test_perspective_pulse_moves_leftward_out_of_the_fixed_divider_in_export(self):
+    def test_perspective_pulse_moves_in_either_direction_in_export(self):
         pulse = self.root/'travel.wav'
         self.ffmpeg('-f', 'lavfi', '-i',
             'aevalsrc=0.8*sin(2*PI*250*t)*between(t\\,0.33\\,0.51):s=48000:d=1.6', pulse)
@@ -673,13 +678,15 @@ class AudioVisualizerExportTests(unittest.TestCase):
                      width=100, height=100, y=50, visualizer_bar_glow=0, visualizer_bar_count=20,
                      visualizer_bar_smooth=1, visualizer_bar_release=0,
                      **{perspective.PERIOD: 1.65})
-        frames = self.frames(self.encode(layer))
-        left = frames[:, :135, :145, 2]
-        first = np.where(left[19] > 105)[1]
-        later = np.where(left[26] > 105)[1]
-        self.assertGreater(first.size, 12)
-        self.assertGreater(later.size, 12)
-        self.assertGreater(first.mean() - later.mean(), 20)
+        for direction in (perspective.LEFT, perspective.RIGHT):
+            with self.subTest(direction=direction):
+                frames = self.frames(self.encode(dict(layer, **{perspective.DIRECTION: direction}), name=direction))
+                side = frames[:, :135, :145, 2] if direction == perspective.LEFT else frames[:, :135, :-146:-1, 2]
+                first = np.where(side[19] > 105)[1]
+                later = np.where(side[26] > 105)[1]
+                self.assertGreater(first.size, 12)
+                self.assertGreater(later.size, 12)
+                self.assertGreater(first.mean() - later.mean(), 20)
 
     def test_perspective_guide_follows_the_spectrum_and_seam_light_travels_down(self):
         path = self.root/'guide-and-seam.wav'
@@ -712,6 +719,12 @@ class AudioVisualizerExportTests(unittest.TestCase):
                 self.assertGreater(early.sum(), 30)
                 self.assertGreater(late.sum(), 30)
                 self.assertGreater(np.average(ys, weights=late)-np.average(ys, weights=early), 12)
+
+        hidden = dict(base, **{perspective.DIVIDER: 0, perspective.GUIDE: 0})
+        frames = self.frames(self.encode(hidden, name='bars only'))
+        self.assertLess(frames[:6].max(), 12)
+        self.assertGreater(frames[17, :135, :145, 2].max(), 60)
+        self.assertLess(frames[17, rail, 2].mean(), 12)
 
     def test_pool_audio_drives_video_without_adding_audio_and_invalidates_preview(self):
         path = self.source('guide', 499, .76)

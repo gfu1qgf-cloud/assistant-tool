@@ -87,7 +87,7 @@ def preview_key(job, state, node_bundle=None, *, preview_limit=None):
     from .palette_rules import palette_scope
     cache_version = "playback-v44-caption-effects" if captions or effects else "playback-v43-text-gradients"
     if any(layer['visualizer_style'] == PERSPECTIVE for layer in visualizers):
-        cache_version += '-perspective-curve-v2'
+        cache_version += '-perspective-flow-v3'
     values = [cache_version, job.get("render_cache_token"), preview_limit, job_color_scope(job), palette_scope(job), settings, job.get("title", ""), job.get("body", ""),
               job.get("requires_title", False), job.get("voice_override", False), fingerprints, music, next_id]
     from .node_effects import cache_snapshot
