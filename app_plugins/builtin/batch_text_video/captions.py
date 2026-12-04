@@ -604,6 +604,12 @@ def static_planes(title, body, width, height, settings, image_cache, *, text_ras
     layers = resolve_colors(layers, settings.get("_color_scope", "design"), palette_scope=settings.get('_palette_scope'))
     from .size_modes import effective
     layers=[effective(layer) for layer in layers]
+    from .scroll_follow import bindings, preview_offsets
+    followers = bindings(layers)
+    clock = settings.get('_editor_timing')
+    offsets = preview_offsets(layers, width, height, clock) if clock is not None and followers else {}
+    if offsets:
+        settings = dict(settings, _scroll_follow_offsets=offsets)
     result, group, first = [], [], True
     def flush(timing_layer=None):
         nonlocal group, first
@@ -635,8 +641,10 @@ def static_planes(title, body, width, height, settings, image_cache, *, text_ras
             result.append(("scroll", layer))
         elif needs_plane(layer):
             flush()
+            if layer['id'] in offsets:
+                layer = dict(layer, _scroll_follow_preview_y=offsets[layer['id']])
             result.append(("visual", layer))
-        elif timed(layer):
+        elif timed(layer) or layer['id'] in followers:
             flush()
             group.append(layer)
             flush(layer)

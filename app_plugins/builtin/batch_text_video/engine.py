@@ -752,6 +752,11 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
             background = 'bottom_timed'
         visual_audio_specs = []
         visualizer_taps = {}
+        from .scroll_follow import bindings as scroll_bindings, motion as scroll_motion
+        scroll_assets = {display_layers[index]['id']: value for index, (kind, value) in enumerate(prepared)
+                         if kind == 'scroll'}
+        follow = {target: scroll_motion(source, scroll_assets[source['id']], duration).expression()
+                  for target, source in scroll_bindings(display_layers.values()).items()}
         for index, (kind, path) in enumerate(prepared):
             label = f"layer{index}"
             control = display_layers.get(index, {})
@@ -771,7 +776,9 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
                 next_index = node_effects.append(job, path, args, filters, background, next_index, label,
                     temporary, info, voice_path, ffmpeg)
             elif kind == "visual":
-                next_index += add_plane(args, filters, path, next_index, background, label, width, height, duration, source_fps(media), ffmpeg=ffmpeg, cancel=cancel, audio_specs=visual_audio_specs)
+                next_index += add_plane(args, filters, path, next_index, background, label, width, height,
+                    duration, source_fps(media), ffmpeg=ffmpeg, cancel=cancel, audio_specs=visual_audio_specs,
+                    follow=follow.get(control['id'], ''))
             elif kind == AUDIO_VISUALIZER:
                 next_index += append_visualizer(args, filters, control, next_index, background, label,
                     width, height, duration, source_fps(media), has_voice=bool(voice_path),
@@ -788,7 +795,9 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
                 image_path, x, y = path
                 args += ["-i", str(image_path)]
                 enabled = f":enable='{layer_timing.expression(control, duration)}'" if kind == 'timed_image' else ''
-                filters.append(f"[{background}][{next_index}:v]overlay={x}:{y}:format=auto:"
+                movement = follow.get(control.get('id'))
+                position = f"'{y}+({movement})'" if movement else str(y)
+                filters.append(f"[{background}][{next_index}:v]overlay={x}:{position}:format=auto:"
                                f"eof_action=repeat:repeatlast=1{enabled}[{label}]")
                 next_index += 1
             if gated:

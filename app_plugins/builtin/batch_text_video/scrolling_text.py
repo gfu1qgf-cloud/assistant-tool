@@ -14,6 +14,7 @@ DEFAULTS = {
     "scroll_start_offset": 0., "scroll_end_offset": 0., "scroll_edge_fade": 8.,
     "scroll_offset_units": "percent",
     "scroll_start_anchor": "outside", "scroll_end_anchor": "outside",
+    "scroll_follow_target": "",
 }
 MAX_STRIP_PIXELS = 16_777_216
 MAX_STRIP_HEIGHT = 32768
@@ -25,6 +26,11 @@ LEGACY_ANCHORS={'top':'旧版：首端贴顶','center':'旧版：整段居中','
 def normalize_scroll(layer):
     for key, value in DEFAULTS.items():
         layer.setdefault(key, value)
+    target = layer['scroll_follow_target']
+    if not isinstance(target, str) or len(target) > 200:
+        raise ValueError('垂直偏移跟随的目标无效。')
+    if target == layer.get('id'):
+        layer['scroll_follow_target'] = ''
     if layer["text_animation"] not in {"none", "up", "down"}:
         raise ValueError("文字动画方向无效。")
     if layer["scroll_offset_units"] not in {"percent", "pixels"}:
@@ -127,10 +133,9 @@ def rendered_line_bounds(groups,padding,text_height):
     return rows[0],rows[-1]
 
 
-def render_scroll_assets(layer, width, height):
+def _scroll_layout(layer, width, height):
     from .layout import _text_layout, TextDoesNotFit
-    from .text_components import text_padding, draw_text_groups
-    from .text_background import draw_background
+    from .text_components import text_padding
     x, y, bw, bh = box_geometry(layer, width, height)
     if bw*bh > MAX_STRIP_PIXELS:
         raise TextDoesNotFit(layer["name"]+"：滚动文字框面积过大。")
@@ -161,25 +166,37 @@ def render_scroll_assets(layer, width, height):
     sw, sh = bw+bleed[0]+bleed[1], th+bleed[2]+bleed[3]
     if sh > MAX_STRIP_HEIGHT or sw*sh > MAX_STRIP_PIXELS:
         raise TextDoesNotFit(layer["name"]+"：底色扩展后的滚动图层过大，请缩小扩展值或拆分文案。")
+    geometry = {"x": x, "y": y, "width": bw, "height": bh, "text_height": th, "font_size": size,
+                "strip_left": bleed[0], "strip_top": bleed[2], "line_bounds": rendered_line_bounds(groups, padding, th)}
+    return geometry, groups, padding, scale, following, sw, sh
+
+
+def scroll_geometry(layer, width, height):
+    return _scroll_layout(layer, width, height)[0]
+
+
+def render_scroll_assets(layer, width, height):
+    from .text_components import draw_text_groups
+    from .text_background import draw_background
+    geometry, groups, padding, scale, following, sw, sh = _scroll_layout(layer, width, height)
+    bw, bh = geometry['width'], geometry['height']
+    left, top = geometry['strip_left'], geometry['strip_top']
     strip, background = _image(sw, sh), _image(bw, bh)
     painter = QtGui.QPainter(strip)
     try:
         if following:
-            draw_background(painter,layer,groups,padding+bleed[0],padding+bleed[2],scale,QtCore.QRectF(0,0,bw,bh))
-        draw_text_groups(painter, groups, layer, padding+bleed[0], padding+bleed[2], scale)
+            draw_background(painter,layer,groups,padding+left,padding+top,scale,QtCore.QRectF(0,0,bw,bh))
+        draw_text_groups(painter, groups, layer, padding+left, padding+top, scale)
     finally:
         painter.end()
-    if text.strip() and layer.get("background_enabled") and not following:
+    if layer['text'].strip() and layer.get("background_enabled") and not following:
         painter = QtGui.QPainter(background)
         try:
             painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
             draw_background(painter,layer,groups,padding,padding,scale,QtCore.QRectF(0,0,bw,bh))
         finally:
             painter.end()
-    return {"strip": strip, "background": background, "x": x, "y": y,
-            "width": bw, "height": bh, "text_height": th, "font_size": size,
-            "strip_left":bleed[0],"strip_top":bleed[2],
-            "line_bounds":rendered_line_bounds(groups,padding,th)}
+    return {**geometry, 'strip': strip, 'background': background}
 
 
 def render_scroll_preview(layer, width, height, *, duration=None, time=None):

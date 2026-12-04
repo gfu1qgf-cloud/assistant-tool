@@ -188,7 +188,8 @@ def preview_planes(title, body, width, height, settings, cache):
         elif kind == "visual":
             single = dict(value, blend_mode="normal")
             result.append((value["blend_mode"], compose_layers({}, [single], width, height, 0, cache,
-                editor_timing=settings.get('_editor_timing'))))
+                editor_timing=settings.get('_editor_timing'),
+                scroll_offsets={value['id']: value.get('_scroll_follow_preview_y', 0.)})))
         else:
             selected = [value] + [dict(default, enabled=False) for default in DEFAULT_LAYERS]
             image, _ = render_preview_overlay(title, body, width, height,
@@ -196,7 +197,8 @@ def preview_planes(title, body, width, height, settings, cache):
             result.append(("normal", image))
     return result
 
-def add_plane(args, filters, layer, input_index, background, label, width, height, duration, fps, *, timing=None, ffmpeg='', cancel=None, audio_specs=None):
+def add_plane(args, filters, layer, input_index, background, label, width, height, duration, fps, *, timing=None, ffmpeg='',
+              cancel=None, audio_specs=None, follow=''):
     """Alpha-correct normal/add/screen, with transparent clipping at canvas edges."""
     from .matting_switch import original
     layer = original(layer)
@@ -340,11 +342,14 @@ def add_plane(args, filters, layer, input_index, background, label, width, heigh
         from .overlay_timing import add_timed_plane
         plane = add_timed_plane(filters, label+'_source', label + "_timed", width, height, duration, fps, timing,
                                 center=(width*layer['x']/100, height*layer['y']/100),
-                                raw_object=True, vertical_movement=f'{box_h}*({movement})', raw_anchor=raw_anchor)
+                                raw_object=True, vertical_movement=f'{box_h}*({movement})', raw_anchor=raw_anchor,
+                                follow=follow)
     else:
         filters.append(f"color=c=black@0:s={width}x{height}:r={float(fps):.9f}:d={local_duration:.9f},format=rgba[{label}_canvas]")
         xx = f"{width*layer['x']/100:.4f}-overlay_w/2" if face is None else f"{width*layer['x']/100:.9f}-{raw_anchor[0]:.9f}*overlay_w"
         yy = f"{height*layer['y']/100:.4f}-overlay_h/2" if face is None else f"{height*layer['y']/100:.9f}-{raw_anchor[1]:.9f}*overlay_h"
+        if follow:
+            yy += f'+({follow})'
         filters.append(f"[{label}_canvas][{label}_source]overlay=x='{xx}':"
             f"y='{yy}+{box_h}*({movement})':eval=frame:"
             f"format=auto:eof_action=pass:repeatlast=0[{label}_plane]")

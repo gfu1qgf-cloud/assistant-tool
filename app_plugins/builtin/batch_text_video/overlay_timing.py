@@ -114,7 +114,8 @@ def transform_at(window, time, *, bounds=(0., 0., 1., 1.), center=(.5, .5), marg
     return opacity, scale, x, y
 
 
-def add_timed_plane(filters, plane, label, width, height, duration, fps, window, *, center=None, raw_object=False, vertical_movement='0', raw_anchor=(.5, .5)):
+def add_timed_plane(filters, plane, label, width, height, duration, fps, window, *, center=None, raw_object=False,
+                    vertical_movement='0', raw_anchor=(.5, .5), follow=''):
     """Input is a full-canvas RGBA layer on its source clock; output is global RGBA.
 
     Entrance/exit affect only this plane. The full-canvas output continues before
@@ -180,6 +181,8 @@ def add_timed_plane(filters, plane, label, width, height, duration, fps, window,
         elif mode == 'down':
             travel = f'max({height*window.distance:.9f},{height}-({base_y})+2)'
             yy += f'+({travel})*({progress})'
+    if follow:
+        yy += f'+({follow})'
     enabled = f"gte(t,{window.start:.9f})*lt(t,{window.end:.9f})"
     filters.append(f"[{label}_blank][{label}_moving]overlay=x='{xx}':y='{yy}':eval=frame:"
                    f"enable='{enabled}':format=auto:eof_action=pass:repeatlast=0[{label}]")

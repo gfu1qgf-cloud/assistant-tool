@@ -2,7 +2,8 @@
 import copy
 from qt_compat import QtCore, QtWidgets
 from .component_ui import Combo
-from .scrolling_text import DEFAULTS, normalize_scroll, START_ANCHORS, END_ANCHORS, LEGACY_ANCHORS
+from .scrolling_text import DEFAULTS, normalize_scroll, is_scrolling, START_ANCHORS, END_ANCHORS, LEGACY_ANCHORS
+from .scroll_follow import KEY as FOLLOW_TARGET, can_follow
 
 
 class MotionSpin(QtWidgets.QDoubleSpinBox):
@@ -17,6 +18,7 @@ class ScrollTextProperties(QtWidgets.QWidget):
         super().__init__(parent)
         self.layer, self.canvas_height, self.loading = None, 1920, False
         self._last_direction = {}
+        self.follow_layers = ()
         self.enable_control = QtWidgets.QCheckBox('启用文字滚动')
         self.enable_control.toggled.connect(self._toggle_enabled)
         root = QtWidgets.QVBoxLayout(self)
@@ -68,6 +70,13 @@ class ScrollTextProperties(QtWidgets.QWidget):
             ('end','结束偏移',self.controls['scroll_end_early'])])
         pair_form_fields(form,'文字偏移',[('start','起点',self.controls['scroll_start_offset']),
             ('end','终点',self.controls['scroll_end_offset'])])
+        self.follow = Combo()
+        self.follow.setToolTip('首行在字幕框内移动时，所选元素同步上下移动。首行离开字幕框后，元素停在最后位置。')
+        form.addRow('垂直偏移跟随', self.follow)
+        self.follow_label = form.labelForField(self.follow)
+        self.follow.hide()
+        self.follow_label.hide()
+        self.follow.currentIndexChanged.connect(self._edit)
         root.addLayout(form)
         self.info = QtWidgets.QLabel()
         self.info.setWordWrap(True)
@@ -112,6 +121,7 @@ class ScrollTextProperties(QtWidgets.QWidget):
             del blocker
             self._anchor_options(self.start_anchor,START_ANCHORS,self.layer['scroll_start_anchor'])
             self._anchor_options(self.end_anchor,END_ANCHORS,self.layer['scroll_end_anchor'])
+            self._follow_options()
             self.units.setCurrentIndex(self.units.findData(self.layer["scroll_offset_units"]))
             for key, spin in self.controls.items():
                 if key not in {"scroll_start_offset", "scroll_end_offset"}:
@@ -119,6 +129,26 @@ class ScrollTextProperties(QtWidgets.QWidget):
             self._refresh_offsets()
             self._enabled()
         self.loading = False
+
+    def set_follow_layers(self, layers, *, available):
+        self.follow_layers = tuple(layers) if available else ()
+        self.follow.setVisible(available)
+        self.follow_label.setVisible(available)
+
+    def _follow_options(self):
+        saved = self.layer[FOLLOW_TARGET]
+        identifier = self.layer['id']
+        claimed = {layer.get(FOLLOW_TARGET) for layer in self.follow_layers
+                   if layer['id'] != identifier and is_scrolling(layer)}
+        self.follow.clear()
+        self.follow.addItem('不跟随', '')
+        for layer in self.follow_layers:
+            candidate = layer['id']
+            if candidate != identifier and can_follow(layer) and (candidate == saved or candidate not in claimed):
+                self.follow.addItem(layer['name'], candidate)
+        if saved and self.follow.findData(saved) < 0:
+            self.follow.addItem('目标已移除或不可跟随', saved)
+        self.follow.setCurrentIndex(self.follow.findData(saved))
 
     def _toggle_enabled(self, enabled):
         if self.loading or not self.layer:
@@ -148,7 +178,7 @@ class ScrollTextProperties(QtWidgets.QWidget):
         del blocker
         if active and self.layer:
             self._last_direction[self.layer['id']] = self.mode.currentData()
-        for widget in (self.units, self.start_anchor, self.end_anchor, *self.controls.values()):
+        for widget in (self.units, self.start_anchor, self.end_anchor, self.follow, *self.controls.values()):
             widget.setEnabled(active)
 
     def _units_changed(self):
@@ -169,5 +199,6 @@ class ScrollTextProperties(QtWidgets.QWidget):
         self.layer["text_animation"] = self.mode.currentData()
         self.layer['scroll_start_anchor'] = self.start_anchor.currentData()
         self.layer['scroll_end_anchor'] = self.end_anchor.currentData()
+        self.layer[FOLLOW_TARGET] = self.follow.currentData() or ''
         self._enabled()
         self.changed.emit({key: self.layer[key] for key in DEFAULTS})

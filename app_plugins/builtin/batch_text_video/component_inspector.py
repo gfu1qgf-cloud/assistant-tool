@@ -194,8 +194,11 @@ class ComponentInspector(QtWidgets.QWidget):
                 self.body.addWidget(target, 1 if self.mode == 'batch' else 0); target.show()
         self.empty.setVisible(target is None)
         if target:
+            project_layers = layers if layers is not None else state.get('settings', {}).get('layers', [])
             if hasattr(target, 'wrap_properties'):
-                target.wrap_properties.set_layers(layers if layers is not None else state.get('settings', {}).get('layers', []))
+                target.wrap_properties.set_layers(project_layers)
+            if hasattr(target, 'scroll_properties'):
+                target.scroll_properties.set_follow_layers(project_layers, available=self.mode == 'batch')
             target.bind(layer, canvas_size, state, unit)
             if hasattr(target, 'visual_properties'):
                 target.visual_properties.matting_button.setVisible(self.matting_available and layer['kind'] != 'background')

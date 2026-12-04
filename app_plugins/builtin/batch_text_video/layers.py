@@ -268,7 +268,11 @@ def image_rect(layer, image, width, height):
                         height*layer["y"]/100-size.height()*ay, size.width(), size.height())
 
 
-def compose_layers(text_images, layers, width, height, darkness, cache=None,tint_color="#000000",tint_strength=0, *, editor_timing=None, drag_frame=None):
+def compose_layers(text_images, layers, width, height, darkness, cache=None,tint_color="#000000",tint_strength=0, *,
+                   editor_timing=None, drag_frame=None, scroll_offsets=None):
+    from .scroll_follow import preview_offsets, target_id
+    if scroll_offsets is None:
+        scroll_offsets = preview_offsets(layers, width, height, editor_timing)
     image = QtGui.QImage(width, height, QtGui.QImage.Format.Format_ARGB32_Premultiplied)
     # Darkness belongs to the video background, not the overlaid pictures or text.
     image.fill(QtGui.QColor(0, 0, 0, round(darkness*2.55)))
@@ -294,6 +298,7 @@ def compose_layers(text_images, layers, width, height, darkness, cache=None,tint
                 continue
             if layer["kind"] == "node_effect":
                 continue  # Computed by the shared FFmpeg operation compiler.
+            offset_y = scroll_offsets.get(target_id(layer), 0.) if scroll_offsets else 0.
             painter.setOpacity(layer["opacity"]/100)
             if layer["kind"] == "image":
                 from .size_modes import effective,is_full,source_rect
@@ -341,6 +346,7 @@ def compose_layers(text_images, layers, width, height, darkness, cache=None,tint
                     motion_layer = dict(layer, _face_anchor=(.5, .5))
                 scale, dx, dy, opacity = preview_transform(motion_layer, width, height, editor_timing,
                                                             object_size=object_size)
+                dy += offset_y
                 painter.setOpacity(layer['opacity']/100*opacity)
                 size = rect.size()*scale
                 if degrees:
@@ -368,9 +374,10 @@ def compose_layers(text_images, layers, width, height, darkness, cache=None,tint
                 draw(painter, layer, width, height, drag_frame)
             else:
                 text = text_images[layer['id']]
-                painter.drawImage(0, 0, text)
+                painter.drawImage(QtCore.QPointF(0, offset_y), text)
                 if drag_frame is not None:
-                    drag_frame.add(layer, text, QtCore.QRectF(text.rect()), opacity=layer['opacity']/100)
+                    box = QtCore.QRectF(text.rect()).translated(0, offset_y)
+                    drag_frame.add(layer, text, box, opacity=layer['opacity']/100)
     finally:
         painter.end()
     return image
