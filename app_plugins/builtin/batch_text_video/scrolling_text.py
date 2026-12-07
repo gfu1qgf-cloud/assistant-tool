@@ -178,26 +178,45 @@ def scroll_geometry(layer, width, height):
 
 def render_scroll_assets(layer, width, height):
     from .text_components import draw_text_groups
-    from .text_background import draw_background
+    from .text_background import background_path, draw_background
     geometry, groups, padding, scale, following, sw, sh = _scroll_layout(layer, width, height)
     bw, bh = geometry['width'], geometry['height']
     left, top = geometry['strip_left'], geometry['strip_top']
-    strip, background = _image(sw, sh), _image(bw, bh)
+    box = QtCore.QRectF(0, 0, bw, bh)
+    strip = _image(sw, sh)
+    background_origin = None
+    background = None
+    if following:
+        start, end = scroll_endpoints(layer, bh, geometry['text_height'], line_bounds=geometry['line_bounds'])
+        if end < start:
+            path = background_path(layer, groups, padding, padding, scale, box)
+            area = path.boundingRect().toAlignedRect().intersected(QtCore.QRect(-left, -top, sw, sh))
+            if not area.isEmpty():
+                background_origin = (area.x(), area.y())
+                background = _image(area.width(), area.height())
+                painter = QtGui.QPainter(background)
+                try:
+                    painter.translate(-area.x(), -area.y())
+                    draw_background(painter, layer, groups, padding, padding, scale, box, path=path)
+                finally:
+                    painter.end()
     painter = QtGui.QPainter(strip)
     try:
-        if following:
-            draw_background(painter,layer,groups,padding+left,padding+top,scale,QtCore.QRectF(0,0,bw,bh))
+        if following and background is None:
+            draw_background(painter, layer, groups, padding+left, padding+top, scale, box)
         draw_text_groups(painter, groups, layer, padding+left, padding+top, scale)
     finally:
         painter.end()
+    if background is None:
+        background = _image(bw, bh)
     if layer['text'].strip() and layer.get("background_enabled") and not following:
         painter = QtGui.QPainter(background)
         try:
             painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-            draw_background(painter,layer,groups,padding,padding,scale,QtCore.QRectF(0,0,bw,bh))
+            draw_background(painter, layer, groups, padding, padding, scale, box)
         finally:
             painter.end()
-    return {**geometry, 'strip': strip, 'background': background}
+    return {**geometry, 'strip': strip, 'background': background, 'background_origin': background_origin}
 
 
 def render_scroll_preview(layer, width, height, *, duration=None, time=None):
@@ -229,7 +248,16 @@ def render_scroll_preview(layer, width, height, *, duration=None, time=None):
         from .layer_transform import angle, turn_painter
         turn_painter(painter, angle(layer), assets["x"]+bw/2, assets["y"]+bh/2)
         point = QtCore.QPointF(assets["x"], assets["y"])
-        painter.drawImage(point, assets["background"])
+        if assets['background_origin'] is None:
+            painter.drawImage(point, assets['background'])
+        else:
+            bx, by = assets['background_origin']
+            painter.save()
+            try:
+                painter.setClipRect(QtCore.QRectF(point, QtCore.QSizeF(bw, bh)))
+                painter.drawImage(point+QtCore.QPointF(bx, max(0, y+by)), assets['background'])
+            finally:
+                painter.restore()
         painter.drawImage(point, viewport)
     finally:
         painter.end()
@@ -254,7 +282,8 @@ def add_scroll_plane(args, filters, assets, input_index, background, label, dura
     """Shared batch/node backend. Consumes two PNG inputs; returns their count."""
     bw, bh = assets["width"], assets["height"]
     start, finish, first, last = assets["timing"]
-    expression = f"{first:.9f}+({last-first:.9f})*clip((t-({start:.9f}))/{finish-start:.9f},0,1)"
+    position = f"{first:.9f}+({last-first:.9f})*clip((t-({start:.9f}))/{finish-start:.9f},0,1)"
+    expression = position
     if assets.get("strip_top",0): expression += f"-{assets['strip_top']}"
     rate = f"{fps.numerator}/{fps.denominator}" if hasattr(fps, "numerator") else str(fps)
     local_duration = timing.source_duration(duration) if timing else duration
@@ -282,10 +311,16 @@ def add_scroll_plane(args, filters, assets, input_index, background, label, dura
             f"[{prefix}_rgb][{prefix}_faded_alpha]alphamerge[{prefix}_fade]",
         ]
         moving = prefix+"_fade"
-    filters += [
-        f"[{input_index}:v]fps={rate},format=rgba,setpts=PTS-STARTPTS[{prefix}_box]",
-        f"[{prefix}_box][{moving}]overlay=0:0:shortest=1:format=auto,format=rgba,colorchannelmixer=aa={assets['opacity']:.9f}[{prefix}_plane]",
-    ]
+    box = prefix+"_box"
+    filters.append(f"[{input_index}:v]fps={rate},format=rgba,setpts=PTS-STARTPTS[{box}]")
+    if assets.get('background_origin') is not None:
+        bx, by = assets['background_origin']
+        filters += [f"color=c=black@0:s={bw}x{bh}:r={rate}:d={local_duration:.9f},format=rgba[{prefix}_box_blank]",
+                    f"[{prefix}_box_blank][{box}]overlay=x={bx}:y='max(0,({position})+({by}))':"
+                    f"eval=frame:shortest=1:format=auto[{prefix}_box_clipped]"]
+        box = prefix+"_box_clipped"
+    filters.append(f"[{box}][{moving}]overlay=0:0:shortest=1:format=auto,format=rgba,"
+                   f"colorchannelmixer=aa={assets['opacity']:.9f}[{prefix}_plane]")
     plane, x, y = prefix+"_plane", str(assets['x']), str(assets['y'])
     center = (assets['x']+bw/2, assets['y']+bh/2)
     if assets.get("rotation"):

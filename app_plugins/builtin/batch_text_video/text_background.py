@@ -5,7 +5,7 @@ from qt_compat import QtCore, QtGui
 DEFAULTS = {"background_mode":"box", "background_join_lines":True,
             "background_extra_left":0., "background_extra_right":0.,
             "background_extra_top":0., "background_extra_bottom":0.}
-BACKGROUND_MODES = (('逐行底色跟随', 'text'), ('整组底框跟随', 'group'), ('固定在文字框', 'box'))
+BACKGROUND_MODES = (('逐行底色', 'text'), ('整组底框跟随', 'group'), ('固定在文字框', 'box'))
 
 
 def normalize_background(layer):
@@ -82,7 +82,7 @@ def background_path(layer, groups, x, y, scale, box):
     return path
 
 
-def draw_background(painter, layer, groups, x, y, scale, box):
+def draw_background(painter, layer, groups, x, y, scale, box, *, path=None):
     if not layer.get("background_enabled"): return
     color = QtGui.QColor(layer.get("background_color","#000000"))
     color.setAlpha(round(layer.get("background_opacity",35)*2.55))
@@ -98,5 +98,5 @@ def draw_background(painter, layer, groups, x, y, scale, box):
             radius = layer.get("background_radius",12)*scale
             painter.drawRoundedRect(box,radius,radius)
         else:
-            painter.drawPath(background_path(layer,groups,x,y,scale,box))
+            painter.drawPath(path if path is not None else background_path(layer,groups,x,y,scale,box))
     finally: painter.restore()

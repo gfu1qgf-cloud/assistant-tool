@@ -158,7 +158,7 @@ class TextBackgroundTests(unittest.TestCase):
             self.assertEqual(editor.panel.text_properties.controls['background_mode'].currentData(),'text')
             editor.deleteLater()
 
-    def test_scroll_background_selector_uses_the_same_saved_mode_as_appearance(self):
+    def test_scroll_background_is_configured_only_in_appearance(self):
         self.assertEqual(new_scrolling_component()['background_mode'], 'text')
         legacy = self.layer(text_animation='up')
         legacy.pop('background_mode')
@@ -166,17 +166,16 @@ class TextBackgroundTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             panel = LayerPanel([dict(legacy, background_extra_right=31)], root)
             panel.select_layer_id('text')
-            mode = panel.scroll_properties.background_mode
             style = panel.text_properties.controls['background_mode']
-            self.assertEqual(mode.currentText(), '固定在文字框')
-            mode.setCurrentIndex(mode.findData('text'))
+            self.assertFalse(hasattr(panel.scroll_properties, 'background_mode'))
+            self.assertEqual(style.currentText(), '固定在文字框')
+            style.setCurrentIndex(style.findData('text'))
             self.assertEqual(style.currentData(), 'text')
             self.assertEqual(panel.current()['background_extra_right'], 31)
-            style.setCurrentIndex(style.findData('box'))
-            self.assertEqual(mode.currentData(), 'box')
-            mode.setCurrentIndex(mode.findData('group'))
-            self.assertEqual(style.currentData(), 'group')
-            self.assertEqual(mode.currentText(), '整组底框跟随')
+            style.setCurrentIndex(style.findData('group'))
+            self.assertEqual(style.currentText(), '整组底框跟随')
+            panel.scroll_properties.controls['scroll_start_offset'].setValue(15)
+            self.assertEqual(panel.current()['background_mode'], 'group')
             state = fresh_state()
             state['settings']['layers'] = panel.values()
             store = Store(root)
@@ -204,6 +203,27 @@ class TextBackgroundTests(unittest.TestCase):
         self.assertGreater(before[0][0], after[0][0]+15)
         self.assertGreater(max(end for _, end in before), before[-5][1]+50)
         self.assertGreater(max(end for _, end in bands(box)), max(end for _, end in before)+80)
+
+    def test_following_background_holds_at_top_while_text_continues(self):
+        for mode in ('text', 'group'):
+            with self.subTest(mode=mode):
+                layer = self.layer(text='A longer first row\nSecond\nThird\nFourth\nFifth', align='left',
+                                   height=66, text_animation='up', background_mode=mode, background_radius=0,
+                                   background_extra_top=18, scroll_start_anchor='first_top', scroll_start_offset=12,
+                                   scroll_edge_fade=12)
+                before, _ = render_scroll_preview(layer, 420, 460, duration=4., time=0.)
+                hold, _ = render_scroll_preview(layer, 420, 460, duration=4., time=2.)
+                later, _ = render_scroll_preview(layer, 420, 460, duration=4., time=3.7)
+                assets = render_scroll_assets(layer, 420, 460)
+                rect = assets['background'].rect()
+                x = assets['x']+assets['background_origin'][0]+2
+                y = assets['y']
+                self.assertLess(before.pixelColor(x,y+2).alpha(), 10)
+                self.assertEqual(hold.pixelColor(x,y+2).name(), '#7f2732')
+                self.assertEqual(later.pixelColor(x,y+2).name(), '#7f2732')
+                self.assertEqual(later.pixelColor(x,y+rect.height()-2).name(),
+                                 hold.pixelColor(x,y+rect.height()-2).name())
+                self.assertNotEqual(hold, later)
 
     def test_invalid_values_are_rejected_before_rendering(self):
         for change in ({'background_mode':'bad'},{'background_mode':[]},{'background_extra_left':float('nan')},
@@ -253,7 +273,12 @@ class TextBackgroundMediaTests(unittest.TestCase):
                         rows = np.flatnonzero(red.sum(axis=1) > 15)
                         self.assertGreater(len(rows), 5)
                         return rows[0]
-                    later = subprocess.run([FFMPEG,'-nostdin','-hide_banner','-loglevel','error','-ss','0.3',
-                        '-i',str(final),'-vf','scale=540:960:flags=lanczos','-frames:v','1',
-                        '-f','rawvideo','-pix_fmt','rgb24','pipe:1'], check=True, capture_output=True, timeout=30)
-                    self.assertGreater(top_of_box(frames[0])-top_of_box(np.frombuffer(later.stdout,np.uint8)), 15)
+                    def at(time):
+                        later = subprocess.run([FFMPEG,'-nostdin','-hide_banner','-loglevel','error','-ss',str(time),
+                            '-i',str(final),'-vf','scale=540:960:flags=lanczos','-frames:v','1',
+                            '-f','rawvideo','-pix_fmt','rgb24','pipe:1'], check=True, capture_output=True, timeout=30)
+                        return np.frombuffer(later.stdout,np.uint8)
+                    self.assertGreater(top_of_box(frames[0])-top_of_box(at(.3)), 15)
+                    first_hold, last_hold = at(.8), at(.9)
+                    self.assertAlmostEqual(top_of_box(first_hold), top_of_box(last_hold), delta=2)
+                    self.assertFalse(np.array_equal(first_hold,last_hold))

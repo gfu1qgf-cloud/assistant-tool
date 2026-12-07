@@ -550,7 +550,7 @@ class TextBoxProperties(QtWidgets.QWidget):
         mode = Combo()
         for label, value in BACKGROUND_MODES:
             mode.addItem(label, value)
-        mode.setToolTip('逐行底色按各行实际宽度生成。整组底框包住所有文字行，并随实际排版调整。固定底色填充文字框。')
+        mode.setToolTip('逐行底色按各行宽度铺底；整组底框包住所有文字行。向上滚动时底框到顶停留。固定底色始终填充文字框。')
         self._background_mode_tip = mode.toolTip()
         mode.currentIndexChanged.connect(self.update_values)
         self.controls["background_mode"] = mode
