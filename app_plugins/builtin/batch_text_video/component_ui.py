@@ -550,7 +550,7 @@ class TextBoxProperties(QtWidgets.QWidget):
         mode = Combo()
         for label, value in BACKGROUND_MODES:
             mode.addItem(label, value)
-        mode.setToolTip('整组底框跟随文字滚动并裁切；增长整组底框按可见文字改变大小，保留上下圆角。')
+        mode.setToolTip('整组底框跟随文字滚动并裁切。增长整组底框在文字贴边后保留已展开的范围，直至控件结束。')
         self._background_mode_tip = mode.toolTip()
         mode.currentIndexChanged.connect(self.update_values)
         self.controls["background_mode"] = mode

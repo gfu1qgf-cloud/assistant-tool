@@ -234,7 +234,8 @@ class TextBackgroundTests(unittest.TestCase):
 
     def test_growth_timeline_matches_sampled_positions_in_both_directions(self):
         box = GrowingBackground(self.layer(), [QtCore.QRectF(12, 10, 55, 44)], 90, 100, 1.)
-        for first, last in ((170., -205.), (-205., 170.)):
+        for first, last, stop in ((170., -205., -10.), (-205., 170., 46.),
+                                  (-24., -205., -24.), (-55., -205., -55.), (80., 170., 80.)):
             timing = (.2, .8, first, last)
             intervals = list(box.intervals(timing, 1., 120., None))
             compiled = {frame: bounds for start, end, bounds in intervals for frame in range(start, end)}
@@ -242,7 +243,32 @@ class TextBackgroundTests(unittest.TestCase):
                 fraction = min(1., max(0., (frame/120-.2)/.6))
                 y = first+(last-first)*fraction
                 if abs(y-round(y)) > 1e-6:
-                    self.assertEqual(compiled.get(frame), box.rect_at(y))
+                    held = max(y, stop) if last < first else min(y, stop)
+                    self.assertEqual(compiled.get(frame), box.rect_at(held), (first, last, frame))
+
+    def test_growth_never_shrinks_as_successive_rows_scroll_out(self):
+        layer = self.layer(background_mode='growing_group', background_extra_top=100,
+                           background_extra_bottom=100)
+        rows = [QtCore.QRectF(x, y, w, 20.5) for x, y, w in
+                ((10, 4.5, 120), (40, 30, 75), (18, 60, 100), (28, 130.75, 106))]
+        box = GrowingBackground(layer, rows, 160, 100, .5)
+        for first, last in ((112., -160.), (-160., 112.)):
+            with self.subTest(first=first, last=last):
+                intervals = list(box.intervals((0., .9, first, last), 1., 120., None))
+                heights = [bounds[3]-bounds[1] for _, _, bounds in intervals]
+                self.assertEqual(heights, sorted(heights))
+                self.assertEqual(intervals[-1][1], 120)
+                self.assertGreater(intervals[-1][1]-intervals[-1][0], 20)
+
+    def test_growth_can_cover_a_wider_row_that_enters_after_first_row_leaves(self):
+        layer = self.layer(background_mode='growing_group')
+        rows = [QtCore.QRectF(45, 0, 20, 10), QtCore.QRectF(10, 125, 100, 30)]
+        box = GrowingBackground(layer, rows, 160, 100, 1.)
+        intervals = box.intervals((0., 1., 40., -160.), 1., 100., None)
+        compiled = {frame: bounds for start, end, bounds in intervals for frame in range(start, end)}
+        self.assertEqual(compiled[32], (45, 0, 65, 10))
+        self.assertEqual(compiled[60], (10, 0, 110, 100))
+        self.assertEqual(compiled[99], compiled[60])
 
     def test_invalid_values_are_rejected_before_rendering(self):
         for change in ({'background_mode':'bad'},{'background_mode':[]},{'background_extra_left':float('nan')},
@@ -298,6 +324,8 @@ class TextBackgroundMediaTests(unittest.TestCase):
                     if rect[1] == 0:
                         edges.setdefault('top', frame)
             self.assertEqual(set(edges), {'top','bottom'})
+            edges['after_text'] = fps-1
+            exported = {}
             for edge, frame in edges.items():
                 with self.subTest(edge=edge):
                     t = frame/fps
@@ -310,15 +338,21 @@ class TextBackgroundMediaTests(unittest.TestCase):
                     actual_bounds = bounds_of_red(actual)
                     self.assertIsNotNone(expected)
                     self.assertIsNotNone(actual_bounds)
+                    exported[edge] = actual_bounds
                     for a, b in zip(actual_bounds, expected):
                         self.assertAlmostEqual(a,b,delta=3)
                     x, top, _, bottom = actual_bounds
                     padding = 100*width/1080
-                    if edge == 'top':
+                    if edge != 'bottom':
                         self.assertAlmostEqual(assets['y']-top, padding, delta=2)
                     else:
                         self.assertAlmostEqual(bottom-(assets['y']+assets['height']), padding, delta=2)
-                    self.assertLess(actual[(top if edge=='top' else bottom),x,0], 140)
+                    self.assertLess(actual[(bottom if edge=='bottom' else top),x,0], 140)
+                    if edge == 'after_text':
+                        self.assertFalse(np.any(np.all(actual > 220, axis=-1)))
+            self.assertIn('after_text', exported)
+            for held, start in zip(exported['after_text'], exported['top']):
+                self.assertAlmostEqual(held, start, delta=2)
 
     def test_real_preview_export_and_scroll_use_the_same_background(self):
         from app_plugins.builtin.batch_text_video.engine import render_static_text

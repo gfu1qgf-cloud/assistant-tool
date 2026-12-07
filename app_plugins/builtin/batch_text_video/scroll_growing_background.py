@@ -1,4 +1,4 @@
-"""Fit one rounded background to the visible portion of the scrolling text."""
+"""Grow a rounded background as text scrolls through its box."""
 from bisect import bisect_right
 from fractions import Fraction
 import math
@@ -11,6 +11,7 @@ class GrowingBackground:
     def __init__(self, layer, rows, width, height, scale):
         self.rows = np.array([(row.left(), row.top(), row.right(), row.bottom()) for row in rows],
                              dtype=float).reshape(-1, 4)
+        self.rows = self.rows[(self.rows[:, 0] < width) & (self.rows[:, 2] > 0)]
         self.width, self.height = width, height
         self.expansion = tuple(layer.get('background_extra_'+side, 0)*scale
                                for side in ('left', 'top', 'right', 'bottom'))
@@ -23,19 +24,31 @@ class GrowingBackground:
         self.color = QtGui.QColor(layer['background_color'])
         self.opacity = round(layer['background_opacity']*255/100)
 
-    def rect_at(self, y):
+    def rect_at(self, y, *, since=None):
         # Match the integer Y position of the native text overlay.
         y = math.trunc(y)
-        rows = self.rows[(self.rows[:, 0] < self.width) & (self.rows[:, 2] > 0) &
-                         (self.rows[:, 1]+y < self.height) & (self.rows[:, 3]+y > 0)]
+        min_y, max_y = (y, y) if since is None else sorted((y, since))
+        rows = self.rows[(self.rows[:, 1]+min_y < self.height) & (self.rows[:, 3]+max_y > 0)]
         if not self.opacity or not len(rows):
             return None
         left, top, right, bottom = self.expansion
         # Clip the text bounds first so the background can extend past them.
         return (math.floor(max(0, rows[:, 0].min())-left),
-                math.floor(max(0, rows[:, 1].min()+y)-top),
+                math.floor(max(0, rows[:, 1].min()+min_y)-top),
                 math.ceil(min(self.width, rows[:, 2].max())+right),
-                math.ceil(min(self.height, rows[:, 3].max()+y)+bottom))
+                math.ceil(min(self.height, rows[:, 3].max()+max_y)+bottom))
+
+    def _hold_position(self, first, direction):
+        first = math.trunc(first)
+        if direction < 0:
+            return min(first, -math.floor(self.rows[:, 1].min()))
+        return max(first, self.height-math.ceil(self.rows[:, 3].max()))
+
+    def _rolling_rect(self, y, hold, direction):
+        # Keep the region swept out since the leading row reached the edge.
+        # This is independent of playback order, including when scrubbing.
+        since = hold if direction*(y-hold) > 0 else None
+        return self.rect_at(y, since=since)
 
     def path(self, bounds):
         left, top, right, bottom = bounds
@@ -46,8 +59,11 @@ class GrowingBackground:
             path.addRoundedRect(rect, radius, radius)
         return path
 
-    def paint(self, painter, y):
-        bounds = self.rect_at(y)
+    def paint(self, painter, y, first, last):
+        if not len(self.rows) or not self.opacity:
+            return
+        direction = 1 if last >= first else -1
+        bounds = self._rolling_rect(math.trunc(y), self._hold_position(first, direction), direction)
         if bounds is not None:
             painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
             color = QtGui.QColor(self.color)
@@ -62,6 +78,7 @@ class GrowingBackground:
         low = math.floor(-self.rows[:, 3].max())-1
         high = math.ceil(self.height-self.rows[:, 1].min())+1
         direction = 1 if last >= first else -1
+        hold = self._hold_position(first, direction)
 
         def position(frame):
             progress = min(1., max(0., (frame/fps-start)/(finish-start)))
@@ -74,7 +91,7 @@ class GrowingBackground:
                 from .engine import Cancelled
                 raise Cancelled('已取消生成滚动文字底框。')
             value = position(cursor)
-            bounds = self.rect_at(direction*value)
+            bounds = self._rolling_rect(direction*value, hold, direction)
             if bounds != previous:
                 if previous is not None:
                     yield since, cursor, previous

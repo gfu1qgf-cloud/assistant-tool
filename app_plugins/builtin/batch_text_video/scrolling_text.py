@@ -240,7 +240,8 @@ def render_scroll_preview(layer, width, height, *, duration=None, time=None):
             painter.save()
             try:
                 painter.translate(point)
-                growing.paint(painter, y)
+                first, last = scroll_endpoints(layer, bh, th, line_bounds=assets['line_bounds'])
+                growing.paint(painter, y, first, last)
             finally:
                 painter.restore()
         painter.drawImage(point, viewport)
