@@ -98,7 +98,8 @@ class ScrollTextTests(unittest.TestCase):
         row = next(py for py in range(y+1, y+int(h*.2)) if any(a.pixelColor(px, py).alpha()>100 for px in range(x, x+w)))
         self.assertLess(sum(b.pixelColor(px, row).alpha() for px in range(x, x+w)),
                         sum(a.pixelColor(px, row).alpha() for px in range(x, x+w)))
-        fade.update(background_enabled=True, background_color="#aa3300", background_opacity=100, background_radius=0)
+        fade.update(background_enabled=True, background_mode='box', background_color="#aa3300",
+                    background_opacity=100, background_radius=0)
         c, _ = render_scroll_preview(fade, 360, 640, duration=10, time=0)
         self.assertEqual(c.pixelColor(x+1, y+1).alpha(), 255)
 

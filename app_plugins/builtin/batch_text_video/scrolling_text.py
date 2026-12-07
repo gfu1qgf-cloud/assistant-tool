@@ -57,7 +57,8 @@ def is_scrolling(layer):
 def new_scrolling_component():
     from .components import new_text_component
     layer = new_text_component()
-    layer.update(DEFAULTS, name="滚动文字框", text_animation="up", scroll_start_anchor="first_top")
+    layer.update(DEFAULTS, name="滚动文字框", text_animation="up", scroll_start_anchor="first_top",
+                 background_mode="text")
     return layer
 
 

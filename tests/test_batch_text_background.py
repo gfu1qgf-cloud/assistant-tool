@@ -14,7 +14,9 @@ from app_plugins.builtin.batch_text_video.components import new_text_component
 from app_plugins.builtin.batch_text_video.text_components import render_text_box
 from app_plugins.builtin.batch_text_video.layout import _text_layout, ensure_fonts
 from app_plugins.builtin.batch_text_video.text_background import text_rectangles, background_path, draw_background
-from app_plugins.builtin.batch_text_video.scrolling_text import render_scroll_assets, render_scroll_preview, scroll_timing
+from app_plugins.builtin.batch_text_video.scrolling_text import (
+    new_scrolling_component, render_scroll_assets, render_scroll_preview, scroll_timing,
+)
 from app_plugins.builtin.batch_text_video.store import fresh_state, Store
 from app_plugins.builtin.batch_text_video.layer_ui import LayerPanel
 
@@ -136,6 +138,51 @@ class TextBackgroundTests(unittest.TestCase):
             editor = LayerNodeEditor({'layer':saved,'pool_mode':'rotate','offset':0},lambda _v:None)
             self.assertEqual(editor.panel.text_properties.controls['background_mode'].currentData(),'text')
             editor.deleteLater()
+
+    def test_scroll_background_selector_uses_the_same_saved_mode_as_appearance(self):
+        self.assertEqual(new_scrolling_component()['background_mode'], 'text')
+        legacy = self.layer(text_animation='up')
+        legacy.pop('background_mode')
+        self.assertEqual(normalize_layers([legacy])[0]['background_mode'], 'box')
+        with tempfile.TemporaryDirectory() as root:
+            panel = LayerPanel([dict(legacy, background_extra_right=31)], root)
+            panel.select_layer_id('text')
+            mode = panel.scroll_properties.background_mode
+            style = panel.text_properties.controls['background_mode']
+            self.assertEqual(mode.currentText(), '固定在文字框')
+            mode.setCurrentIndex(mode.findData('text'))
+            self.assertEqual(style.currentData(), 'text')
+            self.assertEqual(panel.current()['background_extra_right'], 31)
+            style.setCurrentIndex(style.findData('box'))
+            self.assertEqual(mode.currentData(), 'box')
+            mode.setCurrentIndex(mode.findData('text'))
+            state = fresh_state()
+            state['settings']['layers'] = panel.values()
+            store = Store(root)
+            store.save(state, 0)
+            saved = next(layer for layer in store.load()['settings']['layers'] if layer['id'] == 'text')
+            self.assertEqual(saved['background_mode'], 'text')
+
+    def test_scrolling_line_background_width_and_movement_in_preview(self):
+        layer = self.layer(text='Much longer first row\nShort', align='left', height=60, text_animation='up',
+                           scroll_start_anchor='first_top', scroll_start_offset=35, scroll_edge_fade=0,
+                           background_extra_right=27, background_extra_bottom=8)
+        initial, _ = render_scroll_preview(layer, 540, 540, duration=4., time=0)
+        moving, _ = render_scroll_preview(layer, 540, 540, duration=4., time=.4)
+        box, _ = render_scroll_preview(dict(layer, background_mode='box'), 540, 540, duration=4., time=.4)
+
+        def bands(image):
+            marked = []
+            for y in range(540):
+                pixels = [x for x in range(540) if image.pixelColor(x, y).name() == '#7f2732']
+                if pixels:
+                    marked.append((y, max(pixels)))
+            return marked
+
+        before, after = bands(initial), bands(moving)
+        self.assertGreater(before[0][0], after[0][0]+15)
+        self.assertGreater(max(end for _, end in before), before[-5][1]+50)
+        self.assertGreater(max(end for _, end in bands(box)), max(end for _, end in before)+80)
 
     def test_invalid_values_are_rejected_before_rendering(self):
         for change in ({'background_mode':'bad'},{'background_mode':[]},{'background_extra_left':float('nan')},

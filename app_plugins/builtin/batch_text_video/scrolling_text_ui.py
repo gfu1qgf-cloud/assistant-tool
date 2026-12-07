@@ -63,13 +63,19 @@ class ScrollTextProperties(QtWidgets.QWidget):
         self.controls['scroll_start_offset'].setToolTip('相对“起点位置”微调；正数向下、负数向上。100%等于一个文字框高度，动画快览选择“开头”可检查实际起点。')
         self.controls['scroll_end_offset'].setToolTip('相对“终点位置”微调；正数向下、负数向上。文案视频画面下方点击动画快览“结尾”即可检查终点，不必先渲染视频。')
         self.controls["scroll_end_early"].setToolTip("相对动画结束：负数提前到达并停留，正数延后到达；正数时视频结尾可能尚未滚到终点。")
-        self.controls["scroll_edge_fade"].setToolTip("框顶部和底部各占框高度的此比例；0 = 硬裁切。只渐隐文字，不渐隐背景底板。")
+        self.controls["scroll_edge_fade"].setToolTip("框顶部和底部各占框高度的此比例。0 = 硬裁切。文字和跟随底色一起渐隐。")
         from .property_pairs import pair_form_fields
         pair_form_fields(form,'滚动位置',[('start','起点',self.start_anchor),('end','终点',self.end_anchor)])
         pair_form_fields(form,'动画时间',[('start','起始偏移',self.controls['scroll_start_delay']),
             ('end','结束偏移',self.controls['scroll_end_early'])])
         pair_form_fields(form,'文字偏移',[('start','起点',self.controls['scroll_start_offset']),
             ('end','终点',self.controls['scroll_end_offset'])])
+        self.background_mode = Combo()
+        self.background_mode.addItem('跟随文字', 'text')
+        self.background_mode.addItem('固定在文字框', 'box')
+        self.background_mode.setToolTip('跟随文字时，底色按实际行宽扩展，并随文字一起滚动。底色开关、圆角和四向扩展在「外观 → 底色」。')
+        self.background_mode.currentIndexChanged.connect(self._edit_background_mode)
+        form.addRow('底色跟随', self.background_mode)
         self.follow = Combo()
         self.follow.setToolTip('首行在字幕框内移动时，所选元素同步上下移动。首行离开字幕框后，元素停在最后位置。')
         form.addRow('垂直偏移跟随', self.follow)
@@ -116,6 +122,7 @@ class ScrollTextProperties(QtWidgets.QWidget):
         if layer:
             normalize_scroll(self.layer)
             self.mode.setCurrentIndex(self.mode.findData(self.layer["text_animation"]))
+            self.background_mode.setCurrentIndex(self.background_mode.findData(self.layer.get('background_mode', 'box')))
             blocker = QtCore.QSignalBlocker(self.enable_control)
             self.enable_control.setChecked(self.layer['text_animation'] != 'none')
             del blocker
@@ -178,8 +185,16 @@ class ScrollTextProperties(QtWidgets.QWidget):
         del blocker
         if active and self.layer:
             self._last_direction[self.layer['id']] = self.mode.currentData()
-        for widget in (self.units, self.start_anchor, self.end_anchor, self.follow, *self.controls.values()):
+        for widget in (self.units, self.start_anchor, self.end_anchor, self.background_mode, self.follow,
+                       *self.controls.values()):
             widget.setEnabled(active)
+
+    def _edit_background_mode(self):
+        if self.loading or not self.layer:
+            return
+        mode = self.background_mode.currentData()
+        self.layer['background_mode'] = mode
+        self.changed.emit({'background_mode': mode})
 
     def _units_changed(self):
         if self.loading or not self.layer:
