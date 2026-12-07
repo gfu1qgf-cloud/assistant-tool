@@ -63,7 +63,7 @@ class ScrollTextProperties(QtWidgets.QWidget):
         self.controls['scroll_start_offset'].setToolTip('相对“起点位置”微调；正数向下、负数向上。100%等于一个文字框高度，动画快览选择“开头”可检查实际起点。')
         self.controls['scroll_end_offset'].setToolTip('相对“终点位置”微调；正数向下、负数向上。文案视频画面下方点击动画快览“结尾”即可检查终点，不必先渲染视频。')
         self.controls["scroll_end_early"].setToolTip("相对动画结束：负数提前到达并停留，正数延后到达；正数时视频结尾可能尚未滚到终点。")
-        self.controls["scroll_edge_fade"].setToolTip("框顶部和底部各占框高度的此比例。0 = 硬裁切。向上滚动时，渐隐只作用于文字。")
+        self.controls["scroll_edge_fade"].setToolTip("0 = 硬裁切。文字和普通跟随底色按此范围渐隐；增长整组底框保持完整边缘。")
         from .property_pairs import pair_form_fields
         pair_form_fields(form,'滚动位置',[('start','起点',self.start_anchor),('end','终点',self.end_anchor)])
         pair_form_fields(form,'动画时间',[('start','起始偏移',self.controls['scroll_start_delay']),

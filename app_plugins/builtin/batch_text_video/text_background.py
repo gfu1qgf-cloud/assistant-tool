@@ -5,13 +5,15 @@ from qt_compat import QtCore, QtGui
 DEFAULTS = {"background_mode":"box", "background_join_lines":True,
             "background_extra_left":0., "background_extra_right":0.,
             "background_extra_top":0., "background_extra_bottom":0.}
-BACKGROUND_MODES = (('逐行底色', 'text'), ('整组底框跟随', 'group'), ('固定在文字框', 'box'))
+GROWING_MODE = 'growing_group'
+BACKGROUND_MODES = (('逐行底色', 'text'), ('整组底框跟随', 'group'), ('增长整组底框', GROWING_MODE),
+                    ('固定在文字框', 'box'))
 
 
 def normalize_background(layer):
     for key, value in DEFAULTS.items(): layer.setdefault(key,value)
     mode = layer['background_mode']
-    if not isinstance(mode, str) or mode not in ('box', 'text', 'group'):
+    if not isinstance(mode, str) or mode not in ('box', 'text', 'group', GROWING_MODE):
         raise ValueError("文本底色模式无效。")
     if not isinstance(layer["background_join_lines"],bool):
         raise ValueError("连接相邻行底色必须为true或false。")
@@ -45,7 +47,7 @@ def text_rectangles(groups, x, y):
 def background_path(layer, groups, x, y, scale, box):
     mode = layer.get("background_mode","box")
     natural = [QtCore.QRectF(box)] if mode == 'box' else text_rectangles(groups, x, y)
-    if mode == 'group' and natural:
+    if mode in ('group', GROWING_MODE) and natural:
         bounds = QtCore.QRectF()
         for line in natural:
             bounds = bounds.united(line)
@@ -82,7 +84,7 @@ def background_path(layer, groups, x, y, scale, box):
     return path
 
 
-def draw_background(painter, layer, groups, x, y, scale, box, *, path=None):
+def draw_background(painter, layer, groups, x, y, scale, box):
     if not layer.get("background_enabled"): return
     color = QtGui.QColor(layer.get("background_color","#000000"))
     color.setAlpha(round(layer.get("background_opacity",35)*2.55))
@@ -98,5 +100,5 @@ def draw_background(painter, layer, groups, x, y, scale, box, *, path=None):
             radius = layer.get("background_radius",12)*scale
             painter.drawRoundedRect(box,radius,radius)
         else:
-            painter.drawPath(path if path is not None else background_path(layer,groups,x,y,scale,box))
+            painter.drawPath(background_path(layer,groups,x,y,scale,box))
     finally: painter.restore()

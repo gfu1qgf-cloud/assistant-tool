@@ -788,7 +788,8 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
                 if show and show.end <= show.start:
                     filters.append(f'[{background}]null[{label}]')
                 else:
-                    next_index += add_scroll_plane(args, filters, path, next_index, background, label, duration, source_fps(media), timing=show)
+                    next_index += add_scroll_plane(args, filters, path, next_index, background, label, duration,
+                                                   source_fps(media), timing=show, cancel=cancel)
             else:
                 # Each generated PNG is immutable. Framesync holds the decoded overlay
                 # on the main stream's clock, including when a visibility window is used.

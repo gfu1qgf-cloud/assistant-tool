@@ -1,0 +1,108 @@
+"""Fit one rounded background to the visible portion of the scrolling text."""
+from bisect import bisect_right
+from fractions import Fraction
+import math
+
+import numpy as np
+from qt_compat import QtCore, QtGui
+
+
+class GrowingBackground:
+    def __init__(self, layer, rows, width, height, scale):
+        self.rows = np.array([(row.left(), row.top(), row.right(), row.bottom()) for row in rows],
+                             dtype=float).reshape(-1, 4)
+        self.width, self.height = width, height
+        self.expansion = tuple(layer.get('background_extra_'+side, 0)*scale
+                               for side in ('left', 'top', 'right', 'bottom'))
+        self.radius = layer['background_radius']*scale
+        self.color = QtGui.QColor(layer['background_color'])
+        self.opacity = round(layer['background_opacity']*255/100)
+
+    def rect_at(self, y):
+        # Match the integer Y position of the native text overlay.
+        y = math.trunc(y)
+        rows = self.rows[(self.rows[:, 1]+y < self.height) & (self.rows[:, 3]+y > 0)]
+        if not self.opacity or not len(rows):
+            return None
+        left, top, right, bottom = self.expansion
+        # Intersect the measured region first, then draw a new rounded path.
+        # No part of the background's outline needs to be cut away.
+        return (max(0, math.floor(rows[:, 0].min()-left)),
+                max(0, math.floor(rows[:, 1].min()+y-top)),
+                min(self.width, math.ceil(rows[:, 2].max()+right)),
+                min(self.height, math.ceil(rows[:, 3].max()+y+bottom)))
+
+    def path(self, bounds):
+        left, top, right, bottom = bounds
+        rect = QtCore.QRectF(left, top, max(0, right-left), max(0, bottom-top))
+        path = QtGui.QPainterPath()
+        if not rect.isEmpty():
+            radius = min(self.radius, rect.width()/2, rect.height()/2)
+            path.addRoundedRect(rect, radius, radius)
+        return path
+
+    def paint(self, painter, y):
+        bounds = self.rect_at(y)
+        if bounds is not None:
+            painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+            color = QtGui.QColor(self.color)
+            color.setAlpha(self.opacity)
+            painter.fillPath(self.path(bounds), color)
+
+    def intervals(self, timing, duration, fps, cancel):
+        if not len(self.rows) or not self.opacity:
+            return
+        start, finish, first, last = timing
+        frame_count = math.ceil(duration*fps-1e-8)
+        low = math.floor(-self.rows[:, 3].max())-1
+        high = math.ceil(self.height-self.rows[:, 1].min())+1
+        direction = 1 if last >= first else -1
+
+        def position(frame):
+            progress = min(1., max(0., (frame/fps-start)/(finish-start)))
+            y = math.trunc(first+(last-first)*progress)
+            return direction*min(high, max(low, y))
+
+        cursor, since, previous = 0, 0, None
+        while cursor < frame_count:
+            if cancel and cancel.is_set():
+                from .engine import Cancelled
+                raise Cancelled('已取消生成滚动文字底框。')
+            value = position(cursor)
+            bounds = self.rect_at(direction*value)
+            if bounds != previous:
+                if previous is not None:
+                    yield since, cursor, previous
+                since, previous = cursor, bounds
+            # Skip runs of identical pixel positions, including long pauses.
+            cursor = bisect_right(range(frame_count), value, lo=cursor+1, key=position)
+        if previous is not None:
+            yield since, frame_count, previous
+
+    def write_mask(self, path, timing, duration, fps, cancel):
+        from model.AppDataStorage import data_file
+        from .captions import _ass_time, _path_commands
+
+        rate = Fraction(str(fps))
+        # Libass event timestamps have centisecond precision. Stretch the
+        # internal clock so even adjacent 120 fps frames remain distinct.
+        def stamp(frame):
+            return _ass_time((frame*400//rate)/100)
+
+        with data_file(path).atomic_writer(encoding='utf-8', newline='\n') as output:
+            output.write(f'''[Script Info]
+ScriptType: v4.00+
+PlayResX: {self.width}
+PlayResY: {self.height}
+YCbCr Matrix: None
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Mask,Arial,20,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+''')
+            for first, last, bounds in self.intervals(timing, duration, float(rate), cancel):
+                commands = _path_commands(self.path(bounds))
+                if commands:
+                    output.write(f'Dialogue: 0,{stamp(first)},{stamp(last)},Mask,,0,0,0,,'
+                                 r'{\an7\pos(0,0)\p1}'+commands+'\n')

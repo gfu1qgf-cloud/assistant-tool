@@ -17,6 +17,7 @@ from app_plugins.builtin.batch_text_video.text_background import text_rectangles
 from app_plugins.builtin.batch_text_video.scrolling_text import (
     new_scrolling_component, render_scroll_assets, render_scroll_preview, scroll_timing,
 )
+from app_plugins.builtin.batch_text_video.scroll_growing_background import GrowingBackground
 from app_plugins.builtin.batch_text_video.store import fresh_state, Store
 from app_plugins.builtin.batch_text_video.layer_ui import LayerPanel
 
@@ -172,16 +173,16 @@ class TextBackgroundTests(unittest.TestCase):
             style.setCurrentIndex(style.findData('text'))
             self.assertEqual(style.currentData(), 'text')
             self.assertEqual(panel.current()['background_extra_right'], 31)
-            style.setCurrentIndex(style.findData('group'))
-            self.assertEqual(style.currentText(), '整组底框跟随')
+            style.setCurrentIndex(style.findData('growing_group'))
+            self.assertEqual(style.currentText(), '增长整组底框')
             panel.scroll_properties.controls['scroll_start_offset'].setValue(15)
-            self.assertEqual(panel.current()['background_mode'], 'group')
+            self.assertEqual(panel.current()['background_mode'], 'growing_group')
             state = fresh_state()
             state['settings']['layers'] = panel.values()
             store = Store(root)
             store.save(state, 0)
             saved = next(layer for layer in store.load()['settings']['layers'] if layer['id'] == 'text')
-            self.assertEqual(saved['background_mode'], 'group')
+            self.assertEqual(saved['background_mode'], 'growing_group')
 
     def test_scrolling_line_background_width_and_movement_in_preview(self):
         layer = self.layer(text='Much longer first row\nShort', align='left', height=60, text_animation='up',
@@ -204,26 +205,30 @@ class TextBackgroundTests(unittest.TestCase):
         self.assertGreater(max(end for _, end in before), before[-5][1]+50)
         self.assertGreater(max(end for _, end in bands(box)), max(end for _, end in before)+80)
 
-    def test_following_background_holds_at_top_while_text_continues(self):
-        for mode in ('text', 'group'):
-            with self.subTest(mode=mode):
-                layer = self.layer(text='A longer first row\nSecond\nThird\nFourth\nFifth', align='left',
-                                   height=66, text_animation='up', background_mode=mode, background_radius=0,
-                                   background_extra_top=18, scroll_start_anchor='first_top', scroll_start_offset=12,
-                                   scroll_edge_fade=12)
-                before, _ = render_scroll_preview(layer, 420, 460, duration=4., time=0.)
-                hold, _ = render_scroll_preview(layer, 420, 460, duration=4., time=2.)
-                later, _ = render_scroll_preview(layer, 420, 460, duration=4., time=3.7)
-                assets = render_scroll_assets(layer, 420, 460)
-                rect = assets['background'].rect()
-                x = assets['x']+assets['background_origin'][0]+2
-                y = assets['y']
-                self.assertLess(before.pixelColor(x,y+2).alpha(), 10)
-                self.assertEqual(hold.pixelColor(x,y+2).name(), '#7f2732')
-                self.assertEqual(later.pixelColor(x,y+2).name(), '#7f2732')
-                self.assertEqual(later.pixelColor(x,y+rect.height()-2).name(),
-                                 hold.pixelColor(x,y+rect.height()-2).name())
-                self.assertNotEqual(hold, later)
+    def test_growing_box_rebuilds_both_edges_from_visible_rows(self):
+        layer = self.layer(background_mode='growing_group', background_radius=12)
+        rows = [QtCore.QRectF(40, 40, 100, 40), QtCore.QRectF(60, 120, 60, 35)]
+        box = GrowingBackground(layer, rows, 200, 100, 1.)
+        bottom, top = box.rect_at(50), box.rect_at(-65)
+        self.assertEqual(bottom, (40, 90, 140, 100))
+        self.assertEqual(top, (40, 0, 140, 90))
+        self.assertEqual(box.rect_at(-90), (60, 30, 120, 65))
+        self.assertIsNone(box.rect_at(65))
+        self.assertIsNone(box.rect_at(-160))
+        self.assertFalse(box.path(bottom).contains(QtCore.QPointF(40.2, 99.8)))
+        self.assertFalse(box.path(top).contains(QtCore.QPointF(40.2, .2)))
+
+    def test_growth_timeline_matches_sampled_positions_in_both_directions(self):
+        box = GrowingBackground(self.layer(), [QtCore.QRectF(12, 10, 55, 44)], 90, 100, 1.)
+        for first, last in ((170., -205.), (-205., 170.)):
+            timing = (.2, .8, first, last)
+            intervals = list(box.intervals(timing, 1., 120., None))
+            compiled = {frame: bounds for start, end, bounds in intervals for frame in range(start, end)}
+            for frame in range(120):
+                fraction = min(1., max(0., (frame/120-.2)/.6))
+                y = first+(last-first)*fraction
+                if abs(y-round(y)) > 1e-6:
+                    self.assertEqual(compiled.get(frame), box.rect_at(y))
 
     def test_invalid_values_are_rejected_before_rendering(self):
         for change in ({'background_mode':'bad'},{'background_mode':[]},{'background_extra_left':float('nan')},
@@ -236,6 +241,64 @@ class TextBackgroundMediaTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([]); ensure_fonts()
+
+    def test_growth_export_matches_rounded_preview_at_both_edges(self):
+        from app_plugins.builtin.batch_text_video.engine import render_static_text
+        from app_plugins.builtin.batch_text_video.scrolling_text import scroll_position
+
+        with tempfile.TemporaryDirectory() as root:
+            width, height, fps = 300, 300, 120
+            source = Path(root)/'black.mp4'
+            def ffmpeg(*args):
+                command = [FFMPEG, '-nostdin', '-hide_banner', '-loglevel', 'error', '-y', *map(str, args)]
+                return subprocess.run(command, check=True, capture_output=True, timeout=45).stdout
+            ffmpeg('-f','lavfi','-i',f'color=c=black:s={width}x{height}:r={fps}:d=1','-c:v','libx264',source)
+            layer = TextBackgroundTests.layer(self, text='Much longer line\nShort', align='left',
+                x=48, y=48, width=80, height=58, font_max=110, text_animation='up',
+                scroll_start_anchor='outside', scroll_end_anchor='outside', scroll_edge_fade=0,
+                background_mode='growing_group', background_radius=50, background_color='#f03815',
+                background_extra_left=35, background_extra_right=30, background_extra_top=15,
+                background_extra_bottom=20)
+            assets = render_scroll_assets(layer,width,height)
+            growth = assets['growing_background']
+            state = fresh_state()
+            state['settings'].update(ffmpeg_path=FFMPEG, video_encoder='cpu', aspect='source', music_enabled=False,
+                darkness=0, layers=normalize_layers([layer]+[dict(item,enabled=False) for item in DEFAULT_LAYERS]))
+            output, _ = render_static_text(dict(id='job', path=str(source), title='', body='', task_dir=root,
+                                                  name='growth-check'), state, root)
+
+            def bounds_of_red(rgb):
+                z, x = np.nonzero((rgb[...,0]>140) & (rgb[...,1]<105) & (rgb[...,2]<80))
+                return (int(x.min()),int(z.min()),int(x.max()),int(z.max())) if x.size else None
+
+            edges = {}
+            for frame in range(fps):
+                t = frame/fps
+                y = scroll_position(layer, 1., assets['height'], assets['text_height'], t,
+                                    line_bounds=assets['line_bounds'])
+                rect = growth.rect_at(y)
+                if rect and 13 < rect[3]-rect[1] < 35:
+                    if rect[3] == assets['height']:
+                        edges.setdefault('bottom', frame)
+                    if rect[1] == 0:
+                        edges.setdefault('top', frame)
+            self.assertEqual(set(edges), {'top','bottom'})
+            for edge, frame in edges.items():
+                with self.subTest(edge=edge):
+                    t = frame/fps
+                    preview, _ = render_scroll_preview(layer, width, height, duration=1., time=t)
+                    rgb = preview.convertToFormat(QtGui.QImage.Format.Format_RGBA8888)
+                    expected = bounds_of_red(np.frombuffer(rgb.constBits(), np.uint8).reshape(height,width,4))
+                    raw = ffmpeg('-i',output,'-vf',f'select=eq(n\\,{frame})','-frames:v','1',
+                                 '-pix_fmt','rgb24','-f','rawvideo','pipe:1')
+                    actual = np.frombuffer(raw,np.uint8).reshape(height,width,3)
+                    actual_bounds = bounds_of_red(actual)
+                    self.assertIsNotNone(expected)
+                    self.assertIsNotNone(actual_bounds)
+                    for a, b in zip(actual_bounds, expected):
+                        self.assertAlmostEqual(a,b,delta=3)
+                    x, top, _, bottom = actual_bounds
+                    self.assertLess(actual[(top if edge=='top' else bottom),x,0], 140)
 
     def test_real_preview_export_and_scroll_use_the_same_background(self):
         from app_plugins.builtin.batch_text_video.engine import render_static_text
@@ -250,10 +313,10 @@ class TextBackgroundMediaTests(unittest.TestCase):
             state = fresh_state(); state['settings'].update(ffmpeg_path=FFMPEG,music_enabled=False,darkness=0,
                 layers=normalize_layers([layer]+[dict(item,enabled=False) for item in DEFAULT_LAYERS]))
             job = {'id':'job','path':str(path),'title':'','body':'','task_dir':root,'name':'final'}; state['jobs']=[job]
-            for animation, mode in (('none','text'), ('up','text'), ('up','group')):
+            for animation, mode in (('none','text'), ('up','text'), ('up','group'), ('up','growing_group')):
                 state['settings']['layers'][0].update(text_animation=animation, background_mode=mode)
                 if animation=='up': state['settings']['layers'][0]['scroll_start_offset']=-25
-                if mode == 'group':
+                if mode in ('group', 'growing_group'):
                     state['settings']['layers'][0].update(scroll_start_anchor='first_top', scroll_start_offset=25,
                                                          scroll_edge_fade=0)
                 final,_ = render_static_text({**job,'name':f'final-{animation}-{mode}'},state,root)
@@ -266,7 +329,7 @@ class TextBackgroundMediaTests(unittest.TestCase):
                     self.assertEqual(result.returncode,0,result.stderr.decode('utf8','replace'))
                     frames.append(np.frombuffer(result.stdout,np.uint8).astype(float))
                 self.assertLess(np.abs(frames[0]-frames[1]).mean(),3)
-                if mode == 'group':
+                if mode in ('group', 'growing_group'):
                     def top_of_box(frame):
                         pixels = frame.reshape(960,540,3)
                         red = (pixels[...,0] > 103) & (pixels[...,1] < 76) & (pixels[...,2] < 90)
@@ -279,6 +342,4 @@ class TextBackgroundMediaTests(unittest.TestCase):
                             '-f','rawvideo','-pix_fmt','rgb24','pipe:1'], check=True, capture_output=True, timeout=30)
                         return np.frombuffer(later.stdout,np.uint8)
                     self.assertGreater(top_of_box(frames[0])-top_of_box(at(.3)), 15)
-                    first_hold, last_hold = at(.8), at(.9)
-                    self.assertAlmostEqual(top_of_box(first_hold), top_of_box(last_hold), delta=2)
-                    self.assertFalse(np.array_equal(first_hold,last_hold))
+                    self.assertFalse(np.array_equal(at(.3), at(.8)))

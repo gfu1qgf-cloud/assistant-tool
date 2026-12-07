@@ -178,45 +178,30 @@ def scroll_geometry(layer, width, height):
 
 def render_scroll_assets(layer, width, height):
     from .text_components import draw_text_groups
-    from .text_background import background_path, draw_background
+    from .text_background import GROWING_MODE, draw_background, text_rectangles
     geometry, groups, padding, scale, following, sw, sh = _scroll_layout(layer, width, height)
     bw, bh = geometry['width'], geometry['height']
     left, top = geometry['strip_left'], geometry['strip_top']
-    box = QtCore.QRectF(0, 0, bw, bh)
-    strip = _image(sw, sh)
-    background_origin = None
-    background = None
-    if following:
-        start, end = scroll_endpoints(layer, bh, geometry['text_height'], line_bounds=geometry['line_bounds'])
-        if end < start:
-            path = background_path(layer, groups, padding, padding, scale, box)
-            area = path.boundingRect().toAlignedRect().intersected(QtCore.QRect(-left, -top, sw, sh))
-            if not area.isEmpty():
-                background_origin = (area.x(), area.y())
-                background = _image(area.width(), area.height())
-                painter = QtGui.QPainter(background)
-                try:
-                    painter.translate(-area.x(), -area.y())
-                    draw_background(painter, layer, groups, padding, padding, scale, box, path=path)
-                finally:
-                    painter.end()
+    strip, background = _image(sw, sh), _image(bw, bh)
     painter = QtGui.QPainter(strip)
     try:
-        if following and background is None:
-            draw_background(painter, layer, groups, padding+left, padding+top, scale, box)
+        if following:
+            draw_background(painter,layer,groups,padding+left,padding+top,scale,QtCore.QRectF(0,0,bw,bh))
         draw_text_groups(painter, groups, layer, padding+left, padding+top, scale)
     finally:
         painter.end()
-    if background is None:
-        background = _image(bw, bh)
-    if layer['text'].strip() and layer.get("background_enabled") and not following:
+    growing = None
+    if layer.get('background_enabled') and layer.get('background_mode') == GROWING_MODE:
+        from .scroll_growing_background import GrowingBackground
+        growing = GrowingBackground(layer, text_rectangles(groups, padding, padding), bw, bh, scale)
+    elif layer['text'].strip() and layer.get("background_enabled") and not following:
         painter = QtGui.QPainter(background)
         try:
             painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-            draw_background(painter, layer, groups, padding, padding, scale, box)
+            draw_background(painter,layer,groups,padding,padding,scale,QtCore.QRectF(0,0,bw,bh))
         finally:
             painter.end()
-    return {**geometry, 'strip': strip, 'background': background, 'background_origin': background_origin}
+    return {**geometry, 'strip': strip, 'background': background, 'growing_background': growing}
 
 
 def render_scroll_preview(layer, width, height, *, duration=None, time=None):
@@ -248,14 +233,14 @@ def render_scroll_preview(layer, width, height, *, duration=None, time=None):
         from .layer_transform import angle, turn_painter
         turn_painter(painter, angle(layer), assets["x"]+bw/2, assets["y"]+bh/2)
         point = QtCore.QPointF(assets["x"], assets["y"])
-        if assets['background_origin'] is None:
+        growing = assets['growing_background']
+        if growing is None:
             painter.drawImage(point, assets['background'])
         else:
-            bx, by = assets['background_origin']
             painter.save()
             try:
-                painter.setClipRect(QtCore.QRectF(point, QtCore.QSizeF(bw, bh)))
-                painter.drawImage(point+QtCore.QPointF(bx, max(0, y+by)), assets['background'])
+                painter.translate(point)
+                growing.paint(painter, y)
             finally:
                 painter.restore()
         painter.drawImage(point, viewport)
@@ -268,6 +253,8 @@ def prepare_scroll_plane(layer, width, height, duration, directory):
     assets = render_scroll_assets(layer, width, height)
     timing = scroll_timing(layer, duration, assets["height"], assets["text_height"],line_bounds=assets['line_bounds'])
     token = "scroll_"+uuid4().hex
+    if assets['growing_background'] is not None:
+        assets['background'].fill(assets['growing_background'].color)
     for key in ("strip", "background"):
         path = Path(directory)/(token+"_"+key+".png")
         if not assets[key].save(str(path), "PNG"):
@@ -278,12 +265,11 @@ def prepare_scroll_plane(layer, width, height, duration, directory):
     return assets
 
 
-def add_scroll_plane(args, filters, assets, input_index, background, label, duration, fps, *, timing=None):
+def add_scroll_plane(args, filters, assets, input_index, background, label, duration, fps, *, timing=None, cancel=None):
     """Shared batch/node backend. Consumes two PNG inputs; returns their count."""
     bw, bh = assets["width"], assets["height"]
     start, finish, first, last = assets["timing"]
-    position = f"{first:.9f}+({last-first:.9f})*clip((t-({start:.9f}))/{finish-start:.9f},0,1)"
-    expression = position
+    expression = f"{first:.9f}+({last-first:.9f})*clip((t-({start:.9f}))/{finish-start:.9f},0,1)"
     if assets.get("strip_top",0): expression += f"-{assets['strip_top']}"
     rate = f"{fps.numerator}/{fps.denominator}" if hasattr(fps, "numerator") else str(fps)
     local_duration = timing.source_duration(duration) if timing else duration
@@ -313,12 +299,17 @@ def add_scroll_plane(args, filters, assets, input_index, background, label, dura
         moving = prefix+"_fade"
     box = prefix+"_box"
     filters.append(f"[{input_index}:v]fps={rate},format=rgba,setpts=PTS-STARTPTS[{box}]")
-    if assets.get('background_origin') is not None:
-        bx, by = assets['background_origin']
-        filters += [f"color=c=black@0:s={bw}x{bh}:r={rate}:d={local_duration:.9f},format=rgba[{prefix}_box_blank]",
-                    f"[{prefix}_box_blank][{box}]overlay=x={bx}:y='max(0,({position})+({by}))':"
-                    f"eval=frame:shortest=1:format=auto[{prefix}_box_clipped]"]
-        box = prefix+"_box_clipped"
+    growing = assets.get('growing_background')
+    if growing is not None:
+        from .caption_resources import ass_filter
+        script = Path(assets['background']).with_suffix('.ass')
+        growing.write_mask(script, assets['timing'], local_duration, fps, cancel)
+        # Render an opaque white mask before merging it into the solid colour.
+        filters += [f'color=c=black:s={bw}x{bh}:r={rate}:d={local_duration:.9f},format=rgb24,'
+                    f'setpts=4*PTS,{ass_filter(script)},setpts=PTS/4,format=gbrp,extractplanes=r,'
+                    f'lut=y=val*{growing.opacity/255:.9f}[{prefix}_mask]',
+                    f'[{box}][{prefix}_mask]alphamerge=shortest=1[{prefix}_grown]']
+        box = prefix+"_grown"
     filters.append(f"[{box}][{moving}]overlay=0:0:shortest=1:format=auto,format=rgba,"
                    f"colorchannelmixer=aa={assets['opacity']:.9f}[{prefix}_plane]")
     plane, x, y = prefix+"_plane", str(assets['x']), str(assets['y'])
