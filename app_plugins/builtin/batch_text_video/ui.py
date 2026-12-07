@@ -2018,7 +2018,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             return False, "正在保存文案视频设置或收尾，请等结束后再重载。"
         return True, ""
 
-    def _set_work_controls(self, busy):
+    def _set_work_controls(self, busy, *, restore_queue_selection=True):
         was_read_only = self.jobs.read_only
         self.refresh_preview_button.setEnabled(not busy)
         self.refresh_associations_action.setEnabled(not busy)
@@ -2038,7 +2038,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             widget.setEnabled(not busy)
         self.stop_button.setEnabled(busy)
         self.update_navigation_busy(busy)
-        if was_read_only and not busy and not self._loading and not self.is_batch_busy():
+        if restore_queue_selection and was_read_only and not busy and not self._loading and not self.is_batch_busy():
             self._selection_changed(self.jobs.currentRow())
 
     def cancel_work(self, *, cancel_host=True):

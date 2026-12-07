@@ -8,7 +8,7 @@ import time
 import unittest
 from unittest.mock import patch
 import wave
-from qt_compat import QtWidgets
+from qt_compat import QtGui, QtWidgets
 from app_plugins.builtin.batch_text_video import task_associations as assoc
 from app_plugins.builtin.batch_text_video.audio_sources import resolve_voice
 from app_plugins.builtin.batch_text_video.matching import folder_entry,merge_entries
@@ -161,6 +161,73 @@ class LateAssociationTests(unittest.TestCase):
     @unittest.skipUnless(FFMPEG,'explicit FFmpeg required')
     def test_manual_refresh_menu_reuses_the_same_check_and_exposes_f5(self):
         self.selected_task_late_files('menu')
+
+    @unittest.skipUnless(FFMPEG, 'explicit FFmpeg required')
+    def test_manual_refresh_preserves_the_selected_copy_and_background(self):
+        from app_plugins.builtin.batch_text_video.pools import new_copy
+        from app_plugins.builtin.batch_text_video.ui import BatchTextVideoDialog
+
+        backgrounds = []
+        for name, color in (('first', '#a02020'), ('selected', '#20a020')):
+            path = self.root/(name+'.png')
+            image = QtGui.QImage(64, 96, QtGui.QImage.Format.Format_RGB32)
+            image.fill(QtGui.QColor(color))
+            self.assertTrue(image.save(str(path)))
+            backgrounds.append(str(path))
+
+        for queue_selected in (False, True):
+            with self.subTest(queue_selected=queue_selected):
+                state = fresh_state()
+                state['settings'].update(ffmpeg_path=FFMPEG, use_voice=False, layers=[],
+                                         aspect='source', background_pool_id='')
+                state['backgrounds'] = backgrounds
+                state['copy_pool'] = [dict(new_copy(), title='First'),
+                                      dict(new_copy(), title='Selected title', body='Original body')]
+                copy_id = state['copy_pool'][1]['id']
+                if queue_selected:
+                    state['jobs'] = [dict(new_copy(), title='Unrelated queue title', path=backgrounds[0])]
+                store = Store(self.root/f'preview-selection-{queue_selected}')
+                store.save(state, 0)
+                with patch.object(BatchTextVideoDialog, '_start_overlay'):
+                    owner = BatchTextVideoDialog(store=store)
+                    owner.show()
+                    try:
+                        if queue_selected:
+                            owner.jobs.setCurrentCell(0, 0)
+                        owner.copy_pool.setCurrentCell(1, 0)
+                        owner.video_pool.setCurrentCell(1, 0)
+                        owner.body.setPlainText('Edited body before refresh')
+
+                        def wait_for_refresh():
+                            until = time.monotonic()+10
+                            while time.monotonic()<until:
+                                self.app.processEvents()
+                                if owner.import_worker is None and owner.preview_worker is None:
+                                    return
+                                time.sleep(.01)
+                            self.fail(owner.status.text()+' / '+owner.preview_status.text())
+
+                        for refresh in (owner.refresh_preview_button.click, owner.refresh_associations_action.trigger):
+                            refresh()
+                            self.assertIsNotNone(owner.import_worker)
+                            wait_for_refresh()
+                            self.assertIn('刷新完成', owner.status.text())
+                            self.assertEqual(owner.current_copy_id, copy_id)
+                            self.assertEqual(owner.copy_pool.identifiers(), [copy_id])
+                            self.assertEqual(owner.video_pool.identifiers(), [backgrounds[1]])
+                            self.assertEqual(owner.active_entry()['path'], backgrounds[1])
+                            self.assertEqual(owner.title.toPlainText(), 'Selected title')
+                            self.assertEqual(owner.body.toPlainText(), 'Edited body before refresh')
+                            self.assertEqual(owner._overlay_request[:2], ('Selected title', 'Edited body before refresh'))
+                            self.assertFalse(owner.preview.background.isNull())
+                            pixel = owner.preview.background.pixelColor(10, 10)
+                            self.assertGreater(pixel.green(), max(pixel.red(), pixel.blue())+60)
+                        self.assertEqual(store.load()['copy_pool'][1]['body'], 'Edited body before refresh')
+                    finally:
+                        owner.close()
+                        wait_for_refresh()
+                        owner.deleteLater()
+                        self.app.processEvents()
 
     def selected_task_late_files(self,trigger):
         from app_plugins.builtin.batch_text_video.ui import BatchTextVideoDialog
