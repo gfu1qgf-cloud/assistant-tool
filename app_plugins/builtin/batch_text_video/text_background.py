@@ -5,11 +5,13 @@ from qt_compat import QtCore, QtGui
 DEFAULTS = {"background_mode":"box", "background_join_lines":True,
             "background_extra_left":0., "background_extra_right":0.,
             "background_extra_top":0., "background_extra_bottom":0.}
+BACKGROUND_MODES = (('逐行底色跟随', 'text'), ('整组底框跟随', 'group'), ('固定在文字框', 'box'))
 
 
 def normalize_background(layer):
     for key, value in DEFAULTS.items(): layer.setdefault(key,value)
-    if not isinstance(layer["background_mode"],str) or layer["background_mode"] not in {"box","text"}:
+    mode = layer['background_mode']
+    if not isinstance(mode, str) or mode not in ('box', 'text', 'group'):
         raise ValueError("文本底色模式无效。")
     if not isinstance(layer["background_join_lines"],bool):
         raise ValueError("连接相邻行底色必须为true或false。")
@@ -42,7 +44,12 @@ def text_rectangles(groups, x, y):
 
 def background_path(layer, groups, x, y, scale, box):
     mode = layer.get("background_mode","box")
-    natural = text_rectangles(groups,x,y) if mode == "text" else [QtCore.QRectF(box)]
+    natural = [QtCore.QRectF(box)] if mode == 'box' else text_rectangles(groups, x, y)
+    if mode == 'group' and natural:
+        bounds = QtCore.QRectF()
+        for line in natural:
+            bounds = bounds.united(line)
+        natural = [bounds]
     left, right, top, bottom = (layer.get("background_extra_"+side,0)*scale for side in ("left","right","top","bottom"))
     rectangles = [rect.adjusted(-left,-top,right,bottom) for rect in natural]
     path = QtGui.QPainterPath()

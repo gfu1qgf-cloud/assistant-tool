@@ -4,6 +4,7 @@ from qt_compat import QtCore, QtWidgets
 from .component_ui import Combo
 from .scrolling_text import DEFAULTS, normalize_scroll, is_scrolling, START_ANCHORS, END_ANCHORS, LEGACY_ANCHORS
 from .scroll_follow import KEY as FOLLOW_TARGET, can_follow
+from .text_background import BACKGROUND_MODES
 
 
 class MotionSpin(QtWidgets.QDoubleSpinBox):
@@ -71,9 +72,9 @@ class ScrollTextProperties(QtWidgets.QWidget):
         pair_form_fields(form,'文字偏移',[('start','起点',self.controls['scroll_start_offset']),
             ('end','终点',self.controls['scroll_end_offset'])])
         self.background_mode = Combo()
-        self.background_mode.addItem('跟随文字', 'text')
-        self.background_mode.addItem('固定在文字框', 'box')
-        self.background_mode.setToolTip('跟随文字时，底色按实际行宽扩展，并随文字一起滚动。底色开关、圆角和四向扩展在「外观 → 底色」。')
+        for label, mode in BACKGROUND_MODES:
+            self.background_mode.addItem(label, mode)
+        self.background_mode.setToolTip('逐行跟随按各行宽度铺底；整组跟随用一块底框包住全部文字。开关、圆角和四向扩展在「外观 → 底色」。')
         self.background_mode.currentIndexChanged.connect(self._edit_background_mode)
         form.addRow('底色跟随', self.background_mode)
         self.follow = Combo()

@@ -161,7 +161,7 @@ def _scroll_layout(layer, width, height):
     th = max(1, math.ceil(total+2*padding))
     if th > MAX_STRIP_HEIGHT or bw*th > MAX_STRIP_PIXELS:
         raise TextDoesNotFit(layer["name"]+"：滚动文案图层过大，请降低最大字号或拆成多个文本框。")
-    following = layer.get("background_enabled") and layer.get("background_mode","box") == "text"
+    following = layer.get('background_enabled') and layer.get('background_mode') in ('text', 'group')
     bleed = [math.ceil(layer.get("background_extra_"+side,0)*scale) if following else 0
              for side in ("left","right","top","bottom")]
     sw, sh = bw+bleed[0]+bleed[1], th+bleed[2]+bleed[3]

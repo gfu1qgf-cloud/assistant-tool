@@ -546,10 +546,11 @@ class TextBoxProperties(QtWidgets.QWidget):
             self._number(shadow,key,label,low,high,1)
         self.controls['shadow_blur'].setToolTip('0 = 硬边阴影；数值越大越柔和。只模糊阴影，不模糊文字和描边。按1080像素宽画布缩放。')
         self._check(background,"background_enabled","启用文本框底色", section='background')
+        from .text_background import BACKGROUND_MODES
         mode = Combo()
-        mode.addItem("整框底色（原模式）","box")
-        mode.addItem("随文字底色（字符模式）","text")
-        mode.setToolTip("字符模式按每行实际文字宽度生成底色；空行不铺底色，自动换行和对齐会同步更新。不是给每个字单独套小方块。")
+        for label, value in BACKGROUND_MODES:
+            mode.addItem(label, value)
+        mode.setToolTip('逐行底色按各行实际宽度生成。整组底框包住所有文字行，并随实际排版调整。固定底色填充文字框。')
         self._background_mode_tip = mode.toolTip()
         mode.currentIndexChanged.connect(self.update_values)
         self.controls["background_mode"] = mode

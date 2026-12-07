@@ -90,6 +90,25 @@ class TextBackgroundTests(unittest.TestCase):
         middle = QtCore.QPointF(rects[0].center().x(),(rects[0].bottom()+rects[1].top())/2)
         self.assertFalse(path.contains(middle))
 
+    def test_whole_group_background_wraps_all_text_with_one_expanded_box(self):
+        layer = self.layer(text='A much longer first row\n\nShort', align='left', background_radius=4)
+        groups = self.groups(layer)
+        viewport = QtCore.QRectF(0,0,800,900)
+        rows = text_rectangles(groups, 0, 0)
+        self.assertEqual(len(rows), 2)
+        between = QtCore.QPointF(rows[0].center().x(), (rows[0].bottom()+rows[1].top())/2)
+        per_line = background_path(layer, groups, 0, 0, 1, viewport)
+        grouped = dict(layer, background_mode='group', background_extra_left=12, background_extra_right=31,
+                       background_extra_top=5, background_extra_bottom=19)
+        whole = background_path(grouped, groups, 0, 0, 1, viewport)
+        self.assertFalse(per_line.contains(between))
+        self.assertTrue(whole.contains(between))
+        bounds = whole.boundingRect()
+        expected = rows[0].united(rows[1]).adjusted(-12,-5,31,19)
+        self.assertEqual(bounds, expected)
+        self.assertLess(bounds.width(), viewport.width())
+        self.assertTrue(background_path(grouped, [], 0, 0, 1, viewport).isEmpty())
+
     def test_vertical_mode_follows_columns_and_supports_asymmetric_extents(self):
         from app_plugins.builtin.batch_text_video.vertical_text import text_layout
         layer = self.layer(text='主赐平安\n祷告',writing_mode='vertical_rl')
@@ -155,13 +174,15 @@ class TextBackgroundTests(unittest.TestCase):
             self.assertEqual(panel.current()['background_extra_right'], 31)
             style.setCurrentIndex(style.findData('box'))
             self.assertEqual(mode.currentData(), 'box')
-            mode.setCurrentIndex(mode.findData('text'))
+            mode.setCurrentIndex(mode.findData('group'))
+            self.assertEqual(style.currentData(), 'group')
+            self.assertEqual(mode.currentText(), '整组底框跟随')
             state = fresh_state()
             state['settings']['layers'] = panel.values()
             store = Store(root)
             store.save(state, 0)
             saved = next(layer for layer in store.load()['settings']['layers'] if layer['id'] == 'text')
-            self.assertEqual(saved['background_mode'], 'text')
+            self.assertEqual(saved['background_mode'], 'group')
 
     def test_scrolling_line_background_width_and_movement_in_preview(self):
         layer = self.layer(text='Much longer first row\nShort', align='left', height=60, text_animation='up',
@@ -209,11 +230,14 @@ class TextBackgroundMediaTests(unittest.TestCase):
             state = fresh_state(); state['settings'].update(ffmpeg_path=FFMPEG,music_enabled=False,darkness=0,
                 layers=normalize_layers([layer]+[dict(item,enabled=False) for item in DEFAULT_LAYERS]))
             job = {'id':'job','path':str(path),'title':'','body':'','task_dir':root,'name':'final'}; state['jobs']=[job]
-            for animation in ('none','up'):
-                state['settings']['layers'][0].update(text_animation=animation)
+            for animation, mode in (('none','text'), ('up','text'), ('up','group')):
+                state['settings']['layers'][0].update(text_animation=animation, background_mode=mode)
                 if animation=='up': state['settings']['layers'][0]['scroll_start_offset']=-25
-                final,_ = render_static_text({**job,'name':'final-'+animation},state,root)
-                played,_ = render_static_text({**job,'name':'preview-'+animation},state,root,preview=True)
+                if mode == 'group':
+                    state['settings']['layers'][0].update(scroll_start_anchor='first_top', scroll_start_offset=25,
+                                                         scroll_edge_fade=0)
+                final,_ = render_static_text({**job,'name':f'final-{animation}-{mode}'},state,root)
+                played,_ = render_static_text({**job,'name':f'preview-{animation}-{mode}'},state,root,preview=True)
                 frames = []
                 for source in (final,played):
                     result = subprocess.run([FFMPEG,'-nostdin','-hide_banner','-loglevel','error','-i',str(source),
@@ -222,3 +246,14 @@ class TextBackgroundMediaTests(unittest.TestCase):
                     self.assertEqual(result.returncode,0,result.stderr.decode('utf8','replace'))
                     frames.append(np.frombuffer(result.stdout,np.uint8).astype(float))
                 self.assertLess(np.abs(frames[0]-frames[1]).mean(),3)
+                if mode == 'group':
+                    def top_of_box(frame):
+                        pixels = frame.reshape(960,540,3)
+                        red = (pixels[...,0] > 103) & (pixels[...,1] < 76) & (pixels[...,2] < 90)
+                        rows = np.flatnonzero(red.sum(axis=1) > 15)
+                        self.assertGreater(len(rows), 5)
+                        return rows[0]
+                    later = subprocess.run([FFMPEG,'-nostdin','-hide_banner','-loglevel','error','-ss','0.3',
+                        '-i',str(final),'-vf','scale=540:960:flags=lanczos','-frames:v','1',
+                        '-f','rawvideo','-pix_fmt','rgb24','pipe:1'], check=True, capture_output=True, timeout=30)
+                    self.assertGreater(top_of_box(frames[0])-top_of_box(np.frombuffer(later.stdout,np.uint8)), 15)
