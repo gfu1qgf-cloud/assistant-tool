@@ -14,6 +14,11 @@ class GrowingBackground:
         self.width, self.height = width, height
         self.expansion = tuple(layer.get('background_extra_'+side, 0)*scale
                                for side in ('left', 'top', 'right', 'bottom'))
+        left, top, right, bottom = self.expansion
+        # Keep the padded surface centered on the original rotation pivot.
+        self.pad_x = math.ceil(max(left, right))
+        self.pad_y = math.ceil(max(top, bottom))
+        self.surface_size = (width+2*self.pad_x, height+2*self.pad_y)
         self.radius = layer['background_radius']*scale
         self.color = QtGui.QColor(layer['background_color'])
         self.opacity = round(layer['background_opacity']*255/100)
@@ -21,16 +26,16 @@ class GrowingBackground:
     def rect_at(self, y):
         # Match the integer Y position of the native text overlay.
         y = math.trunc(y)
-        rows = self.rows[(self.rows[:, 1]+y < self.height) & (self.rows[:, 3]+y > 0)]
+        rows = self.rows[(self.rows[:, 0] < self.width) & (self.rows[:, 2] > 0) &
+                         (self.rows[:, 1]+y < self.height) & (self.rows[:, 3]+y > 0)]
         if not self.opacity or not len(rows):
             return None
         left, top, right, bottom = self.expansion
-        # Intersect the measured region first, then draw a new rounded path.
-        # No part of the background's outline needs to be cut away.
-        return (max(0, math.floor(rows[:, 0].min()-left)),
-                max(0, math.floor(rows[:, 1].min()+y-top)),
-                min(self.width, math.ceil(rows[:, 2].max()+right)),
-                min(self.height, math.ceil(rows[:, 3].max()+y+bottom)))
+        # Clip the text bounds first so the background can extend past them.
+        return (math.floor(max(0, rows[:, 0].min())-left),
+                math.floor(max(0, rows[:, 1].min()+y)-top),
+                math.ceil(min(self.width, rows[:, 2].max())+right),
+                math.ceil(min(self.height, rows[:, 3].max()+y)+bottom))
 
     def path(self, bounds):
         left, top, right, bottom = bounds
@@ -84,6 +89,7 @@ class GrowingBackground:
         from .captions import _ass_time, _path_commands
 
         rate = Fraction(str(fps))
+        width, height = self.surface_size
         # Libass event timestamps have centisecond precision. Stretch the
         # internal clock so even adjacent 120 fps frames remain distinct.
         def stamp(frame):
@@ -92,8 +98,8 @@ class GrowingBackground:
         with data_file(path).atomic_writer(encoding='utf-8', newline='\n') as output:
             output.write(f'''[Script Info]
 ScriptType: v4.00+
-PlayResX: {self.width}
-PlayResY: {self.height}
+PlayResX: {width}
+PlayResY: {height}
 YCbCr Matrix: None
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
@@ -102,7 +108,7 @@ Style: Mask,Arial,20,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 ''')
             for first, last, bounds in self.intervals(timing, duration, float(rate), cancel):
-                commands = _path_commands(self.path(bounds))
+                commands = _path_commands(self.path(bounds).translated(self.pad_x, self.pad_y))
                 if commands:
                     output.write(f'Dialogue: 0,{stamp(first)},{stamp(last)},Mask,,0,0,0,,'
                                  r'{\an7\pos(0,0)\p1}'+commands+'\n')

@@ -175,6 +175,9 @@ class TextBackgroundTests(unittest.TestCase):
             self.assertEqual(panel.current()['background_extra_right'], 31)
             style.setCurrentIndex(style.findData('growing_group'))
             self.assertEqual(style.currentText(), '增长整组底框')
+            for side in ('top', 'bottom'):
+                panel.text_properties.controls['background_extra_'+side].setValue(100)
+                self.assertEqual(panel.current()['background_extra_'+side], 100)
             panel.scroll_properties.controls['scroll_start_offset'].setValue(15)
             self.assertEqual(panel.current()['background_mode'], 'growing_group')
             state = fresh_state()
@@ -183,6 +186,7 @@ class TextBackgroundTests(unittest.TestCase):
             store.save(state, 0)
             saved = next(layer for layer in store.load()['settings']['layers'] if layer['id'] == 'text')
             self.assertEqual(saved['background_mode'], 'growing_group')
+            self.assertEqual((saved['background_extra_top'], saved['background_extra_bottom']), (100, 100))
 
     def test_scrolling_line_background_width_and_movement_in_preview(self):
         layer = self.layer(text='Much longer first row\nShort', align='left', height=60, text_animation='up',
@@ -217,6 +221,16 @@ class TextBackgroundTests(unittest.TestCase):
         self.assertIsNone(box.rect_at(-160))
         self.assertFalse(box.path(bottom).contains(QtCore.QPointF(40.2, 99.8)))
         self.assertFalse(box.path(top).contains(QtCore.QPointF(40.2, .2)))
+
+    def test_growing_box_expands_from_the_visible_part_of_the_text(self):
+        layer = self.layer(background_mode='growing_group', background_extra_top=100,
+                           background_extra_bottom=100, background_extra_left=30,
+                           background_extra_right=60)
+        box = GrowingBackground(layer, [QtCore.QRectF(-5, 40, 210, 30)], 200, 100, .5)
+        self.assertEqual(box.rect_at(-60), (-15, -50, 230, 60))
+        self.assertEqual(box.rect_at(50), (-15, 40, 230, 150))
+        self.assertIsNone(box.rect_at(-70))
+        self.assertIsNone(box.rect_at(60))
 
     def test_growth_timeline_matches_sampled_positions_in_both_directions(self):
         box = GrowingBackground(self.layer(), [QtCore.QRectF(12, 10, 55, 44)], 90, 100, 1.)
@@ -257,10 +271,11 @@ class TextBackgroundMediaTests(unittest.TestCase):
                 x=48, y=48, width=80, height=58, font_max=110, text_animation='up',
                 scroll_start_anchor='outside', scroll_end_anchor='outside', scroll_edge_fade=0,
                 background_mode='growing_group', background_radius=50, background_color='#f03815',
-                background_extra_left=35, background_extra_right=30, background_extra_top=15,
-                background_extra_bottom=20)
+                background_extra_left=35, background_extra_right=30, background_extra_top=100,
+                background_extra_bottom=100)
             assets = render_scroll_assets(layer,width,height)
-            growth = assets['growing_background']
+            viewport = render_scroll_assets(dict(layer, background_extra_top=0, background_extra_bottom=0),
+                                            width, height)['growing_background']
             state = fresh_state()
             state['settings'].update(ffmpeg_path=FFMPEG, video_encoder='cpu', aspect='source', music_enabled=False,
                 darkness=0, layers=normalize_layers([layer]+[dict(item,enabled=False) for item in DEFAULT_LAYERS]))
@@ -276,7 +291,7 @@ class TextBackgroundMediaTests(unittest.TestCase):
                 t = frame/fps
                 y = scroll_position(layer, 1., assets['height'], assets['text_height'], t,
                                     line_bounds=assets['line_bounds'])
-                rect = growth.rect_at(y)
+                rect = viewport.rect_at(y)
                 if rect and 13 < rect[3]-rect[1] < 35:
                     if rect[3] == assets['height']:
                         edges.setdefault('bottom', frame)
@@ -298,6 +313,11 @@ class TextBackgroundMediaTests(unittest.TestCase):
                     for a, b in zip(actual_bounds, expected):
                         self.assertAlmostEqual(a,b,delta=3)
                     x, top, _, bottom = actual_bounds
+                    padding = 100*width/1080
+                    if edge == 'top':
+                        self.assertAlmostEqual(assets['y']-top, padding, delta=2)
+                    else:
+                        self.assertAlmostEqual(bottom-(assets['y']+assets['height']), padding, delta=2)
                     self.assertLess(actual[(top if edge=='top' else bottom),x,0], 140)
 
     def test_real_preview_export_and_scroll_use_the_same_background(self):

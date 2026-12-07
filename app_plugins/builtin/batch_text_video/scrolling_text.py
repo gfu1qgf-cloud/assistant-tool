@@ -253,8 +253,15 @@ def prepare_scroll_plane(layer, width, height, duration, directory):
     assets = render_scroll_assets(layer, width, height)
     timing = scroll_timing(layer, duration, assets["height"], assets["text_height"],line_bounds=assets['line_bounds'])
     token = "scroll_"+uuid4().hex
-    if assets['growing_background'] is not None:
-        assets['background'].fill(assets['growing_background'].color)
+    growing = assets['growing_background']
+    if growing is not None:
+        surface_width, surface_height = growing.surface_size
+        if surface_width*surface_height > MAX_STRIP_PIXELS:
+            from .layout import TextDoesNotFit
+            raise TextDoesNotFit(layer['name']+'：底色扩展后的滚动图层过大，请缩小扩展值。')
+        if growing.pad_x or growing.pad_y:
+            assets['background'] = _image(surface_width, surface_height)
+        assets['background'].fill(growing.color)
     for key in ("strip", "background"):
         path = Path(directory)/(token+"_"+key+".png")
         if not assets[key].save(str(path), "PNG"):
@@ -300,19 +307,22 @@ def add_scroll_plane(args, filters, assets, input_index, background, label, dura
     box = prefix+"_box"
     filters.append(f"[{input_index}:v]fps={rate},format=rgba,setpts=PTS-STARTPTS[{box}]")
     growing = assets.get('growing_background')
+    pad_x, pad_y = 0, 0
     if growing is not None:
         from .caption_resources import ass_filter
         script = Path(assets['background']).with_suffix('.ass')
         growing.write_mask(script, assets['timing'], local_duration, fps, cancel)
+        surface_width, surface_height = growing.surface_size
+        pad_x, pad_y = growing.pad_x, growing.pad_y
         # Render an opaque white mask before merging it into the solid colour.
-        filters += [f'color=c=black:s={bw}x{bh}:r={rate}:d={local_duration:.9f},format=rgb24,'
+        filters += [f'color=c=black:s={surface_width}x{surface_height}:r={rate}:d={local_duration:.9f},format=rgb24,'
                     f'setpts=4*PTS,{ass_filter(script)},setpts=PTS/4,format=gbrp,extractplanes=r,'
                     f'lut=y=val*{growing.opacity/255:.9f}[{prefix}_mask]',
                     f'[{box}][{prefix}_mask]alphamerge=shortest=1[{prefix}_grown]']
         box = prefix+"_grown"
-    filters.append(f"[{box}][{moving}]overlay=0:0:shortest=1:format=auto,format=rgba,"
+    filters.append(f"[{box}][{moving}]overlay={pad_x}:{pad_y}:shortest=1:format=auto,format=rgba,"
                    f"colorchannelmixer=aa={assets['opacity']:.9f}[{prefix}_plane]")
-    plane, x, y = prefix+"_plane", str(assets['x']), str(assets['y'])
+    plane, x, y = prefix+"_plane", str(assets['x']-pad_x), str(assets['y']-pad_y)
     center = (assets['x']+bw/2, assets['y']+bh/2)
     if assets.get("rotation"):
         from .layer_transform import native_rotate
