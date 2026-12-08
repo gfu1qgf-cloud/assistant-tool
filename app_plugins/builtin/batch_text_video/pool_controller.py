@@ -40,6 +40,7 @@ class PoolController(CustomPoolController, MattingController):
         self.image_pool.setIconSize(QtCore.QSize(48, 48))
         self.copy_pool.currentCellChanged.connect(self.select_copy)
         self.video_pool.currentCellChanged.connect(self.select_video)
+        self.video_pool.itemDoubleClicked.connect(self.open_background_file)
         for table, key in ((self.video_pool, "backgrounds"), (self.copy_pool, "copy_pool"),
                            (self.image_pool, "image_pool"), (self.music, "music"), (self.jobs, "jobs")):
             if key != 'jobs':
@@ -305,6 +306,19 @@ class PoolController(CustomPoolController, MattingController):
         self.request_background(self.preview_video)
         self.update_preview()
         self.refresh_editor_baseline()
+
+    def open_background_file(self, item):
+        path = item.data(QtCore.Qt.ItemDataRole.UserRole)
+        try:
+            target = Path(path) if path else None
+            if target is None or not target.is_file():
+                self.status.setText("原文件已移动或不存在：" + (path or ""))
+                return
+            if QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(target.resolve()))):
+                return
+        except (OSError, RuntimeError, ValueError) as error:
+            self._log("打开背景素材失败：" + str(error))
+        self.status.setText("无法打开背景素材：" + path)
 
     def clear_editor(self):
         self.preview.composite_planes = []
