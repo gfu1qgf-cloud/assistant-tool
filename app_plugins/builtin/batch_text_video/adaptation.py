@@ -87,7 +87,7 @@ def base_filter(width, height, settings, plan, fps):
 
 def prepare_cycle(source, directory, ffmpeg, ffprobe, width, height, settings, plan, fps, cancel, report, *, leases=None):
     info = Path(source).stat()
-    values = ["cycle-v4-sdr709", str(Path(source).resolve()), info.st_size, info.st_mtime_ns,
+    values = ["cycle-v5-sdr709", str(Path(source).resolve()), info.st_size, info.st_mtime_ns,
               width, height, settings["fit"], settings["slow_interpolation"],
               settings.get("_background_crop"), settings.get('_source_color_filter', ''),
               {key: plan[key] for key in ("speed", "clip_duration", "fade")}, str(fps)]
@@ -129,17 +129,19 @@ def _prepare_cycle_cached(source, cache, target, ffmpeg, ffprobe, width, height,
     from model.MediaColor import sdr_output_filter, sdr_output_args
     from model.MediaEncoding import filter_thread_args
     from .export_preparation import current_encoding_workers
-    graph = [f"[0:v]{base_filter(width,height,settings,plan,fps)},split=3[head][tail][middle]",
-             f"[head]trim=start=0:end={fade:.9f},setpts=PTS-STARTPTS[h]",
-             f"[tail]trim=start={end-fade:.9f}:end={end:.9f},setpts=PTS-STARTPTS[t]",
+    base = base_filter(width, height, settings, plan, fps)
+    # The first concat segment needs the tail before it can output any frames.
+    # Splitting one decoder queues the whole middle while waiting for that tail.
+    graph = [f"[0:v]{base},trim=start=0:end={fade:.9f},setpts=PTS-STARTPTS[h]",
+             f"[1:v]{base},trim=start={end-fade:.9f}:end={end:.9f},setpts=PTS-STARTPTS[t]",
              f"[t][h]xfade=transition=fade:duration={fade:.9f}:offset=0,trim=duration={fade:.9f}[join]",
-             f"[middle]trim=start={fade:.9f}:end={end-fade:.9f},setpts=PTS-STARTPTS[m]",
+             f"[2:v]{base},trim=start={fade:.9f}:end={end-fade:.9f},setpts=PTS-STARTPTS[m]",
              f"[join][m]concat=n=2:v=1:a=0,{sdr_output_filter()}[out]"]
     with data_io.TemporaryDirectory(dir=cache, prefix="cycle-") as folder:
         script, output = Path(folder)/"cycle.filter", Path(folder)/"cycle.mp4"
         data_file(script).write_text(";\n".join(graph), "utf-8")
         _run([ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
-              *filter_thread_args(current_encoding_workers()), "-i", source,
+              *filter_thread_args(current_encoding_workers()), "-i", source, "-i", source, "-i", source,
               filter_file_option(ffmpeg), str(script), "-map", "[out]", "-an", "-c:v", "libx264",
               "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", *sdr_output_args(), str(output)], cancel,
              timeout=max(600, end*60))
