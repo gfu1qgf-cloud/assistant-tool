@@ -114,7 +114,7 @@ class PlaybackWorker(QtCore.QThread):
 
     def run(self):
         result = {"key": self.key, "preview_limit": self.preview_limit}
-        from .media_cache import MediaCacheSession
+        from .media_cache import MediaCacheSession, choose_root
         cache_owner = MediaCacheSession()
         try:
             from .task_associations import for_state as refresh_associations
@@ -122,9 +122,8 @@ class PlaybackWorker(QtCore.QThread):
             if not self.job.get('render_assignment'):
                 from .background_visual import background_job
                 self.job = background_job(self.job, self.state)
-            from model.MediaStorage import media_cache_root
-            root = media_cache_root(self.directory, anchors=(self.job.get('task_dir'), self.state['settings'].get('output_dir'),
-                Path(self.job['path']).parent if self.job.get('path') else None), namespace='batch-text-video')
+            root = choose_root(self.directory, self.state['settings'], source=self.job.get('path'),
+                               voice=self.job.get('voice_path'), destination=self.job.get('task_dir'))
             keep = self.state['settings'].get('keep_media_cache', True)
             cache = cache_owner.directory(root, keep=keep) / 'playback-cache'
             data_directory(cache).ensure(parents=True, exist_ok=True)

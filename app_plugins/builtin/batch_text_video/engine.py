@@ -569,9 +569,13 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
     requested_output = safe_output(folder, name, inputs, input_identities=identities)
     output = requested_output if settings['overwrite'] else OutputNames().choose(requested_output, input_identities=identities)
     report("成品目录："+str(output.parent))
+    from model.MediaStorage import require_media_output
+    require_media_output(output)
     data_directory(output.parent).ensure(parents=True, exist_ok=True)
-    from model.MediaStorage import media_cache_root
-    media_directory = media_cache_root(directory, anchors=(output.parent, Path(job['path']).parent if job.get('path') else None), namespace='batch-text-video')
+    from .media_cache import choose_root
+    cache_root = choose_root(directory, settings, source=job.get('path'), voice=voice_path, destination=output.parent)
+    report('媒体缓存目录：'+str(cache_root))
+    media_directory = cache_root
     from .music_preparation import current_music_session
     music_session = current_music_session()
     if music_session is not None:
@@ -590,10 +594,12 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
         change['after'] = signature
         return assignment
 
-    with data_io.TemporaryDirectory(prefix=".text-video-", dir=output.parent) as temporary, ExitStack() as leases:
+    with (data_io.TemporaryDirectory(prefix=".text-video-", dir=output.parent) as output_temp,
+          data_io.TemporaryDirectory(prefix="prepare-", dir=media_directory) as temporary,
+          ExitStack() as leases):
         temporary = Path(temporary)
         from model.MediaCacheLeases import media_cache_lease, trim_generated_cache
-        target = temporary / "video.mp4"
+        target = Path(output_temp) / "video.mp4"
 
         def prepare_music():
             stage(progress, '准备音乐')
@@ -711,7 +717,12 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
                 # Decode and fit once. Only one fitted frame lives in FFmpeg's RAM loop.
                 filters = [f"[0:v]{fit},loop=loop=-1:size=1:start=0,setpts=N/({FPS}*TB),{motion}[background]"]
         elif adaptation and adaptation["fade"]:
-            cycle, cycle_duration = prepare_cycle(input_for(job["path"], media, media["duration"]), media_directory, ffmpeg, ffprobe, width, height,
+            # These are large intermediates, owned only by the consuming batch.
+            if music_session is not None:
+                cycles = music_session.media_cache.directory(cache_root, keep=False)
+            else:
+                cycles = Path(leases.enter_context(data_io.TemporaryDirectory(prefix='temporary-', dir=cache_root)))
+            cycle, cycle_duration = prepare_cycle(input_for(job["path"], media, media["duration"]), cycles, ffmpeg, ffprobe, width, height,
                 settings, adaptation, fps, cancel, report, leases=leases)
             prefix = adaptation["clip_duration"] - adaptation["fade"]
             cycle_loops = max(0, math.ceil((duration-prefix)/cycle_duration)-1)

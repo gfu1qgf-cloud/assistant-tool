@@ -13,7 +13,7 @@ from qt_compat import QtCore, QtWidgets
 from app_plugins.builtin.batch_text_video import engine, playback
 from app_plugins.builtin.batch_text_video.background import execute_batch
 from app_plugins.builtin.batch_text_video.layers import normalize_layers
-from app_plugins.builtin.batch_text_video.media_cache import MediaCacheSession
+from app_plugins.builtin.batch_text_video.media_cache import MediaCacheSession, choose_root
 from app_plugins.builtin.batch_text_video.music_preparation import MusicPreparationSession, music_session
 from app_plugins.builtin.batch_text_video.store import Store, ProfileStore, fresh_state
 from app_plugins.builtin.batch_text_video.ui import BatchTextVideoDialog
@@ -61,6 +61,33 @@ class CacheRetentionTests(unittest.TestCase):
             control.setChecked(False)
             self.assertTrue(dialog.save_render_settings())
             self.assertFalse(store.load()['settings']['keep_media_cache'])
+            location = dialog.controls['media_cache_directory']
+            self.assertTrue(dialog.render_queue_panel.settings_page.isAncestorOf(location))
+            location.setText(str(self.root))
+            self.assertTrue(dialog.save_render_settings())
+            self.assertEqual(store.load()['render_settings']['media_cache_directory'], str(self.root))
+
+    def test_automatic_cache_prefers_non_system_material_and_tries_next_writable_choice(self):
+        private = self.root/'private'
+        source = self.root/'data-disk'/'video.mp4'
+        output = self.root/'system-disk'/'task'
+        # Both temporary directories live on the test drive. Simulate separate volumes.
+        with (patch('app_plugins.builtin.batch_text_video.media_cache.private_volume_path',
+                    side_effect=lambda path: path == private),
+              patch('app_plugins.builtin.batch_text_video.media_cache._on_system_drive',
+                    side_effect=lambda path: 'system-disk' in path.parts),
+              patch('app_plugins.builtin.batch_text_video.media_cache.require_media_output') as check):
+            root = choose_root(private, {}, source=source, destination=output)
+            self.assertEqual(root.parent.parent, source.parent)
+            self.assertFalse(output.exists())
+            check.side_effect = lambda path: self.reject_full_disk(path)
+            root = choose_root(private, {}, source=source, destination=output)
+            self.assertEqual(root.parent.parent, output)
+
+    @staticmethod
+    def reject_full_disk(path):
+        if 'data-disk' in path.parts:
+            raise OSError('fixture disk is full')
 
     def test_private_session_reuses_within_batch_and_removes_only_its_own_files(self):
         root = self.root/'cache'
@@ -214,9 +241,11 @@ class CacheRetentionTests(unittest.TestCase):
             with self.subTest(keep=keep):
                 store = Store(self.root/('private-'+str(keep)))
                 state = fresh_state()
+                cache_folder = self.root/('shared-cache-'+str(keep)); cache_folder.mkdir()
                 state['settings'].update(ffmpeg_path=FFMPEG, aspect='source', auto_crop_black_bars=False,
                     output_dir=str(self.root/('result-'+str(keep))), export_workers=2,
-                    keep_media_cache=keep, unvoiced_duration_mode='fixed', unvoiced_duration_seconds=1.0,
+                    keep_media_cache=keep, media_cache_directory=str(cache_folder),
+                    unvoiced_duration_mode='fixed', unvoiced_duration_seconds=1.0,
                     transition_seconds=0.1, music_enabled=False, layers=normalize_layers([]))
                 from app_plugins.builtin.batch_text_video.components import new_text_component
                 label = new_text_component()
@@ -237,18 +266,20 @@ class CacheRetentionTests(unittest.TestCase):
                              if arg == '-i' and 'video-cache' in prepared.args[i+1]]
                     self.assertTrue(files)
                     self.assertTrue(all(file.is_file() for file in files))
+                    self.assertTrue(all(file.is_relative_to(cache_folder) for file in files))
+                    self.assertTrue(any(str(arg).startswith(str(cache_folder)) and str(arg).endswith('render.filter')
+                                        for arg in prepared.args))
+                    self.assertEqual(prepared.target.parent.parent, prepared.output.parent)
                     input_files.extend(files)
                     return original_encode(prepared)
-                def external_cache(preferred, *, anchors, namespace):
-                    return Path(anchors[0])/'.辅助工具媒体缓存'/namespace
-                with patch.object(engine, 'prepare_cycle', side_effect=cycle), patch.object(PreparedExport, 'encode', encode), \
-                        patch('model.MediaStorage.media_cache_root', side_effect=external_cache):
+                with patch.object(engine, 'prepare_cycle', side_effect=cycle), patch.object(PreparedExport, 'encode', encode):
                     result, saved = execute_batch(store, state, ['0','1'], threading.Event(),
                         lambda *_:None, lambda *_:None, lambda *_:None)
                 self.assertEqual((result['completed'],result['failed']), (2,0), result)
                 self.assertEqual(len(created), 2)
-                self.assertEqual(created[0] == created[1], not keep)
-                self.assertEqual(created[0].exists(), keep)
+                self.assertEqual(created[0], created[1])
+                self.assertFalse(created[0].exists())
+                self.assertFalse(list(cache_folder.rglob('temporary-*')))
                 self.assertEqual(len(input_files), 2)
                 self.assertTrue(all(Path(path).is_file() for path in result['paths']))
                 self.assertFalse(list(store.directory.glob('temporary-*')))

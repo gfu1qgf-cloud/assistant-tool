@@ -410,9 +410,19 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         render_form.addRow(check)
         cache_check = QtWidgets.QCheckBox('保留媒体缓存（加快重复预览和导出）')
         cache_check.setChecked(self.state['settings']['keep_media_cache'])
-        cache_check.setToolTip('所有项目共用，默认开启。关闭后，新任务的背景循环和音乐中间缓存仅在本批内共用，整批结束、取消或失败后清理；播放预览返回编辑或关闭时清理。字幕时间戳和已保存抠像结果保留。')
+        cache_check.setToolTip('所有项目共用。背景循环缓存始终在本批结束后清理。关闭后，音乐缓存也在本批结束后清理，播放预览在返回编辑或关闭时清理。')
         self.controls['keep_media_cache'] = cache_check
         render_form.addRow(cache_check)
+        cache_directory = QtWidgets.QLineEdit(self.state['settings']['media_cache_directory'])
+        cache_directory.setPlaceholderText('自动（优先非系统盘）')
+        cache_directory.setToolTip('所有项目共用。用于循环叠化、音乐和播放预览的缓存。')
+        self.controls['media_cache_directory'] = cache_directory
+        cache_picker = QtWidgets.QPushButton('选择…')
+        cache_picker.clicked.connect(self.choose_media_cache_directory)
+        cache_row = QtWidgets.QHBoxLayout()
+        cache_row.addWidget(cache_directory, 1)
+        cache_row.addWidget(cache_picker)
+        render_form.addRow('媒体缓存目录', cache_row)
         self.ffmpeg = QtWidgets.QLineEdit(self.state["settings"]["ffmpeg_path"])
         self.ffmpeg.setPlaceholderText("留空使用随程序提供的标准FFmpeg")
         from model.MediaEncoding import ENCODERS, EXPORT_QUALITIES, MAX_EXPORT_WORKERS
@@ -578,6 +588,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self.name.textChanged.connect(self.schedule_edit)
         self.output.textChanged.connect(self.schedule_edit)
         self.ffmpeg.textChanged.connect(self.schedule_render_settings)
+        cache_directory.textChanged.connect(self.schedule_render_settings)
         self.scheme.currentIndexChanged.connect(self.schedule_edit)
         self.layer_panel.changed.connect(self.schedule_edit)
         self.layer_panel.convertRequested.connect(self.convert_component_to_nodes)
@@ -1520,6 +1531,12 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             self.output.setText(folder)
             mode = self.controls['output_destination']
             if mode.currentData() == 'auto': mode.setCurrentIndex(mode.findData('directory'))
+
+    def choose_media_cache_directory(self):
+        control = self.controls['media_cache_directory']
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, '选择媒体缓存目录', control.text())
+        if folder:
+            control.setText(folder)
 
     def open_result(self, row, _column):
         job = self.state["jobs"][row]
