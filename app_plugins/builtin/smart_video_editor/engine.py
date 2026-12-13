@@ -347,10 +347,21 @@ def discover_task_videos(task_dir, settings=None):
     output_name = settings["output_folder_name"].casefold()
     result = []
     from model.MediaStorage import generated_media_path
+    from .advanced_timeline import dedicated_overlay_videos, source_key
+    supplemental = set()
+    report = root / settings["output_folder_name"] / SMART_VIDEO_EDITOR_REPORT_NAME
+    if report.is_file():
+        try:
+            saved = data_file(report).read_json().get("task") or {}
+            supplemental = dedicated_overlay_videos(saved)
+        except (AttributeError, OSError, ValueError, TypeError):
+            pass
     for path in root.rglob("*"):
         if generated_media_path(path):
             continue
         if not path.is_file() or path.suffix.lower() not in VIDEO_SUFFIXES:
+            continue
+        if supplemental and source_key(path.absolute()) in supplemental:
             continue
         relative_parts = [part.casefold() for part in path.relative_to(root).parts[:-1]]
         if output_name in relative_parts or ".smart_edit_cache" in relative_parts:
@@ -4607,6 +4618,17 @@ def analyze_smart_video_jobs(jobs, model, settings=None, progress=None, cancelle
             "analysis_cache_version": SMART_VIDEO_ANALYSIS_CACHE_VERSION,
             "analysis_from_cache": False,
         }
+        # A cache miss (new files/settings) must not erase a saved track project.
+        if Path(task_result["report_path"]).is_file():
+            from .advanced_timeline import preserve_advanced_edit
+            try:
+                previous = json.loads(data_file(task_result["report_path"]).read_text(encoding="utf-8")).get("task")
+                if (isinstance(previous, dict) and previous.get("task_id") == task_result["task_id"]
+                        and previous.get("task_dir") == task_result["task_dir"]):
+                    task_result = preserve_advanced_edit(previous, task_result)
+            except (AttributeError, OSError, ValueError, TypeError):
+                # Former reports can be missing or predate the editor contract.
+                pass
         bundle["tasks"].append(task_result)
     save_analysis_reports(bundle)
     from .review_reanalysis import analysis_summary
@@ -4999,6 +5021,11 @@ def subtitle_text_for_export(task):
     media, while retaining the task script as a compatibility fallback for old
     analysis reports.
     """
+    from .advanced_timeline import speech_edited
+    if speech_edited(task):
+        return " ".join(cue["text"] for cue in build_srt_cues(
+            task, normalize_smart_video_editor_settings(), retained_only=True)).strip()
+
     all_clips = list(task.get("clips", []))
     clips = sorted(
         (
@@ -5279,8 +5306,18 @@ def _export_srt_task(task, settings, progress, cancelled):
 
 def _export_task(
     task, settings, ffmpeg, progress, cancelled, alignment_model=None,
-    output_basename=None, generate_srt=True, alignment_model_loader=None,
+    output_basename=None, generate_srt=True, alignment_model_loader=None, *, preview_max_edge=None,
 ):
+    from .advanced_timeline import active_tracks, speech_edited
+    tracks = active_tracks(task)
+    timeline_subtitles = bool(tracks) or speech_edited(task)
+    reviewed_cues = None
+    if generate_srt and timeline_subtitles:
+        reviewed_cues = build_srt_cues(task, settings, retained_only=True)
+        if not reviewed_cues:
+            raise ValueError("精剪后没有可导出的任务字幕。请核对文案，或选择仅导出视频。")
+        if not settings["srt_include_line_breaks"]:
+            reviewed_cues = [dict(cue, text=" ".join(cue["text"].split())) for cue in reviewed_cues]
     clips = sorted(
         (
             clip for clip in task.get("clips", [])
@@ -5295,7 +5332,8 @@ def _export_task(
         (clip, range_value)
         for clip in clips
         for range_value in clip.get("kept_ranges", [])
-        if range_value[1] - range_value[0] >= 0.08
+        if (round((range_value[1] - range_value[0]) * 1000) >= 80 if timeline_subtitles
+            else range_value[1] - range_value[0] >= 0.08)
     ]
     if not ranges:
         raise ValueError("没有勾选可导出的有效视频片段")
@@ -5318,8 +5356,18 @@ def _export_task(
         }
     output_srt = output_video.with_suffix(".srt")
     width, height, fps = _media_shape(ranges[0][0]["source"])
+    if preview_max_edge and max(width, height) > preview_max_edge:
+        scale = preview_max_edge / max(width, height)
+        width, height = max(2, round(width * scale / 2) * 2), max(2, round(height * scale / 2) * 2)
     from .seam_cover import prepare_cover, segment_video_args
     frame_counts = [max(1, int(round((end-start)*fps))) for _clip, (start, end) in ranges]
+    if timeline_subtitles:
+        # Snap cumulative duration rather than adding a rounding error per cut.
+        actual, ideal = 0, 0
+        for i, (_clip, (start, end)) in enumerate(ranges):
+            ideal += (end - start) * fps
+            frame_counts[i] = max(1, round(ideal) - actual)
+            actual += frame_counts[i]
 
     with data_io.TemporaryDirectory(prefix="smart_edit_", dir=str(output_dir)) as temp:
         temp_dir = Path(temp)
@@ -5329,6 +5377,11 @@ def _export_task(
         cover = prepare_cover(settings, frame_counts, width, height, float(f"{fps:.3f}"), temp_dir, ffmpeg,
                               _run_process, progress, cancelled)
         timeline_frame = 0
+        logical_ms = 0
+        compositor = None
+        if tracks:
+            from .advanced_media import TrackCompositor
+            compositor = TrackCompositor(tracks, temp_dir, ffmpeg, width, height, fps, cancelled)
         for index, (clip, (start, end)) in enumerate(ranges, 1):
             if cancelled():
                 raise InterruptedError("用户已请求停止智能剪辑导出")
@@ -5345,16 +5398,20 @@ def _export_task(
                 f"fps={fps:.3f},setpts=PTS-STARTPTS"
             )
             extra_inputs, video_args = segment_video_args(cover, timeline_frame, frame_count, video_filter)
+            audio_args = [
+                "-map", "0:a:0?", "-af", f"apad,atrim=duration={frame_duration:.9f},asetpts=PTS-STARTPTS",
+            ]
+            end_ms = logical_ms + round(end * 1000) - round(start * 1000)
+            if compositor is not None:
+                extra_inputs, video_args = compositor.segment(
+                    clip["source"], (logical_ms, end_ms, frame_count), extra_inputs, video_args)
+                audio_args = []
             args = [
-                ffmpeg, "-y", "-ss", f"{start:.3f}", "-i", clip["source"],
+                ffmpeg, "-y", "-nostdin", "-ss", f"{start:.3f}", "-i", clip["source"],
                 *extra_inputs, "-t", f"{frame_duration:.9f}",
-                *video_args, "-map", "0:a:0?",
-                "-af", (
-                    f"apad,atrim=duration={frame_duration:.9f},"
-                    "asetpts=PTS-STARTPTS"
-                ),
+                *video_args, *audio_args,
                 "-frames:v", str(frame_count),
-                "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-bf", "0",
+                "-c:v", "libx264", "-preset", "veryfast" if preview_max_edge else "medium", "-crf", "18", "-bf", "0",
                 # AAC adds encoder padding to every independently encoded file.
                 # When those files are stream-concatenated, the padding shifts
                 # every following video segment and Resolve sees a longer clip.
@@ -5363,11 +5420,12 @@ def _export_task(
                 "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
                 "-shortest", str(segment_path),
             ]
-            if cover:
+            if cover or compositor is not None:
                 args[-1:-1] = ["-pix_fmt", "yuv420p"]
             _run_process(args, progress, cancelled)
             segment_paths.append(segment_path)
             timeline_frame += frame_count
+            logical_ms = end_ms
 
         concat_path = temp_dir / "concat.txt"
         data_file(concat_path).write_text(
@@ -5387,7 +5445,15 @@ def _export_task(
         ], progress, cancelled)
         data_io.move(str(partial), str(output_video))
 
-    if generate_srt:
+    if reviewed_cues is not None:
+        if cancelled():
+            raise InterruptedError("用户已请求停止字幕导出")
+        with data_io.TemporaryDirectory(prefix=".smart_srt_", dir=str(output_dir)) as staging:
+            staged = Path(staging) / "captions.srt"
+            _write_srt(staged, reviewed_cues)
+            data_io.replace(staged, output_srt)
+        progress("[智能剪辑] 已按确认后的剪辑区间保存 SRT，未对混音重新识别。")
+    elif generate_srt:
         _generate_final_aligned_srt(
             output_video, output_srt, task, settings, progress,
             alignment_model=alignment_model,
@@ -5399,7 +5465,8 @@ def _export_task(
         "status": "completed",
         "video": str(output_video),
         "srt": str(output_srt) if generate_srt else "",
-        "subtitle_alignment": "final_media_stable_whisper" if generate_srt else "not_requested",
+        "subtitle_alignment": ("review_timeline" if reviewed_cues is not None else
+                               "final_media_stable_whisper" if generate_srt else "not_requested"),
         "removed_seconds": round(sum(
             float(clip.get("removed_seconds") or 0.0) for clip in clips
         ), 3),
@@ -5642,6 +5709,8 @@ def export_smart_video_bundle(
         task for task in tasks
         if smart_video_task_review_decision(task) != "skipped"
     ]
+    from .advanced_timeline import require_layer_export
+    require_layer_export(export_tasks, settings["export_mode"])
     ffmpeg = _resolve_ffmpeg(settings) if export_tasks and settings["export_mode"] != "srt_only" else ""
     result = {"completed": [], "failed": [], "skipped": []}
     if settings["export_mode"] == "srt_only":

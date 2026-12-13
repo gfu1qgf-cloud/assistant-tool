@@ -742,8 +742,17 @@ class SmartVideoEditorPlugin:
         self._remember_pending_reviews(bundle)
         has_exports = any(smart_video_task_review_decision(task) != "skipped"
                           for task in bundle.get("tasks", []))
-        if has_exports and settings.get("export_mode") == "joined" and not self._model_ready(settings):
-            return
+        if has_exports and settings.get("export_mode") == "joined":
+            from .advanced_timeline import active_tracks, speech_edited
+            try:
+                need_model = any(not speech_edited(task) and not active_tracks(task)
+                                 for task in bundle.get("tasks", ())
+                                 if smart_video_task_review_decision(task) != "skipped")
+            except ValueError as error:
+                QMessageBox.warning(self.parent, "请核对高级时间线", str(error))
+                return
+            if need_model and not self._model_ready(settings):
+                return
         self.context.log("[智能剪辑] 所有任务均已暂缓，本次不生成视频。" if not has_exports else
                          "[智能剪辑] 核对已确认，按当前时间线仅导出 SRT。" if settings.get("export_mode") == "srt_only" else
                          "[智能剪辑] 核对已确认，开始导出分段视频。" if settings.get("export_mode") == "segments" else

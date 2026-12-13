@@ -810,6 +810,13 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
 
         layout.addLayout(export_row)
         button_layout = QtWidgets.QHBoxLayout()
+        self.track_editor_button = QtWidgets.QPushButton("口播精剪／多轨…", self)
+        self.track_editor_button.setAutoDefault(False)
+        self.track_editor_button.setToolTip("编辑当前任务：按实际识别词精剪，或加入独立的视频、音频、图片、文字和字幕轨。")
+        self.track_editor_button.clicked.connect(self._open_track_editor)
+        self.track_editor_button.setEnabled(bool(self.bundle.get("tasks")))
+        self._track_editor_services = workflow_services
+        button_layout.addWidget(self.track_editor_button)
         button_layout.addStretch(1)
         open_button = QtWidgets.QPushButton("打开所选视频", self)
         self.rename_videos_button = QtWidgets.QPushButton("按顺序命名原视频…", self)
@@ -891,6 +898,7 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
     def _set_task_refresh_running(self, running):
         self._task_refresh_running = bool(running)
         self.timeline_review.set_task_refresh_state(running)
+        self.track_editor_button.setEnabled(not running and bool(self.bundle.get("tasks")))
         self.main_splitter.setEnabled(not running)
         self.blocker_panel.setEnabled(not running)
         self.rename_videos_button.setEnabled(not running)
@@ -1232,6 +1240,33 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
         )
         if isinstance(marker, dict) and marker.get("kind") in {"missing", "unverified"}:
             self.detail_tabs.setCurrentIndex(self.coverage_tab_index)
+
+    def _open_track_editor(self):
+        if self._task_refresh_running or self._closing:
+            return
+        index = self.timeline_review.task_combo.currentData()
+        tasks = self.bundle.get("tasks", [])
+        if type(index) is not int or not 0 <= index < len(tasks):
+            QtWidgets.QMessageBox.information(self, "口播精剪／多轨", "请选择一个可核对的任务。")
+            return
+        dialog = None
+        try:
+            from .advanced_editor_ui import AdvancedEditorDialog
+            self.collect()
+            self.timeline_review.pause_for_review()
+            dialog = AdvancedEditorDialog(tasks[index], self.bundle["settings"], self._track_editor_services, self)
+            if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted and dialog.result_task is not None:
+                from .advanced_timeline import active_tracks
+                tasks[index] = dialog.result_task
+                self._timeline_task_changed(index)
+                self.timeline_review.refresh(self.bundle, preserve_time=True)
+                if active_tracks(tasks[index]) and self.export_mode_combo.currentData() not in {"joined", "video_only"}:
+                    self.export_mode_combo.setCurrentIndex(self.export_mode_combo.findData("joined"))
+        except (OSError, ValueError, TypeError) as error:
+            QtWidgets.QMessageBox.warning(self, "无法打开高级时间线", str(error))
+        finally:
+            if dialog is not None:
+                dialog.deleteLater()
 
     def _review_mode_changed(self, index):
         if index != self.timeline_tab_index:
@@ -2163,6 +2198,8 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
             bundle = self.collect()
             export_tasks = [task for task in bundle.get("tasks", [])
                             if smart_video_task_review_decision(task) != "skipped"]
+            from .advanced_timeline import require_layer_export
+            require_layer_export(export_tasks, self.export_mode_combo.currentData())
             self.postprocess_controls.selection(validate=bool(export_tasks) and self.export_mode_combo.currentData() != "srt_only")
             self.seam_cover_controls.selection(validate=bool(export_tasks) and self.export_mode_combo.currentData() in ("joined", "video_only"))
             if not bundle.get("tasks") or (export_tasks and not any(
