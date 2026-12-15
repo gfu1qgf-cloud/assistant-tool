@@ -217,6 +217,7 @@ def apply_style(layer, preset, *, reset_layout=False):
         defaults.setdefault('size_mode','fixed')
         result.update({key:copy.deepcopy(defaults[key]) for key in LAYOUT_KEYS})
     result['caption_preset'] = preset
+    result['caption_cloud_style'] = ''
     result['caption_effects'] = {}  # Reset previous style's effects, not timing/source.
     result['caption_effects_version'] = 0
     result['caption_random_size'] = False

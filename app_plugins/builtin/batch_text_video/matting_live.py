@@ -216,6 +216,7 @@ class Inputs:
             expanded = []
             from .dnx_alpha import MaskInput, mask
             from .visual_audio import AudioInput, AudioFeed
+            from .cloud_subtitles import CloudInput, CloudFeed
             from .visual_loop_region import PlaylistInput, playlist
             for value in self.args:
                 if isinstance(value, PlaylistInput):
@@ -229,6 +230,11 @@ class Inputs:
                     if not expanded or expanded.pop() != "-i": raise ValueError("素材音频输入参数无效。")
                     feed = AudioFeed(value); self.feeds.append(feed)
                     expanded += value.options() + ["-i", feed.pipe.name]
+                    feed.start()
+                elif isinstance(value, CloudInput):
+                    if not expanded or expanded.pop() != '-i': raise ValueError('字幕云输入参数无效。')
+                    feed = CloudFeed(value); self.feeds.append(feed)
+                    expanded += value.options() + ['-i', feed.pipe.name]
                     feed.start()
                 elif isinstance(value, StreamInput):
                     if not expanded or expanded.pop() != '-i': raise ValueError('内存抠像输入参数无效。')
@@ -255,6 +261,8 @@ class Inputs:
         finally: self.stack.__exit__(kind, error, traceback)
         if kind is None:
             self.check()
+            from .cloud_subtitles import CloudInput
             for feed in self.feeds:
+                if isinstance(feed.spec, CloudInput): continue
                 verify_file(feed.spec.binding['source'], '原素材')
                 for source in getattr(feed.spec, 'extra_sources', []): verify_file(source, '辅助遮罩')

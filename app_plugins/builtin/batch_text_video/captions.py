@@ -26,6 +26,7 @@ DEFAULTS = {"caption_preset": "pop", "caption_source": "body", "caption_words": 
             "caption_seed": 1, "caption_size_contrast": 1., "caption_language": "sk", "caption_timing": "auto", "caption_file": "",
             "caption_effects": {}}
 DEFAULTS['caption_cloud_consent'] = False
+DEFAULTS['caption_cloud_style'] = ''
 DEFAULTS['caption_random_size'] = False
 DEFAULTS['caption_effects_version'] = 0
 from .caption_appearance import DEFAULTS as APPEARANCE_DEFAULTS
@@ -52,6 +53,9 @@ def normalize_caption(layer):
     for key, value in DEFAULTS.items():
         if key not in DISPLAY_DEFAULTS:
             layer.setdefault(key, copy.deepcopy(value))
+    if layer['caption_cloud_style'] != '':
+        from .cloud_subtitles import normalize_code
+        layer['caption_cloud_style'] = normalize_code(layer['caption_cloud_style'])
     from .caption_display import normalize_display
     normalize_display(layer)
     normalize_appearance(layer)
@@ -107,6 +111,9 @@ def design_layers(layers, title, body):
             from .caption_rotation import resolve as resolve_style
             from .cursor_pool import resolve as resolve_cursor
             resolve_style(layer);resolve_cursor(layer)
+            if layer.get('caption_cloud_style'):
+                layer.update(kind='text', source='fixed', text='')
+                continue
             text = caption_text(layer, title, body) or "字幕 预览"
             from .caption_display import display_settings
             tokens = re.findall(r"\S+", text)
@@ -239,7 +246,7 @@ def task_word_timings(job, voice, layer, title, body, duration, directory, cance
                 report(f"动态字幕：匀速动画，按 {path.name} 每个字幕块均分词时间；不调用模型，时刻为近似值。")
             return uniform_word_timings(words,duration)
         from .caption_follow import requires_word_times, has_word_times, check_word_times
-        if requires_word_times(layer) and not has_word_times(words):
+        if not layer.get('caption_cloud_style') and requires_word_times(layer) and not has_word_times(words):
             if layer['caption_timing'] == 'auto':
                 if report:
                     report('朗读跟随：现有 SRT 是整句时间，自动继续精确逐词对齐；不修改原 SRT，不估算词时刻。')

@@ -24,12 +24,13 @@ DURATION_NOTES = {
 class CaptionProperties(QtWidgets.QWidget):
     changed = QtCore.pyqtSignal(object)
 
-    def __init__(self, parent=None, *, allow_manual_file=True):
+    def __init__(self, parent=None, *, allow_manual_file=True, allow_cloud_styles=False):
         super().__init__(parent)
         self.layer, self.loading = None, False
         self.parameter_window = None
         self.parameter_panel = None
         self.allow_manual_file = allow_manual_file
+        self.allow_cloud_styles = allow_cloud_styles
         draft = QtWidgets.QWidget(self)
         form = QtWidgets.QFormLayout(draft)
         form.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop)
@@ -48,7 +49,8 @@ class CaptionProperties(QtWidgets.QWidget):
             ("caption_source", "无 SRT 时的文案", (("任务正文", "body"),
                 ("标题＋正文", "full"), ("从人声识别（仅模型模式）", "asr"))),
             ("caption_language", "人声语言", (("斯洛伐克语 · sk", "sk"), ("英语 · en", "en"),
-                ("意大利语 · it", "it"), ("捷克语 · cs", "cs"), ("波兰语 · pl", "pl"), ("中文 · zh", "zh")))):
+                ("意大利语 · it", "it"), ("捷克语 · cs", "cs"), ("波兰语 · pl", "pl"),
+                ("中文 · zh", "zh"), ("越南语 · vi", "vi")))):
             control = Combo()
             for title, value in choices:
                 control.addItem(title, value)
@@ -381,8 +383,12 @@ class CaptionProperties(QtWidgets.QWidget):
         self.update_timing_controls()
         self.style_note.setText('播放预览可查看逐词动画。')
         self.style_note.hide()
-        self.style_note.setToolTip(description(layer))
-        self.controls['caption_preset'].setToolTip(description(layer))
+        cloud_style = layer.get('caption_cloud_style', '')
+        note = f'字幕云 {cloud_style} · 播放预览显示实际模板' if cloud_style else description(layer)
+        self.gallery_button.setText(f'样式图库… · {cloud_style}' if cloud_style else '样式图库…')
+        self.style_note.setToolTip(note)
+        self.controls['caption_preset'].setToolTip(note)
+        self.effects_editor.setEnabled(not cloud_style)
 
     def update_display_controls(self):
         if not self.layer: return
@@ -457,9 +463,15 @@ class CaptionProperties(QtWidgets.QWidget):
     def choose_gallery(self):
         if not self.layer: return
         from .caption_gallery import CaptionGallery
-        dialog = CaptionGallery(self.layer["caption_preset"], self)
+        cloud = self.layer.get('caption_cloud_style', '') if self.allow_cloud_styles else None
+        dialog = CaptionGallery(self.layer['caption_preset'], self, cloud_style=cloud)
         try:
             if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+                if dialog.selected_cloud:
+                    updated = {**copy.deepcopy(self.layer), 'caption_cloud_style': dialog.selected_cloud}
+                    self.set_layer(updated)
+                    self.changed.emit(updated)
+                    return
                 combo = self.controls["caption_preset"]
                 index = combo.findData(dialog.selected)
                 if index == combo.currentIndex() and index >= 0:
@@ -577,7 +589,9 @@ def caption_property_panel(services=None, *, mode='batch'):
         panel.add_source()
     panel.add_geometry()
     add_text_properties(panel)
-    panel.caption_properties = panel.add_bound('caption', '', CaptionProperties(allow_manual_file=mode not in {'node_caption','variant'}), patch=patch, section=False)
+    panel.caption_properties = panel.add_bound('caption', '', CaptionProperties(
+        allow_manual_file=mode not in {'node_caption','variant'}, allow_cloud_styles=mode in {'batch', 'variant'}),
+        patch=patch, section=False)
     panel.sections.update(panel.caption_properties.sections.sections)
     typography=panel.caption_properties.typography_widget
     panel.caption_properties.layout().removeWidget(typography)

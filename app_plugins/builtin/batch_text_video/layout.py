@@ -177,7 +177,9 @@ def render_overlay(title, body, width, height, settings, image_cache=None, *, al
     custom = [layer for layer in layers if layer["kind"] != "image" and "font_min" in layer and layer["enabled"] and layer["opacity"]]
     if (not title.strip() and not body.strip() and not any(layer["text"].strip() for layer in custom)
             and not enabled.intersection({'image', 'audio_visualizer'})):
-        if allow_empty or settings.get('_still_background') or "node_effect" in enabled:
+        has_cloud_caption = any(layer['enabled'] and layer['opacity'] and layer.get('caption_cloud_style')
+                                for layer in layers)
+        if allow_empty or settings.get('_still_background') or 'node_effect' in enabled or has_cloud_caption:
             return compose_layers({}, [], width, height, settings["darkness"], image_cache,
                 settings.get("background_tint_color", "#000000"), settings.get("background_tint_strength", 0)), {
                     "title_size": 0, "body_size": 0, "component_sizes": {}}

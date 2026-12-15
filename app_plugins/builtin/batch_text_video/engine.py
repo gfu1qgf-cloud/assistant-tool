@@ -668,16 +668,28 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
                 continue
             if kind == 'timed_image':
                 value, display_layers[index] = value
-            path = temporary / f"layer-{index}.{'ass' if kind == 'caption' else 'png'}"
             if kind == "caption":
                 display_layers[index] = value
                 stage(progress, '准备字幕')
+                cloud_code = value.get('caption_cloud_style')
+                if cloud_code:
+                    from .cloud_subtitles import CloudInput, load_client, write_words
+                    client = load_client()
                 words = task_word_timings(job,voice_path,value,job["title"],job["body"],duration,directory,cancel,report)
                 stage(progress, '生成字幕')
-                from .caption_ass_stream import checking
-                with checking(cancel):write_caption_ass(path, words, value, width, height, duration)
-                prepared.append((kind, (path, value)))
+                if cloud_code:
+                    path = temporary / f'layer-{index}.srt'
+                    write_words(path, words)
+                    stream_duration = min(duration, preview_limit) if preview_limit is not None else duration
+                    prepared.append(('cloud_caption', CloudInput(client, cloud_code, path,
+                        encoded_width, encoded_height, source_fps(media), duration, stream_duration)))
+                else:
+                    path = temporary / f'layer-{index}.ass'
+                    from .caption_ass_stream import checking
+                    with checking(cancel):write_caption_ass(path, words, value, width, height, duration)
+                    prepared.append((kind, (path, value)))
                 continue
+            path = temporary / f'layer-{index}.png'
             x = y = 0
             if not (still or empty or preview):
                 value, x, y = _compact_video_overlay(value)
@@ -780,6 +792,10 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
                 from .caption_clip import append_caption
                 next_index+=append_caption(args,filters,background,label,path,caption_layer,
                     width,height,duration,source_fps(media),next_index)
+            elif kind == 'cloud_caption':
+                from .cloud_subtitles import append_overlay
+                next_index += append_overlay(args, filters, path, next_index, background, label,
+                    control, width, height, duration)
             elif kind == 'node_effect':
                 info = {'duration': duration, 'audio': False, 'video': {**media['video'],
                     'width': width, 'height': height, 'display_width': width, 'display_height': height,
@@ -886,6 +902,8 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
             sequence_plan.extend(copy.deepcopy(node_effects.sequence_plan))
         from .prepared_export import PreparedExport
         from .caption_resources import memory_for_directory
+        caption_memory = memory_for_directory(temporary) + sum(
+            value.memory_bytes() for kind, value in prepared if kind == 'cloud_caption')
         if reserve_assignment is None:
             assignment = assignment_for(music)
         else:
@@ -897,7 +915,7 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
             cwd=temporary if effects else None, timings={'prepare_seconds': time.monotonic()-started},
             quality=settings['export_quality'], render_scope='' if preview else file_identity(Path(directory)/'state.json'),
             source_paths=tuple(inputs), requested_output=requested_output, assignment=assignment,
-            caption_memory_bytes=memory_for_directory(temporary), render_config=config,
+            caption_memory_bytes=caption_memory, render_config=config,
             association_updates=discovered['proposal'], encoder_choices=encoders)
 
 

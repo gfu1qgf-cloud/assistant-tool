@@ -23,11 +23,13 @@ def sample(preset, width=440, height=248):
     return canvas
 
 class CaptionGallery(QtWidgets.QDialog):
-    def __init__(self, selected="pop", parent=None):
+    def __init__(self, selected="pop", parent=None, *, cloud_style=None):
         super().__init__(parent)
         self.setWindowTitle("字幕样式 · 点击预览图选择")
         self.resize(850, 650)
         self.selected = selected
+        self.cloud_style = cloud_style
+        self.selected_cloud = ''
         layout = QtWidgets.QVBoxLayout(self)
         self.search = QtWidgets.QLineEdit()
         self.search.setPlaceholderText("搜索样式名称")
@@ -56,6 +58,9 @@ class CaptionGallery(QtWidgets.QDialog):
         layout.addWidget(self.list, 1)
         layout.addWidget(QtWidgets.QLabel("本机渲染的样式示意图；真实人声时机及动画请用播放预览核对。"))
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        if cloud_style is not None:
+            cloud = buttons.addButton('字幕云样式…', QtWidgets.QDialogButtonBox.ButtonRole.ActionRole)
+            cloud.clicked.connect(self.choose_cloud)
         buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self.pending = []
@@ -72,6 +77,22 @@ class CaptionGallery(QtWidgets.QDialog):
         self.timer.timeout.connect(self.load_next)
         self.list.verticalScrollBar().valueChanged.connect(self.schedule)
         self.timer.start(0)
+
+    def choose_cloud(self):
+        from .cloud_subtitles import load_client
+        from .cloud_subtitle_gallery import CloudSubtitleGallery
+        try:
+            client = load_client()
+        except ValueError as error:
+            QtWidgets.QMessageBox.warning(self, '字幕云样式', str(error))
+            return
+        window = CloudSubtitleGallery(client, self.cloud_style, self)
+        try:
+            if window.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+                self.selected_cloud = window.selected
+                super().accept()
+        finally:
+            window.deleteLater()
     def schedule(self,*_args):
         if hasattr(self,'timer') and self.pending:self.timer.start(0)
     def resizeEvent(self,event):
