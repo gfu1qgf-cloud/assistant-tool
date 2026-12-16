@@ -51,7 +51,7 @@ class NativeSubtitleCloudTests(unittest.TestCase):
 
     def test_native_gallery_and_qt_ass_render_without_any_child_process(self):
         from app_plugins.builtin.batch_text_video.cloud_subtitle_gallery import CloudSubtitleGallery
-        with tempfile.TemporaryDirectory() as directory, patch.object(subprocess, 'Popen',
+        with tempfile.TemporaryDirectory() as directory, patch.object(CloudSubtitleGallery, 'refresh_catalog'), patch.object(subprocess, 'Popen',
                 side_effect=AssertionError('Native catalogue and subtitle rendering must be process-free')):
             picker = CaptionGallery(cloud_style='S-1046')
             picker.close()

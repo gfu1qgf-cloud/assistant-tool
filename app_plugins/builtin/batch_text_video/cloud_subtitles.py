@@ -301,6 +301,8 @@ def catalog():
     result = {normalize_code(row['id']): row for row in records}
     if len(result) != len(records) or '' in result:
         raise ValueError('原生字幕样式目录有重复或无效编号。')
+    from .cloud_subtitle_sync import additions
+    result = {**additions(), **result}
     return result
 
 

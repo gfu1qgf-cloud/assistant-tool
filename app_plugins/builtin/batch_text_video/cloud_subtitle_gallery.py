@@ -4,6 +4,25 @@ from qt_compat import QtCore, QtGui, QtWidgets
 from .cloud_subtitles import CATEGORIES, apply_template, catalog
 
 
+class _RefreshSignals(QtCore.QObject):
+    finished = QtCore.Signal(str)
+
+
+class _Refresh(QtCore.QRunnable):
+    def __init__(self, force):
+        super().__init__()
+        self.force, self.signals = force, _RefreshSignals()
+
+    def run(self):
+        from .cloud_subtitle_sync import refresh
+        try:
+            refresh(force=self.force)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+            self.signals.finished.emit(str(error))
+        else:
+            self.signals.finished.emit('')
+
+
 class CloudSubtitleGallery(QtWidgets.QDialog):
     def __init__(self, selected='', parent=None):
         super().__init__(parent)
@@ -16,8 +35,10 @@ class CloudSubtitleGallery(QtWidgets.QDialog):
         self.search = QtWidgets.QLineEdit(placeholderText='搜索名称或编号')
         self.category = QtWidgets.QComboBox()
         self.category.addItems(['全部样式', *CATEGORIES])
+        self.refresh_button = QtWidgets.QPushButton('刷新')
         toolbar.addWidget(self.search, 1)
         toolbar.addWidget(self.category)
+        toolbar.addWidget(self.refresh_button)
         layout.addLayout(toolbar)
 
         body = QtWidgets.QHBoxLayout()
@@ -47,9 +68,28 @@ class CloudSubtitleGallery(QtWidgets.QDialog):
         self.list.currentItemChanged.connect(self.update_selection)
         self.list.itemDoubleClicked.connect(self.accept)
         self.preview_button.clicked.connect(self.load_preview)
+        self.refresh_button.clicked.connect(lambda: self.refresh_catalog(True))
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         self.filter()
+        QtCore.QTimer.singleShot(0, self.refresh_catalog)
+
+    def refresh_catalog(self, force=False):
+        if self.refresh_button.isEnabled():
+            self.refresh_button.setEnabled(False)
+            worker = _Refresh(force)
+            worker.signals.finished.connect(self.refresh_finished, QtCore.Qt.ConnectionType.QueuedConnection)
+            QtCore.QThreadPool.globalInstance().start(worker)
+
+    @QtCore.Slot(str)
+    def refresh_finished(self, error):
+        self.refresh_button.setEnabled(True)
+        self.refresh_button.setToolTip(error)
+        if not error:
+            rows = catalog()
+            if rows != self.rows:
+                self.rows = rows
+                self.filter()
 
     def current_code(self):
         item = self.list.currentItem()
