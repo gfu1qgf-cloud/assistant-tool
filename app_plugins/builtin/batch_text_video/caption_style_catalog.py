@@ -243,6 +243,9 @@ STYLE_DEFAULTS = {'font_family': 'Arimo',
  'box_brush_solid': 100,
  'typewriter_reveal_type': 'word'}
 
+STYLE_DEFAULTS.update(row_palette=[], row_glow=[], row_scales=[], ornament_enabled=False,
+    ornament_kind='glints', ornament_size=18., ornament_density=10, ornament_color='#F6D682', ornament_opacity=70.)
+
 PRESETS = {'焦糖橙_黄高亮': {'karaoke_highlight': True,
              'use_box': True,
              'box_adaptive_width': True,

@@ -384,11 +384,10 @@ class CaptionProperties(QtWidgets.QWidget):
         self.style_note.setText('播放预览可查看逐词动画。')
         self.style_note.hide()
         cloud_style = layer.get('caption_cloud_style', '')
-        note = f'字幕云 {cloud_style} · 播放预览显示实际模板' if cloud_style else description(layer)
+        note = f'字幕云 {cloud_style} · 原生参数' if cloud_style else description(layer)
         self.gallery_button.setText(f'样式图库… · {cloud_style}' if cloud_style else '样式图库…')
         self.style_note.setToolTip(note)
         self.controls['caption_preset'].setToolTip(note)
-        self.effects_editor.setEnabled(not cloud_style)
 
     def update_display_controls(self):
         if not self.layer: return
@@ -468,9 +467,10 @@ class CaptionProperties(QtWidgets.QWidget):
         try:
             if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
                 if dialog.selected_cloud:
-                    updated = {**copy.deepcopy(self.layer), 'caption_cloud_style': dialog.selected_cloud}
+                    from .cloud_subtitles import apply_template, catalog
+                    updated = apply_template(self.layer, catalog()[dialog.selected_cloud])
                     self.set_layer(updated)
-                    self.changed.emit(updated)
+                    self.changed.emit({**copy.deepcopy(updated), '_caption_style_apply': True})
                     return
                 combo = self.controls["caption_preset"]
                 index = combo.findData(dialog.selected)

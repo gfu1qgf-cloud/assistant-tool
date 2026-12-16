@@ -31,6 +31,8 @@ EFFECT_LABELS = {
     'ambient_glow_enabled':'环境柔光', 'ambient_glow_color':'环境光颜色', 'ambient_glow_radius':'环境光范围',
     'ambient_glow_opacity':'环境光强度（0–1）', 'ambient_lighting_enabled':'环境明暗',
     'ambient_dark_color':'环境暗部颜色', 'ambient_dark_opacity':'环境暗部强度（0–1）',
+    'ornament_enabled':'字幕装饰', 'ornament_color':'装饰颜色', 'ornament_size':'装饰大小',
+    'ornament_density':'装饰数量', 'ornament_opacity':'装饰不透明度 %',
     'only_show_active_word':'只显示正在读的词', 'scrolling_mode':'歌词上下文',
     'scrolling_visible_lines':'上下文行数', 'scrolling_opacity_context':'上下文透明度（0–1）',
     'scatter_seed':'布局随机种子', 'scatter_min_rotate':'最小旋转角度', 'scatter_max_rotate':'最大旋转角度',

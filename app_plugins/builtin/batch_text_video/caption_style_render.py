@@ -48,6 +48,8 @@ def groups_and_events(words, layer, width, height, duration):
     box = box.intersected(QtCore.QRectF(0,0,width,height))
     halo = max(layer['outline_width']+3*layer.get('outline_blur',0)+2, layer['padding'], style['high_padding'] if style['dynamic_box'] else 0,
         shadow_extent(layer), depth_margin(layer, style))*scale
+    if layer.get('caption_cloud_native'):
+        halo = min(halo, min(box.width(), box.height())*.20)
     box.adjust(halo,halo,-halo,-halo)
     if box.width() <= 1 or box.height() <= 1:
         raise TextDoesNotFit(layer['name']+'：字幕框没有足够空间。')
@@ -94,6 +96,10 @@ def groups_and_events(words, layer, width, height, duration):
                 (style['scatter_min_scale'],style['scatter_max_scale']))
             random_sizes = [layer['font_max']*size_between(rng,lo,hi,contrast) for word in group]
         per_line = layer['caption_per_line']
+        row_scales = style['row_scales']
+        if row_scales:
+            random_sizes = [size * row_scales[(wi // per_line) % len(row_scales)]
+                            for wi, size in enumerate(random_sizes)]
         def measure(fraction):
             glyphs, lines, gap = layout_glyphs(group, layer, random_sizes, scale, fraction,
                 available_width=box.width(), per_line=per_line, peak=layout_peak, edge_peak=peak, native=True, keyword_style=style,
@@ -204,6 +210,9 @@ def make_primitives(words, layer, width, height, duration):
     def background(path,x,y,start,end,color,opacity,blur=0,**options):
         add(path,x,y,start,end,color,opacity,**{'z':-5,'blur':blur,**options})
     begin,end = min(event['start'] for event in events),max(event['end'] for event in events)
+    if style['ornament_enabled']:
+        from .caption_native_decor import append as append_ornament
+        append_ornament(add, viewport, begin, end, style, scale, layer['caption_seed'])
     if style['global_mask_enabled']:
         background(rectangle(width,height),0,0,begin,end,
             style['global_mask_color'],style['global_mask_opacity'],z=-20)
@@ -320,6 +329,12 @@ def make_primitives(words, layer, width, height, duration):
             add_highlight_box(background,event,style,scale,bg_options)
         base_color=(style['color_text'] if style['text_gradient_enabled'] and not layer.get('caption_group_colors')
                     else group_palette[event['index']//layer['caption_words'] if following else event['group']])
+        if style['row_palette'] and not layer.get('caption_group_colors'):
+            base_color = style['row_palette'][event['line'] % len(style['row_palette'])]
+        if style['row_glow']:
+            glow = style['row_glow'][event['line'] % len(style['row_glow'])]
+            add(path, x, y, start, stop, glow, base_opacity*.58, z=-2, blur=max(1., 10*scale),
+                border=4*scale, border_color=glow, glyph_effect=True, **options)
         segments=active_segments(start,stop,event,base_color,style,context=context)
         if following:
             # Constant-alpha ASS rows and Qt preview use exactly the same

@@ -79,14 +79,12 @@ class CaptionGallery(QtWidgets.QDialog):
         self.timer.start(0)
 
     def choose_cloud(self):
-        from .cloud_subtitles import load_client
         from .cloud_subtitle_gallery import CloudSubtitleGallery
         try:
-            client = load_client()
-        except ValueError as error:
+            window = CloudSubtitleGallery(self.cloud_style, self)
+        except (OSError, ValueError) as error:
             QtWidgets.QMessageBox.warning(self, '字幕云样式', str(error))
             return
-        window = CloudSubtitleGallery(client, self.cloud_style, self)
         try:
             if window.exec() == QtWidgets.QDialog.DialogCode.Accepted:
                 self.selected_cloud = window.selected

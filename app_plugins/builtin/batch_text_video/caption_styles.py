@@ -181,6 +181,18 @@ def effects(layer, *, include_common=True):
             raise ValueError('字幕透明度应为0–255：'+key)
     if len(colors(style['text_depth_color'])) != 1:
         raise ValueError('文字厚度的侧面请选择一个颜色。')
+    for field in ('row_palette', 'row_glow'):
+        if not isinstance(style[field], list):
+            raise ValueError('分行颜色须为颜色列表。')
+        if style[field]:
+            colors(style[field])
+    if not isinstance(style['row_scales'], list) or any(type(value) not in (int, float) or
+            not .3 <= value <= 2.5 for value in style['row_scales']):
+        raise ValueError('分行字号倍率应为0.3–2.5倍。')
+    from .caption_native_decor import KINDS
+    if (style['ornament_kind'] not in KINDS or not 1 <= style['ornament_density'] <= 32
+            or not 0 <= style['ornament_size'] <= 100 or not 0 <= style['ornament_opacity'] <= 100):
+        raise ValueError('字幕装饰类型、数量、大小或透明度无效。')
     from .caption_effect_controls import number_range
     for key in ('text_depth_size', 'text_depth_angle', 'text_depth_opacity'):
         low, high, _decimals = number_range(key)
@@ -218,6 +230,7 @@ def apply_style(layer, preset, *, reset_layout=False):
         result.update({key:copy.deepcopy(defaults[key]) for key in LAYOUT_KEYS})
     result['caption_preset'] = preset
     result['caption_cloud_style'] = ''
+    result['caption_cloud_native'] = False
     result['caption_effects'] = {}  # Reset previous style's effects, not timing/source.
     result['caption_effects_version'] = 0
     result['caption_random_size'] = False
@@ -229,6 +242,15 @@ def apply_style(layer, preset, *, reset_layout=False):
     if not is_catalog(result):
         return preserve_content(freeze_effect_parameters(result),layer)
     style = effects(result,include_common=False)
+    apply_appearance(result, style, reset_layout=reset_layout)
+    if preset in CUSTOM_PRESETS:
+        values=copy.deepcopy(CUSTOM_PRESETS[preset]['layer'])
+        result.update({key:value for key,value in values.items() if reset_layout or key not in LAYOUT_KEYS})
+    return preserve_content(freeze_effect_parameters(result),layer)
+
+
+def apply_appearance(result, style, *, reset_layout):
+    """Give imported and built-in styles the same editable component fields."""
     random_sizes = {'word_pop_random', 'word_pop_random_pulse', 'word_random_position', 'scatter_pop'}
     if style['anim_in_type'] in random_sizes or style['block_typography_enabled']:
         result['caption_random_size'] = True
@@ -264,11 +286,7 @@ def apply_style(layer, preset, *, reset_layout=False):
         result['font_min']=12
     if style['block_typography_enabled']:
         result['line_spacing']=1.2
-    if preset in CUSTOM_PRESETS:
-        values=copy.deepcopy(CUSTOM_PRESETS[preset]['layer'])
-        result.update({key:value for key,value in values.items() if reset_layout or key not in LAYOUT_KEYS})
     result['caption_appearance_version']=2
-    return preserve_content(freeze_effect_parameters(result),layer)
 
 
 def description(layer):
