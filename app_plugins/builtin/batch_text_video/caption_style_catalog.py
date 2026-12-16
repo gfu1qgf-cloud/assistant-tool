@@ -245,6 +245,7 @@ STYLE_DEFAULTS = {'font_family': 'Arimo',
 
 STYLE_DEFAULTS.update(row_palette=[], row_glow=[], row_scales=[], ornament_enabled=False,
     ornament_kind='glints', ornament_size=18., ornament_density=10, ornament_color='#F6D682', ornament_opacity=70.)
+STYLE_DEFAULTS.update(wipe_enabled=False, wipe_duration=.30, wipe_direction='ltr')
 
 PRESETS = {'焦糖橙_黄高亮': {'karaoke_highlight': True,
              'use_box': True,

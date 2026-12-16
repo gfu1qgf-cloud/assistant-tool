@@ -12,6 +12,7 @@ import random
 from itertools import groupby
 from qt_compat import QtCore, QtGui
 from .caption_styles import colors, effects
+from .caption_wipe import clip_at as mask_at, intersect as intersect_clips
 from .caption_random import size_between, contrast_unit, size_contrast
 from .shadow_render import shadow_extent, paint_blurred
 from .word_spacing import glyph_rows, glyph_row_width, glyph_row_inset, natural_space
@@ -200,6 +201,16 @@ def make_primitives(words, layer, width, height, duration):
     clip = (clip_box.left(),clip_box.top(),clip_box.right(),clip_box.bottom())
     primitives = []
     group_palette=group_colors(layer,math.ceil(len(events)/layer['caption_words']) if following else len(groups),words)
+    wipes = {}
+    if style['wipe_enabled'] and style['wipe_duration']:
+        padding = max(style['box_padding_x'], layer['outline_width']+shadow_extent(layer)+4)*scale
+        for index, group in enumerate(groups):
+            bounds = viewport if style['use_box'] and not style['box_adaptive_width'] else group['bounds']
+            start = group['start']
+            length = min(style['wipe_duration'], (group['end']-start)*.75)
+            if length > .005:
+                wipes[index] = (max(0., bounds.left()-padding), min(float(width), bounds.right()+padding),
+                                start, start+length, style['wipe_direction'] == 'rtl')
     def add(path,x,y,start,end,color,opacity=1,**options):
         if end-start < .005 or opacity <= 0: return
         bounds = path.boundingRect()
@@ -243,7 +254,7 @@ def make_primitives(words, layer, width, height, duration):
             'floating_period':style['floating_period'],'bounce':style['char_bounce_height']*scale,
             'max_blur':style['blur_sharp_max']*scale,'rotation':event['rotation']}
     if style['use_box'] and mode not in {'scatter_pop','word_random_position'}:
-        for group in groups:
+        for index, group in enumerate(groups):
             bounds = QtCore.QRectF(group['bounds'])
             bounds.adjust(-style['box_padding_x']*scale,-style['box_padding_y']*scale,
                           style['box_padding_x']*scale,style['box_padding_y']*scale)
@@ -253,11 +264,11 @@ def make_primitives(words, layer, width, height, duration):
             color = style['bg_gradient_colors'] if style['bg_gradient_enabled'] else layer['background_color']
             background(rectangle(bounds.width(),bounds.height(),style['box_radius']*scale),
                 bounds.x(),bounds.y(),group['start'],group['end'],color,style['opacity_bg']/255,
-                blur=style['box_blur']*scale,gradient_direction=style['bg_gradient_type'],
+                blur=style['box_blur']*scale,gradient_direction=style['bg_gradient_type'],wipe=wipes.get(index),
                 **(animation(group['events'][0],entry=mode not in REVEAL) if style['box_follow_motion'] else {}))
             if style['bg_gradient_highlight']:
                 background(rectangle(bounds.width(),bounds.height()/3,style['box_radius']*scale),
-                    bounds.x(),bounds.y(),group['start'],group['end'],'#ffffff',.08)
+                    bounds.x(),bounds.y(),group['start'],group['end'],'#ffffff',.08,wipe=wipes.get(index))
     draw_events = reveal_events(events, layer)
     from .caption_cursor import prepare_image
     cursor_image=prepare_image(layer,scale)
@@ -281,6 +292,7 @@ def make_primitives(words, layer, width, height, duration):
         if mode == 'metronome':
             options.update(motion='word_pop_random_pulse',motion_ms=min(60/style['metronome_bpm']*1000,250))
         if context: options.update(motion='none',out='none')
+        elif event['group'] in wipes: options['wipe'] = wipes[event['group']]
         path = event['_native_path']
         base_opacity = style['scrolling_opacity_context'] if context else 1
         x,y = event['x'],event['y']
@@ -525,6 +537,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 keyframes.add(motion_start+enter)
             if leave and primitive['out']!='none':
                 keyframes.add(motion_end-leave)
+            wipe = primitive.get('wipe')
+            if wipe:
+                keyframes.add(wipe[3])
             keyframes=sorted(point for point in keyframes if primitive['start']<=point<=primitive['end'])
             if motion=='floating':
                 span=motion_end-motion_start;count=max(1,math.ceil(span*8))
@@ -557,6 +572,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                                           if primitive['start']<t<primitive['end']})
             if not positional:
                 times=[primitive['start'],primitive['end']]
+            if wipe and primitive['start'] < wipe[3] < primitive['end']:
+                times = sorted(set(times) | {wipe[3]})
             drawing_scale = 4 if primitive.get('outline_path') else 1
             resource=resources.get(primitive)
             row_style='Caption'
@@ -597,19 +614,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     f'\\3c{_ass_color(primitive["border_color"])}\\3a{alpha(aa*border_opacity)}\\shad0'
                     f'\\fscx{sa*100:.3f}\\fscy{sa*100:.3f}\\blur{ba*effect_scale:.3f}\\1a{alpha(aa)}')
                 checkpoints=sorted({start,end}|{time for time in keyframes if start<time<end})
+                during_wipe = bool(wipe and start < wipe[3])
                 for color,clip in pieces:
                     def clip_at(time):
-                        fixed=primitive.get('screen_clip')
+                        fixed=mask_at(primitive,time,width,height,include_end=during_wipe) if during_wipe else primitive.get('screen_clip')
                         if clip is None:
                             return '\\clip('+','.join(str(round(v)) for v in fixed)+')' if fixed else ''
                         factor,dx,dy,_alpha,_blur=motion_at(primitive,time)
                         cx,cy=primitive['width']/2,primitive['height']/2
                         values=(x+dx+cx+(clip[0]-cx)*factor,y+dy+cy+(clip[1]-cy)*factor,
                                 x+dx+cx+(clip[2]-cx)*factor,y+dy+cy+(clip[3]-cy)*factor)
-                        if fixed:
-                            values=(max(values[0],fixed[0]),max(values[1],fixed[1]),
-                                    min(values[2],fixed[2]),min(values[3],fixed[3]))
-                            values=(values[0],values[1],max(values[0],values[2]),max(values[1],values[3]))
+                        values=intersect_clips(fixed,values)
                         rounded=[round(v) for v in values]
                         return '\\clip('+','.join(map(str,rounded))+')'
                     color_alpha = QtGui.QColor(color).alphaF()
@@ -621,14 +636,16 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                             # Do not interpolate the next word's opacity backwards.
                             fade=motion_at(primitive,max(start,end-1e-7))[3]
                         old_size,old_dx,old_dy,old_fade,old_blur=motion_at(primitive,previous)
-                        if (size,_dx,_dy,fade,blur)==(old_size,old_dx,old_dy,old_fade,old_blur):
+                        next_clip=clip_at(checkpoint)
+                        if ((size,_dx,_dy,fade,blur)==(old_size,old_dx,old_dy,old_fade,old_blur)
+                                and (not during_wipe or next_clip==clip_at(previous))):
                             previous=checkpoint
                             continue
                         begin_ms=max(0,round((previous-start)*1000));end_ms=max(1,round((checkpoint-start)*1000))
                         effect_scale = _ass_effect_scale(primitive,size)
                         outline = f'\\bord{border*effect_scale:.3f}' if border and primitive.get('glyph_effect') and size!=old_size else ''
                         tags+=(f'\\t({begin_ms},{end_ms},\\fscx{size*100:.3f}\\fscy{size*100:.3f}'
-                            f'\\blur{blur*effect_scale:.3f}{outline}\\1a{alpha(fade*color_alpha)}\\3a{alpha(fade*border_opacity)}{clip_at(checkpoint)})')
+                            f'\\blur{blur*effect_scale:.3f}{outline}\\1a{alpha(fade*color_alpha)}\\3a{alpha(fade*border_opacity)}{next_clip})')
                         previous=checkpoint
                     tags+=f'\\1c{_ass_color(color)}\\p{drawing_scale}'
                     row = f'Dialogue: {primitive["z"]},{_ass_time(start)},{_ass_time(end)},{row_style},,0,0,0,,{{{tags}}}{commands}{{\\p0}}'
@@ -676,8 +693,8 @@ def render_design(layer, width, height, *, words=None, duration=None, time=None)
                 if not visible_segment(primitive,time,time): continue
             size,dx,dy,alpha,blur = motion_at(primitive,time)
             painter.save()
-            if primitive.get('screen_clip'):
-                a,b,c,d=primitive['screen_clip']
+            if (bounds_clip := mask_at(primitive,time,width,height)) is not None:
+                a,b,c,d=bounds_clip
                 painter.setClipRect(QtCore.QRectF(a,b,c-a,d-b))
             painter.setOpacity(alpha*primitive['opacity'])  # Layer opacity applied by compose_layers.
             painter.translate(primitive['x']+dx,primitive['y']+dy)

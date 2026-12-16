@@ -15,6 +15,10 @@ CATEGORIES = ('字幕', '覆层')
 CATALOG_FILE = Path(__file__).with_name('cloud_native_catalog.json')
 _CODE = re.compile(r'(?:[SO]-[0-9]{1,9}|C-[A-Z0-9]{4,12})\Z')
 _HEX = re.compile(r'#[0-9A-Fa-f]{6}\Z')
+_SNAPSHOT_WIPES = frozenset('''S-037 S-1058 S-1070 S-124 S-154 S-171 S-266 S-269 S-273 S-275 S-276 S-284
+S-287 S-309 S-351 S-353 S-356 S-357 S-359 S-362 S-363 S-365 S-368 S-369 S-371 S-374 S-375 S-377 S-380 S-381
+S-383 S-386 S-387 S-389 S-392 S-393 S-395 S-398 S-399 S-401 S-404 S-405 S-407 S-410 S-451 S-459 S-562 S-563
+S-565 S-566 S-568 S-572 S-574 S-575 S-580 S-598 S-616 S-864 S-912'''.split())
 
 _MOTION_EQUIVALENTS = {
     'box_wipe': 'slide_up', 'feather_wipe': 'blur_sharp', 'speech_feather_wipe': 'blur_sharp',
@@ -263,6 +267,10 @@ def compile_style(row):
     if raw.get('high_gradient_enabled') and _palette(raw.get('high_gradient_colors')):
         raw['color_high'] = raw['high_gradient_colors']
     effects, reveal, motion = _native_effects(raw)
+    if raw.get('box_wipe_enabled') or motion == 'box_wipe':
+        effects.update(wipe_enabled=True, wipe_duration=_number(raw.get('anim_in_duration'), .30, 0., 5.))
+        if motion == 'box_wipe':
+            effects['anim_in_type'] = 'none'
     for target, source in (('row_palette', 'ph_line_colors'), ('row_glow', 'ph_line_glow_colors')):
         if colors := _palette(raw.get(source)):
             effects[target] = colors
@@ -313,6 +321,11 @@ def apply_template(layer, template):
     native.update(caption_cloud_style=template['id'], caption_cloud_native=True,
         caption_effects=copy.deepcopy(template['effects']), caption_effects_version=1,
         caption_group_colors=False, caption_rotation_enabled=layer.get('caption_rotation_enabled', False))
+    parameters = native['caption_effects']
+    if template['id'] in _SNAPSHOT_WIPES and 'wipe_enabled' not in parameters:
+        parameters.update(wipe_enabled=True, wipe_duration=parameters.get('anim_in_duration', .30))
+        if template.get('source_motion') == 'box_wipe':
+            parameters['anim_in_type'] = 'none'
     style = effects(native, include_common=False)
     apply_appearance(native, style, reset_layout=True)
     native.update(preset_defaults(native))

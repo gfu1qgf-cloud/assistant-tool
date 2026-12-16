@@ -155,6 +155,8 @@ def effects(layer, *, include_common=True):
             colors(value)
     if style['anim_in_type'] not in ANIMATIONS or style['anim_out_type'] not in ANIMATIONS:
         raise ValueError('字幕动画类型无效。')
+    if style['wipe_direction'] not in {'ltr', 'rtl'} or not 0 <= style['wipe_duration'] <= 5:
+        raise ValueError('横擦方向或时长无效。')
     if not 1 <= style['lzx_pop_scale'] <= 2:
         raise ValueError('柔弹峰值应为1–2倍。')
     for key in ('anim_in_duration', 'anim_out_duration', 'word_pop_random_duration',

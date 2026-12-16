@@ -3,6 +3,7 @@
 # id, title, tab, enable switch, fields, relevant entrance modes
 GROUPS = (
     ('motion','入场、退场与旋转',0,None,('anim_in_type','anim_in_duration','anim_out_type','anim_out_duration','rotation'),()),
+    ('wipe','横擦显字',0,'wipe_enabled',('wipe_direction','wipe_duration'),()),
     ('pop','回弹缩放',0,None,('pop_start','pop_peak'),('pop','scatter_pop','word_random_position','word_pop_random','word_pop_random_pulse','letter_jump')),
     ('word_pop','逐词弹入',0,None,('word_pop_random_duration',),('word_pop_random','word_random_position')),
     ('pulse','逐词回弹',0,None,('word_pop_random_pulse_min_scale','word_pop_random_pulse_max_scale','word_pop_random_pulse_duration'),('word_pop_random_pulse',)),

@@ -33,6 +33,7 @@ EFFECT_LABELS = {
     'ambient_dark_color':'环境暗部颜色', 'ambient_dark_opacity':'环境暗部强度（0–1）',
     'ornament_enabled':'字幕装饰', 'ornament_color':'装饰颜色', 'ornament_size':'装饰大小',
     'ornament_density':'装饰数量', 'ornament_opacity':'装饰不透明度 %',
+    'wipe_enabled':'横擦显字', 'wipe_direction':'横擦方向', 'wipe_duration':'横擦时长（秒）',
     'only_show_active_word':'只显示正在读的词', 'scrolling_mode':'歌词上下文',
     'scrolling_visible_lines':'上下文行数', 'scrolling_opacity_context':'上下文透明度（0–1）',
     'scatter_seed':'布局随机种子', 'scatter_min_rotate':'最小旋转角度', 'scatter_max_rotate':'最大旋转角度',
@@ -84,6 +85,11 @@ class CaptionEffectEditor(QtWidgets.QWidget):
             from .caption_keywords import MATCHES
             control = Combo()
             for title, value in MATCHES: control.addItem(title, value)
+            control.currentIndexChanged.connect(self.edit)
+        elif key == 'wipe_direction':
+            control = Combo()
+            control.addItem('从左向右', 'ltr')
+            control.addItem('从右向左', 'rtl')
             control.currentIndexChanged.connect(self.edit)
         elif key in {'anim_in_type', 'anim_out_type'}:
             control = Combo()
