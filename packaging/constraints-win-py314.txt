@@ -118,7 +118,7 @@ tokenizers==0.22.2
 torch==2.13.0
 torchaudio==2.11.0
 tqdm==4.66.3
-transformers==5.11.0
+transformers==5.25.0
 typer==0.27.2
 typing-extensions==4.16.0
 typing-inspection==0.4.4
