@@ -390,7 +390,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
         if not self.dragging and self._within_ball(point, _GLOW_RADIUS):
             files = self._incoming_files
             actions = tuple(key for key, operation in self.plugin.operations.items()
-                            if not self.busy and any(operation.matches(path) for path in files))
+                            if not self.busy and operation.matches_files(files))
             on_ball = self._on_main_ball(point)
             shortcut = self.plugin.preferred_route(files, actions) if actions and not on_ball else None
             if shortcut or on_ball or self.orbit.ball.adjusted(-4, -4, 4, 4).contains(point):
@@ -661,7 +661,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
             return
         menu = QtWidgets.QMenu(self)
         for key, operation in self.plugin.operations.items():
-            if not any(operation.matches(path) for path in paths):
+            if not operation.matches_files(paths):
                 continue
             if operation.choices:
                 submenu = menu.addMenu(operation.title)

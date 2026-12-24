@@ -13,6 +13,7 @@ from uuid import UUID
 from PIL import Image
 
 from app_plugins.builtin.quick_workbench.images import IMAGE_EXTENSIONS, run_image_split, split_image
+from app_plugins.builtin.quick_workbench.file_dedupe import EDGE_BYTES, run_file_dedupe
 from app_plugins.builtin.quick_workbench.file_wrap import run_file_wrap, wrap_file
 from app_plugins.builtin.quick_workbench.clipboard import CLIP_FILE, ClipboardHistory, clip_mime, make_clip, clip_from_mime
 from app_plugins.builtin.quick_workbench.orbit import DEFAULT_BALL_SIZE, MAX_BALL_SIZE, layout_orbit
@@ -1288,3 +1289,74 @@ class WorkbenchQtTests(unittest.TestCase):
                 self.assertTrue(area.contains(orbit.bounds))
                 for rect in orbit.choices["image_split"]:
                     self.assertFalse(rect.intersects(orbit.actions["image_split"]))
+
+    def test_dedupe_drop_only_appears_for_multiple_files_and_deletes_duplicates_in_order(self):
+        first = self.source.with_name("01_first.bin")
+        dup_a = self.source.with_name("02_dup_a.bin")
+        unique = self.source.with_name("03_unique.bin")
+        dup_b = self.source.with_name("04_dup_b.bin")
+        first.write_bytes(b"same-payload-123456")
+        dup_a.write_bytes(b"same-payload-123456")
+        unique.write_bytes(b"different-payload")
+        dup_b.write_bytes(b"same-payload-123456")
+        self.plugin.set_visible(True)
+        window = self.plugin.window
+        self.assertTrue(self._begin(QtCore.QUrl.fromLocalFile(str(first))).isAccepted())
+        self.assertNotIn("dedupe_files", window.visible_actions)
+        window._end_drag()
+        self.assertTrue(self._begin(
+            QtCore.QUrl.fromLocalFile(str(first)),
+            QtCore.QUrl.fromLocalFile(str(dup_a)),
+            QtCore.QUrl.fromLocalFile(str(unique)),
+            QtCore.QUrl.fromLocalFile(str(dup_b)),
+        ).isAccepted())
+        self.assertIn("dedupe_files", window.visible_actions)
+        self.assertFalse(window.orbit.choices["dedupe_files"])
+        chip = window.orbit.actions["dedupe_files"].center()
+        self.assertTrue(self._send(QtGui.QDragMoveEvent, chip).isAccepted())
+        self.assertTrue(dup_a.exists() and dup_b.exists())
+        event = self._send(QtGui.QDropEvent, chip)
+        self.assertTrue(event.isAccepted())
+        self._settle()
+        self.assertTrue(first.exists())
+        self.assertTrue(unique.exists())
+        self.assertFalse(dup_a.exists())
+        self.assertFalse(dup_b.exists())
+        self.assertEqual(window._brief, "已删 2 个重复")
+        self.assertEqual(window.paths, [str(first), str(unique)])
+
+    def test_dedupe_checks_size_and_head_tail_hash_for_large_files(self):
+        head = b"H" * EDGE_BYTES
+        tail = b"T" * EDGE_BYTES
+        middle_a = b"A" * 1024
+        middle_b = b"B" * 1024
+        base = self.source.with_name("large_base.dat")
+        same_edges = self.source.with_name("large_same_edges.dat")
+        diff_tail = self.source.with_name("large_diff_tail.dat")
+        diff_head = self.source.with_name("large_diff_head.dat")
+        base.write_bytes(head + middle_a + tail)
+        same_edges.write_bytes(head + middle_b + tail)
+        diff_tail.write_bytes(head + middle_a + (b"T" * (EDGE_BYTES - 1) + b"X"))
+        diff_head.write_bytes((b"X" + b"H" * (EDGE_BYTES - 1)) + middle_a + tail)
+        ctx = TaskRunContext(threading.Event(), lambda *_: None, lambda *_: None)
+        result = run_file_dedupe({"files": [str(base), str(same_edges), str(diff_tail), str(diff_head)]}, ctx)
+        self.assertEqual(result["completed"], 1)
+        self.assertEqual(result["deleted"], [str(same_edges)])
+        self.assertTrue(base.exists())
+        self.assertFalse(same_edges.exists())
+        self.assertTrue(diff_tail.exists())
+        self.assertTrue(diff_head.exists())
+
+    def test_dedupe_ignores_same_path_twice_and_reports_no_duplicates(self):
+        first = self.source.with_name("only_one.dat")
+        second = self.source.with_name("other_one.dat")
+        first.write_bytes(b"alpha")
+        second.write_bytes(b"beta!")
+        ctx = TaskRunContext(threading.Event(), lambda *_: None, lambda *_: None)
+        same_result = run_file_dedupe({"files": [str(first), str(first).upper()]}, ctx)
+        self.assertTrue(first.exists())
+        self.assertEqual(same_result["completed"], 0)
+        diff_result = run_file_dedupe({"files": [str(first), str(second)]}, ctx)
+        self.assertTrue(first.exists() and second.exists())
+        self.assertEqual(diff_result["completed"], 0)
+        self.assertEqual(diff_result["brief"], "无重复文件")

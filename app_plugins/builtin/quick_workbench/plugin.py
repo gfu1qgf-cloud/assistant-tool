@@ -34,9 +34,14 @@ class FileOperation:
     glyph: str = ""
     animate_cut: bool = False
     kind: str = "media"
+    min_files: int = 1
 
     def matches(self, path):
         return self.extensions is None or Path(path).suffix.casefold() in self.extensions
+
+    def matches_files(self, files):
+        matched = [path for path in files if self.matches(path)]
+        return len(matched) >= self.min_files
 
 
 def _settings(config):
@@ -152,6 +157,7 @@ class QuickWorkbenchPlugin:
     required_api_version = 1
 
     def __init__(self):
+        from .file_dedupe import run_file_dedupe
         from .file_wrap import run_file_wrap
         from .images import IMAGE_EXTENSIONS, run_image_split
         from .video_frames import VIDEO_EXTENSIONS, run_video_first_frames
@@ -193,6 +199,10 @@ class QuickWorkbenchPlugin:
         self.register_operation(FileOperation(
             "wrap_files", "封装文件", "在原位置为每个文件新建同名文件夹并移入；不覆盖已有文件夹。",
             None, run_file_wrap, "封装到同名文件夹", kind="io",
+        ))
+        self.register_operation(FileOperation(
+            "dedupe_files", "文件去重", "按文件大小与首尾哈希比对，按顺序保留首个文件并直接删除重复文件。",
+            None, run_file_dedupe, "删除重复文件", kind="io", min_files=2,
         ))
 
     def register_operation(self, operation):
@@ -289,7 +299,7 @@ class QuickWorkbenchPlugin:
         if kind is None:
             return None
         allowed = {(key, index) for key in actions for index in range(max(1, len(self.operations[key].choices)))
-                   if all(self.operations[key].matches(path) for path in files)}
+                   if self.operations[key].matches_files(files) and all(self.operations[key].matches(path) for path in files)}
         return self.history.preferred(kind, allowed)
 
     def _learn_route(self, result):
@@ -396,7 +406,7 @@ class QuickWorkbenchPlugin:
             return False
         operation = self.operations[key]
         paths = [path for path in files if operation.matches(path)]
-        if not paths:
+        if len(paths) < operation.min_files:
             return False
         selected = operation.choices[choice][1] if operation.choices else {}
         try:
