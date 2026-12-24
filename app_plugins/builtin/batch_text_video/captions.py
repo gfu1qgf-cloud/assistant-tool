@@ -631,6 +631,9 @@ def static_planes(title, body, width, height, settings, image_cache, *, text_ras
                  "background_tint_strength": settings.get("background_tint_strength",0) if first else 0},
                 image_cache, allow_empty=True, text_rasters=text_rasters)
         else:
+            if not settings.get("darkness") and not settings.get("background_tint_strength", 0):
+                group, first = [], False
+                return
             image = compose_layers({}, [], width, height, settings["darkness"], image_cache,
                 settings.get("background_tint_color", "#000000"), settings.get("background_tint_strength", 0))
         result.append(('timed_image', (image, timing_layer)) if timing_layer else ("image", image))

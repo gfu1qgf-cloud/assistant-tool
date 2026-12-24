@@ -685,7 +685,7 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
             x = y = 0
             if not (still or empty or preview):
                 value, x, y = _compact_video_overlay(value)
-            if not value.save(str(path), "PNG"):
+            if not value.save(str(path), "PNG", 95):
                 raise RuntimeError("文字图层保存失败。")
             prepared.append((kind, (path, x, y)))
         if reserve_assignment is None:

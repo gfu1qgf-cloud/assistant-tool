@@ -140,11 +140,19 @@ def _prepare_cycle_cached(source, cache, target, ffmpeg, ffprobe, width, height,
     with data_io.TemporaryDirectory(dir=cache, prefix="cycle-") as folder:
         script, output = Path(folder)/"cycle.filter", Path(folder)/"cycle.mp4"
         data_file(script).write_text(";\n".join(graph), "utf-8")
-        _run([ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
-              *filter_thread_args(current_encoding_workers()), "-i", source, "-i", source, "-i", source,
-              filter_file_option(ffmpeg), str(script), "-map", "[out]", "-an", "-c:v", "libx264",
-              "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", *sdr_output_args(), str(output)], cancel,
-             timeout=max(600, end*60))
+        from model.MediaEncoding import run_nvenc_encode, video_encoding_args, video_pixel_format
+        use_hw = settings.get("video_encoder") in {"nvenc", "auto", "hybrid"}
+
+        def _encode_cycle(use_nvenc):
+            enc = "nvenc" if use_nvenc else "cpu"
+            _run([ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+                  *filter_thread_args(current_encoding_workers()), "-i", source, "-i", source, "-i", source,
+                  filter_file_option(ffmpeg), str(script), "-map", "[out]", "-an",
+                  *video_encoding_args(enc, cache=True), "-pix_fmt", video_pixel_format(enc),
+                  *sdr_output_args(), str(output)], cancel,
+                 timeout=max(600, end*60))
+
+        run_nvenc_encode(ffmpeg, _encode_cycle, codec="h264" if use_hw else None, cancel=cancel, report=report)
         duration = probe(output, ffprobe)["duration"]
         if abs(duration - (end-fade)) > 2/float(fps):
             raise RuntimeError("叠化循环时长异常，未继续导出。")
