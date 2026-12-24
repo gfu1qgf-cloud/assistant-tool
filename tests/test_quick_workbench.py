@@ -447,10 +447,11 @@ class ClipboardHistoryTests(unittest.TestCase):
                 first, second = route.points[1:]
                 self.assertLess(min(abs(first.x() - second.x()), abs(first.y() - second.y())), 1e-6)
         new = make_clip("text", "new")
-        next_rects, _, updated = satellite_layout(anchor, area, 72, [new, *items[2:], items[0]], slots)
-        for item in [*items[2:], items[0]]:
-            self.assertEqual(rects[item.key], next_rects[item.key])
-        self.assertEqual(updated[new.key], slots[items[1].key])
+        ordered = [new, *items[2:], items[0]]
+        next_rects, _, updated = satellite_layout(anchor, area, 72, ordered, slots)
+        self.assertEqual(updated[new.key], 0)
+        ys = [next_rects[item.key].center().y() for item in ordered]
+        self.assertEqual(ys, sorted(ys))
 
     def test_satellite_fan_mirrors_inward_on_multi_monitor_and_small_work_areas(self):
         items = [make_clip("text", str(i)) for i in range(18)]
@@ -472,16 +473,18 @@ class ClipboardHistoryTests(unittest.TestCase):
                                 self.assertTrue(all(direction * (point.x() - x) > 0 for point in route.points))
                                 self.assertEqual(route.points[-2].y(), route.points[-1].y())
 
-    def test_fan_keeps_existing_geometry_when_the_number_of_items_changes(self):
+    def test_fan_keeps_newest_first_top_to_bottom_order_when_items_change(self):
         area = QtCore.QRect(0, 0, 1280, 790)
         anchor = area.center()
         items = [make_clip("text", str(i)) for i in range(12)]
-        first_rects, routes, assigned = satellite_layout(anchor, area, 72, items[:4])
-        more_rects, more_routes, _ = satellite_layout(anchor, area, 72, items[::-1], assigned)
+        first_rects, _, assigned = satellite_layout(anchor, area, 72, items[:4])
+        self.assertEqual([assigned[item.key] for item in items[:4]], [0, 1, 2, 3])
+        reversed_items = items[::-1]
+        more_rects, _, more_assigned = satellite_layout(anchor, area, 72, reversed_items, assigned)
         self.assertEqual(len(more_rects), len(items))
-        for item in items[:4]:
-            self.assertEqual(first_rects[item.key], more_rects[item.key])
-            self.assertEqual(routes[item.key], more_routes[item.key])
+        self.assertEqual([more_assigned[item.key] for item in reversed_items], list(range(len(items))))
+        ys = [more_rects[item.key].center().y() for item in reversed_items]
+        self.assertEqual(ys, sorted(ys))
 
     def test_dashboard_opens_to_right_when_possible_and_stays_within_screen(self):
         area = QtCore.QRect(-1920, 0, 1920, 1000)

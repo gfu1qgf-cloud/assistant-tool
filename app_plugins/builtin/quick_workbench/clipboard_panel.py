@@ -41,22 +41,40 @@ class ClipboardPanel(QtWidgets.QFrame):
         self.setObjectName("clipDashboard")
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_StyledBackground)
         self.setStyleSheet("""
-        #clipDashboard { background: #111D30; border: 1px solid #506D91; border-radius: 9px; }
-        #clipTitle { color:#B6E7FF; font-weight:600; }
-        #clipDetail { color:#879DB8; font-size:11px; }
-        #taskCaption { color:#8FF0F9; font-weight:600; }
-        #taskDetail { color:#B6CDE4; font-size:11px; }
-        #clipRow { background:#1A2B43; border-radius:5px; }
-        #clipCopy { color:#DAE9FA; text-align:left; border:none; padding:3px; }
-        #clipCopy:hover { color:white; background:#2B4A63; border-radius:3px; }
-        #clipDelete, #clipLock { color:#9EB6D0; border:none; padding:2px; border-radius:3px; }
-        #clipDelete:hover { color:#FFD1D3; background:#583644; }
-        #clipLock[locked="true"] { color:#FFD883; }
-        #clipLock:hover { background:#314A64; }
+        #clipDashboard {
+            background: rgba(20, 24, 33, 242);
+            border: 1px solid rgba(255, 255, 255, 38);
+            border-radius: 12px;
+        }
+        #clipTitle { color: #F8FAFC; font-size: 13px; font-weight: 600; }
+        #clipDetail { color: #94A3B8; font-size: 11px; }
+        #taskCaption {
+            color: #7DD3FC; font-size: 12px; font-weight: 600;
+            padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, 18);
+        }
+        #taskDetail { color: #CBD5E1; font-size: 11px; }
+        #clipRow {
+            background: rgba(255, 255, 255, 13);
+            border: 1px solid rgba(255, 255, 255, 16);
+            border-radius: 7px;
+        }
+        #clipRow:hover { background: rgba(255, 255, 255, 22); }
+        #clipCopy {
+            color: #E2E8F0; text-align: left; border: none;
+            padding: 3px 6px; border-radius: 4px; background: transparent;
+        }
+        #clipCopy:hover { color: #FFFFFF; background: rgba(125, 211, 252, 28); }
+        #clipDelete, #clipLock {
+            color: #94A3B8; border: none; padding: 2px 4px;
+            border-radius: 5px; background: transparent;
+        }
+        #clipDelete:hover { color: #FDA4AF; background: rgba(244, 63, 94, 52); }
+        #clipLock[locked="true"] { color: #FCD34D; }
+        #clipLock:hover { color: #F8FAFC; background: rgba(255, 255, 255, 24); }
         """)
         self.shell = QtWidgets.QVBoxLayout(self)
-        self.shell.setContentsMargins(9, 8, 9, 8)
-        self.shell.setSpacing(5)
+        self.shell.setContentsMargins(11, 10, 11, 10)
+        self.shell.setSpacing(6)
         self.title = self._label("clipTitle")
         self.detail = self._label("clipDetail")
         self.shell.addWidget(self.title)
@@ -66,12 +84,13 @@ class ClipboardPanel(QtWidgets.QFrame):
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setStyleSheet("""
-        QScrollArea {background:transparent;border:none;}
-        QScrollArea > QWidget > QWidget {background:transparent;}
-        QScrollBar:vertical {background:#152339; width:5px; margin:0;}
-        QScrollBar::handle:vertical {background:#496783; min-height:20px; border-radius:2px;}
-        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {height:0; border:none;}
-        QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {background:transparent;}
+        QScrollArea { background: transparent; border: none; }
+        QScrollArea > QWidget > QWidget { background: transparent; }
+        QScrollBar:vertical { background: transparent; width: 5px; margin: 2px 0; }
+        QScrollBar::handle:vertical { background: rgba(148, 163, 184, 110); min-height: 20px; border-radius: 2px; }
+        QScrollBar::handle:vertical:hover { background: rgba(148, 163, 184, 175); }
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; border: none; }
+        QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
         """)
         self.shell.addWidget(self.scroll, 1)
         self.task_caption = self._label("taskCaption")
