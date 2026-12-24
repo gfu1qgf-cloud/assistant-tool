@@ -10,9 +10,9 @@ from .clipboard import DEFAULT_PREVIEW
 RADIUS = 14
 MAX_VISIBLE_TRACES = 12
 TONES = {
-    "text": ("#243244", "#7DD3FC", "#E0F2FE"),
-    "files": ("#2B2844", "#C4B5FD", "#EDE9FE"),
-    "image": ("#3B2D24", "#FDBA74", "#FFEDD5"),
+    "text": ("#193F45", "#67E5D1", "#D9FFF7"),
+    "files": ("#2C2B51", "#B29CF9", "#F0E7FF"),
+    "image": ("#473325", "#F3AD6D", "#FFF0DC"),
 }
 
 
@@ -88,7 +88,7 @@ def rounded_route(route):
     path = QtGui.QPainterPath(points[0])
     for before, corner, after in zip(points, points[1:], points[2:]):
         incoming, outgoing = QtCore.QLineF(corner, before), QtCore.QLineF(corner, after)
-        bend = min(5.5, incoming.length() / 3, outgoing.length() / 3)
+        bend = min(4.5, incoming.length() / 3, outgoing.length() / 3)
         if bend > 0:
             path.lineTo(incoming.pointAt(bend / incoming.length()))
             path.quadTo(corner, outgoing.pointAt(bend / outgoing.length()))
@@ -100,9 +100,9 @@ def paint_connections(painter, idle_path, selected):
     painter.save()
     pen = QtGui.QPen()
     pen.setCapStyle(QtCore.Qt.PenCapStyle.RoundCap)
-    groups = [(idle_path, (("#3094A3B8", 1.0),))]
+    groups = [(idle_path, (("#4472BEDD", 1),))]
     if selected is not None:
-        groups.append((selected, (("#2E38BDF8", 4.0), ("#D87DD3FC", 1.4))))
+        groups.append((selected, (("#4E43C9FF", 4), ("#F096F2FF", 1.5))))
     for path, layers in groups:
         for color, width in layers:
             pen.setWidthF(width)
@@ -118,87 +118,51 @@ def paint_ports(painter, routes, hot):
     for key, route in routes.items():
         point, active = route.points[0], key == hot
         if active:
-            radius = 5.0
+            radius = 5.6
             glow = QtGui.QRadialGradient(point, radius)
-            glow.setColorAt(0, QtGui.QColor("#997DD3FC"))
-            glow.setColorAt(1, QtGui.QColor("#0038BDF8"))
+            glow.setColorAt(0, QtGui.QColor("#B57ADCFF"))
+            glow.setColorAt(1, QtGui.QColor("#004BC9FF"))
             painter.setBrush(glow)
             painter.drawEllipse(point, radius, radius)
-        painter.setBrush(QtGui.QColor("#F0F9FF" if active else "#5294A3B8"))
-        painter.drawEllipse(point, 1.9 if active else 1.1, 1.9 if active else 1.1)
+        painter.setBrush(QtGui.QColor("#EEFBFF" if active else "#668BD4E9"))
+        painter.drawEllipse(point, 2 if active else 1.15, 2 if active else 1.15)
     painter.restore()
 
 
-def paint_satellite(painter, item, rect, hot=False, flash=False, *, newest=False):
+def paint_satellite(painter, item, rect, hot=False, flash=False):
     fill, edge, ink = TONES[item.kind]
     if item.locked:
-        edge = "#FCD34D"
-    center = rect.center()
+        edge = "#FFDA83"
     painter.save()
-    # Soft radial drop shadow instead of a flat hard ring.
-    shadow_center = QtCore.QPointF(center.x(), center.y() + 1.8)
-    shadow_r = rect.width() / 2 + 5.0
-    shadow = QtGui.QRadialGradient(shadow_center, shadow_r)
-    shadow.setColorAt(0.45, QtGui.QColor(0, 0, 0, 88 if hot else 62))
-    shadow.setColorAt(1.0, QtGui.QColor(0, 0, 0, 0))
     painter.setPen(QtCore.Qt.PenStyle.NoPen)
-    painter.setBrush(shadow)
-    painter.drawEllipse(shadow_center, shadow_r, shadow_r)
-
-    if hot or flash:
-        halo_r = rect.width() / 2 + 5.5
-        halo = QtGui.QRadialGradient(center, halo_r)
-        accent = QtGui.QColor(edge)
-        accent.setAlpha(72 if flash else 48)
-        halo.setColorAt(0.55, accent)
-        accent.setAlpha(0)
-        halo.setColorAt(1.0, accent)
-        painter.setBrush(halo)
-        painter.drawEllipse(center, halo_r, halo_r)
-
-    # Frosted dark glass body.
+    painter.setBrush(QtGui.QColor("#497AFFE5" if hot or flash else "#234CAFB8"))
+    painter.drawEllipse(rect.adjusted(-4, -4, 4, 4))
     gradient = QtGui.QLinearGradient(rect.topLeft(), rect.bottomRight())
     gradient.setColorAt(0, QtGui.QColor(fill))
-    gradient.setColorAt(1, QtGui.QColor("#141821"))
+    gradient.setColorAt(1, QtGui.QColor("#0D182C"))
     painter.setBrush(gradient)
-    border = QtGui.QColor(edge)
-    if not (item.locked or hot or flash):
-        border.setAlpha(155)
-    painter.setPen(QtGui.QPen(border, 1.6 if item.locked or hot or flash else 1.15))
+    painter.setPen(QtGui.QPen(QtGui.QColor(edge), 2 if item.locked or hot else 1.35))
     painter.drawEllipse(rect)
 
-    # Subtle top glass sheen.
-    sheen_rect = rect.adjusted(2.5, 1.5, -2.5, -rect.height() * 0.45)
-    sheen = QtGui.QLinearGradient(sheen_rect.topLeft(), sheen_rect.bottomLeft())
-    sheen.setColorAt(0, QtGui.QColor(255, 255, 255, 42 if hot else 26))
-    sheen.setColorAt(1, QtGui.QColor(255, 255, 255, 0))
-    painter.setPen(QtCore.Qt.PenStyle.NoPen)
-    painter.setBrush(sheen)
-    painter.drawEllipse(sheen_rect)
-
-    painter.translate(center)
+    painter.translate(rect.center())
     painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
     painter.setPen(QtGui.QPen(QtGui.QColor(ink), 1.35, QtCore.Qt.PenStyle.SolidLine, QtCore.Qt.PenCapStyle.RoundCap))
     if item.kind == "text":
-        for y, width in ((-3.8, 9.5), (0, 12), (3.8, 7.5)):
-            painter.drawLine(QtCore.QPointF(-5.5, y), QtCore.QPointF(-5.5 + width, y))
+        for y, width in ((-4, 10), (0, 13), (4, 8)):
+            painter.drawLine(QtCore.QPointF(-6, y), QtCore.QPointF(-6 + width, y))
     elif item.kind == "files":
-        painter.drawRoundedRect(QtCore.QRectF(-5.5, -5.5, 11, 11), 2, 2)
-        painter.drawLine(QtCore.QPointF(-5.5, -1.8), QtCore.QPointF(5.5, -1.8))
+        painter.drawRoundedRect(QtCore.QRectF(-6, -6, 12, 12), 2, 2)
+        painter.drawLine(QtCore.QPointF(-6, -2), QtCore.QPointF(6, -2))
     else:
-        painter.drawRoundedRect(QtCore.QRectF(-6.5, -5, 13, 10), 2, 2)
-        painter.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(-4.5, 2.8), QtCore.QPointF(-1, -1),
-                                             QtCore.QPointF(2, 1.8), QtCore.QPointF(4.5, -0.2)]))
-    if newest and not item.locked:
-        painter.setPen(QtGui.QPen(QtGui.QColor("#141821"), 1.2))
-        painter.setBrush(QtGui.QColor("#38BDF8"))
-        painter.drawEllipse(QtCore.QPointF(9.5, -9.5), 3.3, 3.3)
+        painter.drawRoundedRect(QtCore.QRectF(-7, -5.5, 14, 11), 2, 2)
+        painter.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(-5, 3), QtCore.QPointF(-1, -1),
+                                             QtCore.QPointF(2, 2), QtCore.QPointF(5, 0)]))
     if item.locked:
-        painter.setBrush(QtGui.QColor("#171C26"))
-        painter.setPen(QtGui.QPen(QtGui.QColor("#FCD34D"), 1.1))
-        painter.drawEllipse(QtCore.QPointF(9.5, -9.5), 5.4, 5.4)
-        painter.drawArc(QtCore.QRectF(7.7, -13.1, 3.6, 4.4), 0, 180 * 16)
-        painter.drawRoundedRect(QtCore.QRectF(6.8, -10.3, 5.4, 3.8), 1, 1)
+        painter.setBrush(QtGui.QColor("#16202C"))
+        painter.setPen(QtGui.QPen(QtGui.QColor("#FFDA83"), 1.1))
+        painter.drawEllipse(QtCore.QPointF(9, -9), 6, 6)
+        painter.drawArc(QtCore.QRectF(7, -13, 4, 5), 0, 180 * 16)
+        painter.drawRoundedRect(QtCore.QRectF(6, -10, 6, 4), 1, 1)
     painter.restore()
 
 
@@ -230,31 +194,20 @@ class SatellitePreview(QtWidgets.QFrame):
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setObjectName("clipboardSatellitePreview")
-        self.setStyleSheet(
-            "#clipboardSatellitePreview {"
-            "background: rgba(20, 24, 33, 242);"
-            "border: 1px solid rgba(255, 255, 255, 38);"
-            "border-radius: 10px;"
-            "}"
-            "QLabel { background: transparent; }"
-            "#previewTitle { color: #F8FAFC; font-size: 13px; font-weight: 600; }"
-            "#previewBody { color: #CBD5E1; font-size: 12px; }"
-            "#previewHint { color: #64748B; font-size: 11px; padding-top: 4px;"
-            " border-top: 1px solid rgba(255, 255, 255, 18); }"
-        )
+        self.setStyleSheet("#clipboardSatellitePreview {background:#162337;border:1px solid #547488;border-radius:9px;}"
+                           "QLabel {color:#F1F7FC;background:transparent;}")
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 9)
-        layout.setSpacing(6)
-        self.title = self._label(layout, "previewTitle", bold=True)
-        self.bitmap = self._label(layout, "previewBody")
-        self.body = self._label(layout, "previewBody")
-        self.hint = self._label(layout, "previewHint")
-        self.hint.setText("单击复制 · 按住拖出 · 右键管理")
-        self.setFixedWidth(248)
+        layout.setContentsMargins(12, 9, 12, 9)
+        layout.setSpacing(5)
+        self.title = self._label(layout, bold=True)
+        self.bitmap = self._label(layout)
+        self.body = self._label(layout)
+        self.hint = self._label(layout)
+        self.hint.setText("单击放入剪贴板 · 按住可拖出 · 右键管理")
+        self.setFixedWidth(242)
 
-    def _label(self, layout, name, bold=False):
+    def _label(self, layout, bold=False):
         label = QtWidgets.QLabel(self)
-        label.setObjectName(name)
         label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         label.setWordWrap(True)
         font = label.font()

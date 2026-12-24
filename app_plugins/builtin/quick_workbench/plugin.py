@@ -190,15 +190,15 @@ class QuickWorkbenchPlugin:
         ))
         self.register_operation(FileOperation(
             "video_first_frame", "提取首帧", "将视频的第一帧另存为 PNG，原视频不变。",
-            VIDEO_EXTENSIONS, run_video_first_frames, "保存首帧", glyph="frame",
+            VIDEO_EXTENSIONS, run_video_first_frames, "保存首帧", glyph="image",
         ))
         self.register_operation(FileOperation(
             "webm_to_mov", "转换为 MOV", "为达芬奇另存无损 MOV，保留透明通道和音轨，原 WebM 不变。",
-            WEBM_EXTENSIONS, run_webm_to_mov, "转换为 MOV", glyph="video",
+            WEBM_EXTENSIONS, run_webm_to_mov, "转换为 MOV", glyph="image",
         ))
         self.register_operation(FileOperation(
             "wrap_files", "封装文件", "在原位置为每个文件新建同名文件夹并移入；不覆盖已有文件夹。",
-            None, run_file_wrap, "封装到同名文件夹", glyph="folder", kind="io",
+            None, run_file_wrap, "封装到同名文件夹", kind="io",
         ))
         self.register_operation(FileOperation(
             "dedupe_files", "文件去重", "按文件大小与首尾哈希比对，按顺序保留首个文件并直接删除重复文件。",

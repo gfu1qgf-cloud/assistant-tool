@@ -684,206 +684,107 @@ class WorkbenchWindow(QtWidgets.QWidget):
 
     def _rail(self, painter, parent, child, active):
         path = connector(parent, child, self.orbit.direction)
-        # Keep a continuous native drop hit surface without visible heavy tracks.
-        self._ink(painter, QtGui.QColor(0, 0, 0, 2), 23)
+        # The painted stroke forms a continuous native drop hit surface.
+        self._ink(painter, "#700B2135", 23)
         painter.drawPath(path)
-        if active:
-            self._ink(painter, "#2A38BDF8", 4.2)
-            painter.drawPath(path)
-            self._ink(painter, "#D67DD3FC", 1.35)
-            painter.drawPath(path)
-        else:
-            self._ink(painter, "#45CBD5E1", 1.15)
-            painter.drawPath(path)
-
-    def _draw_chip_icon(self, painter, icon, point, *, active=False, muted=False, danger=False):
-        if danger:
-            color = "#FDA4AF" if active else "#FB7185"
-        elif muted:
-            color = "#94A3B8"
-        else:
-            color = "#7DD3FC" if active else "#CBD5E1"
-        self._ink(painter, color, 1.35)
-        painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
-        mini = QtCore.QRectF(point.x() - 6.5, point.y() - 5.5, 13, 11)
-        if icon == "horizontal":
-            painter.drawRoundedRect(mini, 2.2, 2.2)
-            painter.drawLine(QtCore.QPointF(point.x(), mini.top() - 2), QtCore.QPointF(point.x(), mini.bottom() + 2))
-        elif icon == "vertical":
-            painter.drawRoundedRect(mini, 2.2, 2.2)
-            painter.drawLine(QtCore.QPointF(mini.left() - 2, point.y()), QtCore.QPointF(mini.right() + 2, point.y()))
-        elif icon == "face":
-            painter.drawEllipse(QtCore.QRectF(point.x() - 6, point.y() - 6, 12, 12))
-            for dx in (-2.2, 2.2):
-                painter.drawPoint(point + QtCore.QPointF(dx, -1.2))
-            painter.drawArc(QtCore.QRectF(point.x() - 3.2, point.y() - 1.5, 6.4, 4.8), 205 * 16, 130 * 16)
-        elif icon == "frame":
-            painter.drawRoundedRect(mini, 2.2, 2.2)
-            tri = QtGui.QPolygonF([
-                QtCore.QPointF(point.x() - 2, point.y() - 3),
-                QtCore.QPointF(point.x() + 3.2, point.y()),
-                QtCore.QPointF(point.x() - 2, point.y() + 3),
-            ])
-            painter.drawPolygon(tri)
-        elif icon == "video":
-            painter.drawRoundedRect(QtCore.QRectF(point.x() - 6.5, point.y() - 4.5, 9, 9), 2, 2)
-            lens = QtGui.QPolygonF([
-                QtCore.QPointF(point.x() + 2.8, point.y() - 2),
-                QtCore.QPointF(point.x() + 6.5, point.y() - 4),
-                QtCore.QPointF(point.x() + 6.5, point.y() + 4),
-                QtCore.QPointF(point.x() + 2.8, point.y() + 2),
-            ])
-            painter.drawPolygon(lens)
-        elif icon == "folder":
-            folder = QtGui.QPainterPath()
-            l, t, r, b = mini.left(), mini.top(), mini.right(), mini.bottom()
-            folder.moveTo(l, t + 1.5)
-            folder.lineTo(l + 4.5, t + 1.5)
-            folder.lineTo(l + 6, t + 3)
-            folder.lineTo(r, t + 3)
-            folder.lineTo(r, b)
-            folder.lineTo(l, b)
-            folder.closeSubpath()
-            painter.drawPath(folder)
-        elif icon == "dedupe":
-            back = QtCore.QRectF(point.x() - 6.2, point.y() - 5.8, 8.2, 8.8)
-            front = QtCore.QRectF(point.x() - 2.0, point.y() - 2.8, 8.2, 8.8)
-            painter.drawRoundedRect(back, 1.8, 1.8)
-            painter.setBrush(QtGui.QColor("#26151C" if active else "#171C26"))
-            painter.drawRoundedRect(front, 1.8, 1.8)
-            painter.drawLine(QtCore.QPointF(front.left() + 2.0, front.center().y()),
-                             QtCore.QPointF(front.right() - 2.0, front.center().y()))
-        else:
-            painter.drawRoundedRect(mini, 2.2, 2.2)
-            painter.drawLine(QtCore.QPointF(mini.left() + 2, mini.bottom() - 2),
-                              QtCore.QPointF(point.x() - 0.5, mini.top() + 3))
-            painter.drawLine(QtCore.QPointF(point.x() - 0.5, mini.top() + 3),
-                              QtCore.QPointF(mini.right() - 2, mini.bottom() - 2))
+        self._ink(painter, "#AA5FEBE0" if active else "#956882A7", 1.4)
+        painter.drawPath(path)
 
     def _chip(self, painter, rect, text, icon="", *, active=False, muted=False, danger=False):
         center = rect.center()
-        radius = min(13.0, rect.height() / 2)
-        painter.save()
-        # Soft diffused drop shadow.
+        radius = rect.height() / 2
         painter.setPen(QtCore.Qt.PenStyle.NoPen)
-        painter.setBrush(QtGui.QColor(0, 0, 0, 52 if active else 38))
-        painter.drawRoundedRect(rect.translated(0, 3).adjusted(-2, -1, 2, 2), radius + 2, radius + 2)
-        painter.setBrush(QtGui.QColor(0, 0, 0, 34))
-        painter.drawRoundedRect(rect.translated(0, 1).adjusted(-1, 0, 1, 1), radius + 1, radius + 1)
-
-        fill = QtGui.QLinearGradient(rect.topLeft(), rect.bottomLeft())
-        if muted:
-            fill.setColorAt(0, QtGui.QColor("#E81B202B"))
-            fill.setColorAt(1, QtGui.QColor("#E2141821"))
-            border_color = "#29FFFFFF"
-        elif danger and active:
-            fill.setColorAt(0, QtGui.QColor("#F43B1F29"))
-            fill.setColorAt(1, QtGui.QColor("#F027151C"))
-            border_color = "#D9FB7185"
-        elif active:
-            fill.setColorAt(0, QtGui.QColor("#F5273449"))
-            fill.setColorAt(1, QtGui.QColor("#F01B2436"))
-            border_color = "#CC7DD3FC"
+        if danger:
+            painter.setBrush(QtGui.QColor("#48FB7185" if active else "#26FB7185"))
         else:
-            fill.setColorAt(0, QtGui.QColor("#EC202634"))
-            fill.setColorAt(1, QtGui.QColor("#E8151A24"))
-            border_color = "#45FB7185" if danger else "#30FFFFFF"
+            painter.setBrush(QtGui.QColor("#384DDEDB" if active else "#1D408795"))
+        painter.drawRoundedRect(rect.adjusted(-3, -3, 3, 3), radius + 3, radius + 3)
+        fill = QtGui.QLinearGradient(rect.topLeft(), rect.bottomLeft())
+        if danger:
+            fill.setColorAt(0, QtGui.QColor("#472330" if active else "#321D28"))
+            fill.setColorAt(1, QtGui.QColor("#2B131B" if active else "#1C1219"))
+            border = "#FB7185" if active else "#9E5363"
+        else:
+            fill.setColorAt(0, QtGui.QColor("#233D51" if active else "#1B3047"))
+            fill.setColorAt(1, QtGui.QColor("#0D312F" if active else "#101A2C"))
+            border = "#69F7D7" if active else "#527185"
         painter.setBrush(fill)
-        self._ink(painter, border_color, 1.15 if active else 1.0)
+        self._ink(painter, border, 1.25)
         painter.drawRoundedRect(rect, radius, radius)
-
-        # Subtle top glass edge highlight.
-        self._ink(painter, "#26FFFFFF" if active else "#14FFFFFF", 1.0)
-        painter.drawLine(QtCore.QPointF(rect.left() + radius, rect.top() + 1.0),
-                         QtCore.QPointF(rect.right() - radius, rect.top() + 1.0))
-
-        gutter = 13
+        gutter = 10
         if icon and rect.width() > 72:
-            self._draw_chip_icon(painter, icon, QtCore.QPointF(rect.left() + 19, center.y()),
-                                 active=active, muted=muted, danger=danger)
-            gutter = 34
+            point = QtCore.QPointF(rect.left() + 18, center.y())
+            icon_color = ("#FDA4AF" if active else "#FB7185") if danger else ("#7CF3DF" if not muted else "#8CA4B9")
+            self._ink(painter, icon_color, 1.35)
+            painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+            if icon == "dedupe":
+                back = QtCore.QRectF(point.x() - 6.2, point.y() - 5.8, 8.2, 8.8)
+                front = QtCore.QRectF(point.x() - 2.0, point.y() - 2.8, 8.2, 8.8)
+                painter.drawRoundedRect(back, 1.8, 1.8)
+                painter.setBrush(QtGui.QColor("#2B131B" if active else "#1C1219"))
+                painter.drawRoundedRect(front, 1.8, 1.8)
+                painter.drawLine(QtCore.QPointF(front.left() + 2.0, front.center().y()),
+                                 QtCore.QPointF(front.right() - 2.0, front.center().y()))
+            else:
+                mini = QtCore.QRectF(point.x() - 7, point.y() - 6, 14, 12)
+                painter.drawRoundedRect(mini, 2, 2)
+                if icon == "horizontal":
+                    painter.drawLine(QtCore.QPointF(point.x(), mini.top() - 2), QtCore.QPointF(point.x(), mini.bottom() + 2))
+                elif icon == "vertical":
+                    painter.drawLine(QtCore.QPointF(mini.left() - 2, point.y()), QtCore.QPointF(mini.right() + 2, point.y()))
+                elif icon == "face":
+                    for dx in (-2.5, 2.5):
+                        painter.drawPoint(point + QtCore.QPointF(dx, -1.5))
+                    painter.drawArc(mini.adjusted(4, 1, -4, -2), 205 * 16, 130 * 16)
+                else:
+                    painter.drawLine(QtCore.QPointF(mini.left() + 2, mini.bottom() - 2),
+                                      QtCore.QPointF(point.x(), mini.top() + 3))
+                    painter.drawLine(QtCore.QPointF(point.x(), mini.top() + 3),
+                                      QtCore.QPointF(mini.right() - 2, mini.bottom() - 2))
+            gutter = 32
         font = painter.font()
         font.setFamilies(["Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", font.family()])
-        font.setPixelSize(13)
-        font.setWeight(QtGui.QFont.Weight.DemiBold if active else QtGui.QFont.Weight.Normal)
+        font.setPixelSize(14)
+        font.setBold(active)
         painter.setFont(font)
-        text_color = "#94A3B8" if muted else ("#FFFFFF" if active else "#E2E8F0")
-        self._ink(painter, text_color)
-        target = rect.adjusted(gutter, 0, -10, 0)
+        self._ink(painter, "#ADC2D5" if muted else ("#FFE4E6" if danger else "#EBF8FF"))
+        target = rect.adjusted(gutter, 0, -8, 0)
         label = painter.fontMetrics().elidedText(text, QtCore.Qt.TextElideMode.ElideRight, max(0, round(target.width())))
         painter.drawText(target, QtCore.Qt.AlignmentFlag.AlignVCenter | QtCore.Qt.AlignmentFlag.AlignLeft, label)
-        painter.restore()
 
     def _ball(self, painter, rect):
         center = rect.center()
-        radius = rect.width() / 2
-        painter.save()
-        # Soft radial drop shadow.
-        shadow_center = QtCore.QPointF(center.x(), center.y() + 3.0)
-        shadow_r = radius + 12.0
-        shadow = QtGui.QRadialGradient(shadow_center, shadow_r)
-        shadow.setColorAt(0.45, QtGui.QColor(0, 0, 0, 95))
-        shadow.setColorAt(0.75, QtGui.QColor(0, 0, 0, 34))
-        shadow.setColorAt(1.0, QtGui.QColor(0, 0, 0, 0))
-        painter.setPen(QtCore.Qt.PenStyle.NoPen)
-        painter.setBrush(shadow)
-        painter.drawEllipse(shadow_center, shadow_r, shadow_r)
-
-        # Subtle ambient halo during drag or open panel.
-        if self.dragging or self._dashboard_open:
-            halo_r = radius + _GLOW_RADIUS
-            halo = QtGui.QRadialGradient(center, halo_r)
-            halo.setColorAt(0.55, QtGui.QColor(56, 189, 248, 52 if self.dragging else 32))
-            halo.setColorAt(1.0, QtGui.QColor(56, 189, 248, 0))
-            painter.setBrush(halo)
-            painter.drawEllipse(center, halo_r, halo_r)
-
-        # Frosted dark glass orb body.
-        focal = QtCore.QPointF(center.x() - radius * 0.28, center.y() - radius * 0.34)
-        gradient = QtGui.QRadialGradient(center, radius * 1.15, focal)
-        if self.dragging:
-            gradient.setColorAt(0.0, QtGui.QColor("#334157"))
-            gradient.setColorAt(0.55, QtGui.QColor("#1D2637"))
-            gradient.setColorAt(1.0, QtGui.QColor("#121722"))
-        else:
-            gradient.setColorAt(0.0, QtGui.QColor("#2A3242"))
-            gradient.setColorAt(0.58, QtGui.QColor("#1A1F2B"))
-            gradient.setColorAt(1.0, QtGui.QColor("#11151E"))
+        for offset, color in ((_GLOW_RADIUS, "#154DF2D8"), (4, "#244DF2D8")):
+            painter.setPen(QtCore.Qt.PenStyle.NoPen)
+            painter.setBrush(QtGui.QColor(color))
+            painter.drawEllipse(rect.adjusted(-offset, -offset, offset, offset))
+        gradient = QtGui.QRadialGradient(QtCore.QPointF(center.x() - 8, center.y() - 10), 47)
+        gradient.setColorAt(0, QtGui.QColor("#255767" if self.dragging else "#233D57"))
+        gradient.setColorAt(1, QtGui.QColor("#071021"))
         painter.setBrush(gradient)
-        self._ink(painter, "#B87DD3FC" if self.dragging else "#3BFFFFFF", 1.25)
+        self._ink(painter, "#6BFFE2" if self.dragging else "#57989C", 1.5)
         painter.drawEllipse(rect)
-
-        # Soft top glass specular sheen.
-        sheen_rect = rect.adjusted(radius * 0.16, radius * 0.08, -radius * 0.16, -radius * 0.92)
-        sheen = QtGui.QLinearGradient(sheen_rect.topLeft(), sheen_rect.bottomLeft())
-        sheen.setColorAt(0.0, QtGui.QColor(255, 255, 255, 46 if self.dragging else 32))
-        sheen.setColorAt(1.0, QtGui.QColor(255, 255, 255, 0))
-        painter.setPen(QtCore.Qt.PenStyle.NoPen)
-        painter.setBrush(sheen)
-        painter.drawEllipse(sheen_rect)
-
-        # Subtle inner frosted rim.
-        inner = rect.adjusted(2.5, 2.5, -2.5, -2.5)
+        ring = rect.adjusted(4, 4, -4, -4)
         painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
-        self._ink(painter, "#267DD3FC" if self.dragging else "#14FFFFFF", 1.0)
-        painter.drawEllipse(inner)
-
+        self._ink(painter, "#BA53F5D7", 1.5)
+        painter.drawArc(ring, 18 * 16, 106 * 16)
+        self._ink(painter, "#C18796FF", 1.25)
+        painter.drawArc(ring, 206 * 16, 82 * 16)
+        painter.save()
         painter.translate(center)
-        scale = min(1.55, rect.width() / 60)
+        scale = min(1.65, rect.width() / 57)
         painter.scale(scale, scale)
         if self._cut.state() == QtCore.QAbstractAnimation.State.Running:
             self._saw(painter, QtCore.QPointF(), float(self._cut.currentValue() or 0))
             painter.restore()
             return
-        # Clean minimalist layered-diamond emblem.
-        self._ink(painter, "#F8FAFC" if self.dragging else "#E2E8F0", 1.65)
-        top_layer = [QtCore.QPointF(dx, dy) for dx, dy in ((-10, -2), (0, -9), (10, -2), (0, 5), (-10, -2))]
-        painter.drawPolyline(QtGui.QPolygonF(top_layer))
-        self._ink(painter, "#93C5FD" if self.dragging else "#94A3B8", 1.45)
-        painter.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(-8.5, 3.5), QtCore.QPointF(0, 9.5), QtCore.QPointF(8.5, 3.5)]))
-        painter.setPen(QtCore.Qt.PenStyle.NoPen)
-        painter.setBrush(QtGui.QColor("#7DD3FC" if self.dragging else "#CBD5E1"))
-        painter.drawEllipse(QtCore.QPointF(0, -2), 1.9, 1.9)
+        self._ink(painter, "#E2FFF7", 1.8)
+        x = y = 0
+        points = [QtCore.QPointF(x + dx, y + dy) for dx, dy in ((-11, 0), (0, -8), (11, 0), (0, 8), (-11, 0))]
+        painter.drawPolyline(QtGui.QPolygonF(points))
+        painter.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x - 9, y + 6), QtCore.QPointF(x, y + 12), QtCore.QPointF(x + 9, y + 6)]))
+        painter.setBrush(QtGui.QColor("#76FFE1"))
+        painter.drawEllipse(QtCore.QPointF(x, y - 1), 2.2, 2.2)
         painter.restore()
 
     def _draw_task_progress(self, painter, rect):
@@ -891,29 +792,28 @@ class WorkbenchWindow(QtWidgets.QWidget):
         if not progress.active:
             return
         painter.save()
-        ring = rect.adjusted(-3.5, -3.5, 3.5, 3.5)
+        ring = rect.adjusted(-3, -3, 3, 3)
         painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
-        self._ink(painter, "#28FFFFFF", 2.0)
+        self._ink(painter, "#526ECFEF", 2)
         painter.drawEllipse(ring)
         if progress.running:
-            self._ink(painter, "#7DD3FC", 2.4)
+            self._ink(painter, "#9DFBFF", 2.5)
             if progress.spinning:
-                painter.drawArc(ring, (90 - self._progress_phase) * 16, -75 * 16)
+                painter.drawArc(ring, (90 - self._progress_phase) * 16, -70 * 16)
             elif progress.percent:
                 painter.drawArc(ring, 90 * 16, -round(360 * 16 * progress.percent / 100))
         font = painter.font()
-        font.setFamilies(["Microsoft YaHei UI", "Microsoft YaHei", font.family()])
-        font.setWeight(QtGui.QFont.Weight.DemiBold)
-        font.setPixelSize(max(10, min(14, round(rect.width() / 6))))
+        font.setBold(True)
+        font.setPixelSize(max(10, min(15, round(rect.width() / 6))))
         painter.setFont(font)
         metrics = painter.fontMetrics()
-        width = max(24, metrics.horizontalAdvance(progress.badge) + 10)
-        height = metrics.height() + 3
-        tag = QtCore.QRectF(rect.center().x() - width / 2, rect.bottom() - height + 3, width, height)
-        painter.setBrush(QtGui.QColor("#EB141821"))
-        self._ink(painter, "#36FFFFFF", 1.0)
-        painter.drawRoundedRect(tag, height / 2, height / 2)
-        self._ink(painter, "#F8FAFC")
+        width = max(20, metrics.horizontalAdvance(progress.badge) + 8)
+        height = metrics.height() + 1
+        tag = QtCore.QRectF(rect.center().x() - width / 2, rect.bottom() - height + 2, width, height)
+        painter.setPen(QtCore.Qt.PenStyle.NoPen)
+        painter.setBrush(QtGui.QColor("#ED0C2335"))
+        painter.drawRoundedRect(tag, 5, 5)
+        self._ink(painter, "#D7FCFF")
         painter.drawText(tag, QtCore.Qt.AlignmentFlag.AlignCenter, progress.badge)
         painter.restore()
 
@@ -922,11 +822,11 @@ class WorkbenchWindow(QtWidgets.QWidget):
             return
         phase = float(self._locate_pulse.currentValue() or 0)
         fade = 1 - (phase * 2 % 1)
-        radius = 3 + (1 - fade) * 7
+        radius = 3 + (1 - fade) * 5
         painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
-        color = QtGui.QColor("#7DD3FC")
-        color.setAlphaF(0.85 * fade)
-        self._ink(painter, color, 2.0)
+        color = QtGui.QColor("#ABF7FF")
+        color.setAlphaF(0.88 * fade)
+        self._ink(painter, color, 2.2)
         painter.drawEllipse(rect.adjusted(-radius, -radius, radius, radius))
 
     def _saw(self, painter, center, phase):
@@ -935,8 +835,8 @@ class WorkbenchWindow(QtWidgets.QWidget):
         if self._axis == "vertical":
             painter.rotate(90)
         shift = max(0.0, (phase - .70) / .30) * 3.5
-        self._ink(painter, "#BAE6FD", 1)
-        painter.setBrush(QtGui.QColor("#334155"))
+        self._ink(painter, "#A7FFF0", 1)
+        painter.setBrush(QtGui.QColor("#438E85"))
         for side in (-1, 1):
             painter.drawRoundedRect(QtCore.QRectF((-10 if side < 0 else 0) + side * shift, -9, 10, 18), 2, 2)
         if phase < .95:
@@ -946,8 +846,8 @@ class WorkbenchWindow(QtWidgets.QWidget):
                 angle = index * math.tau / 22 + phase * math.tau * 2
                 r = 5.7 if index % 2 else 7.4
                 polygon.append(QtCore.QPointF(math.cos(angle) * r, y + math.sin(angle) * r))
-            painter.setBrush(QtGui.QColor("#F1F5F9"))
-            self._ink(painter, "#64748B")
+            painter.setBrush(QtGui.QColor("#E6F0FF"))
+            self._ink(painter, "#466682")
             painter.drawPolygon(QtGui.QPolygonF(polygon))
             painter.drawEllipse(QtCore.QPointF(0, y), 1.5, 1.5)
         painter.restore()
@@ -993,36 +893,32 @@ class WorkbenchWindow(QtWidgets.QWidget):
                     self._chip(painter, child, label, values.get("axis", ""), active=i == self.hover_choice)
                 painter.setOpacity(1)
         elif self._dashboard_open:
-            # Invisible hit bridge keeps hover continuity without a blocky connector bar.
             painter.setPen(QtCore.Qt.PenStyle.NoPen)
-            painter.setBrush(QtGui.QColor(0, 0, 0, 2))
+            painter.setBrush(QtGui.QColor("#861B4163"))
             painter.drawRoundedRect(self._dashboard_bridge, 5, 5)
-            self._ink(painter, "#3DE2E8F0", 1.0)
+            self._ink(painter, "#A864CFFF", 1.1)
             painter.drawLine(QtCore.QLineF(self._dashboard_bridge.left(), self.anchor.y(),
                                           self._dashboard_bridge.right(), self.anchor.y()))
         elif _STATUS in orbit.actions:
-            self._ink(painter, "#36CBD5E1", 1.0)
-            painter.drawPath(connector(orbit.ball, orbit.actions[_STATUS], self.orbit.direction))
+            self._rail(painter, orbit.ball, orbit.actions[_STATUS], True)
             self._chip(painter, orbit.actions[_STATUS], self._brief, muted=True)
         if self.satellites:
             items = self.plugin.clipboard_items()
-            first_visible = next((item.key for item in items if item.key in self.satellites), None)
             paint_connections(painter, self._satellite_idle_path, self._satellite_paths.get(self._clip_hover))
             for item in items:
                 rect = self.satellites.get(item.key)
                 if rect is not None:
-                    paint_satellite(painter, item, rect, item.key == self._clip_hover,
-                                    item.key == self._clip_flash, newest=item.key == first_visible)
+                    paint_satellite(painter, item, rect, item.key == self._clip_hover, item.key == self._clip_flash)
         self._ball(painter, orbit.ball)
         self._draw_locate_pulse(painter, orbit.ball)
         self._draw_task_progress(painter, orbit.ball)
         if self._overflow:
-            painter.setBrush(QtGui.QColor("#EB141821"))
-            self._ink(painter, "#36FFFFFF", 1.0)
+            painter.setPen(QtCore.Qt.PenStyle.NoPen)
+            painter.setBrush(QtGui.QColor("#D916293F"))
             tag_y = orbit.ball.top() - 2 if self._task_progress.active else orbit.ball.bottom() - 12
-            tag = QtCore.QRectF(self.anchor.x() + 6, tag_y, 28, 16)
-            painter.drawRoundedRect(tag, 7, 7)
-            self._ink(painter, "#CBD5E1")
+            tag = QtCore.QRectF(self.anchor.x() + 6, tag_y, 27, 15)
+            painter.drawRoundedRect(tag, 6, 6)
+            self._ink(painter, "#B4D9F2")
             font = painter.font()
             font.setPixelSize(10)
             painter.setFont(font)
