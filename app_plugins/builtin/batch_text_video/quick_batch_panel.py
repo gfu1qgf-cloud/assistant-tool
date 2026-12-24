@@ -101,6 +101,13 @@ class QuickBatchPanel(QtWidgets.QWidget):
         root.setContentsMargins(6, 4, 6, 4)
         root.setSpacing(8)
 
+        # 0. RPG Loadout / Equipment Board (pure projection over owner.state)
+        from .loadout_ui import LoadoutBoard
+        self.loadout_board = LoadoutBoard(owner, self)
+        root.addWidget(self.loadout_board)
+        if hasattr(owner, "layer_panel") and owner.layer_panel is not None:
+            owner.layer_panel.changed.connect(self.loadout_board.refresh)
+
         # 1. Drop zone + resource summary cards
         drop_card = QtWidgets.QFrame(self)
         drop_card.setObjectName("quickBatchDropCard")
@@ -217,6 +224,8 @@ class QuickBatchPanel(QtWidgets.QWidget):
     def set_busy(self, busy):
         for btn in self._editable_buttons:
             btn.setEnabled(not busy)
+        if hasattr(self, "loadout_board"):
+            self.loadout_board.set_busy(busy)
 
     def dragEnterEvent(self, event):
         if not self.owner.is_batch_busy() and event.mimeData().hasUrls():
@@ -237,6 +246,8 @@ class QuickBatchPanel(QtWidgets.QWidget):
             return ""
 
     def refresh(self):
+        if hasattr(self, "loadout_board"):
+            self.loadout_board.refresh()
         state = self.owner.state
         jobs = state.get("jobs", [])
         settings = state.get("settings", {})

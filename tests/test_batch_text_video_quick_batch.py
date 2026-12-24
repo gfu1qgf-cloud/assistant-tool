@@ -38,3 +38,37 @@ class QuickBatchReadinessTests(unittest.TestCase):
                 inspect_job_readiness({"status": "待生成", "path": str(bg), "title": "正常标题", "body": "正常正文"}, settings, active_voice=str(voice)),
                 ("ready", "就绪"),
             )
+
+
+class LoadoutProjectionTests(unittest.TestCase):
+    def test_summarize_loadout_projects_core_slots_caption_enchant_and_accessories(self):
+        from app_plugins.builtin.batch_text_video.loadout_ui import summarize_loadout
+
+        state = {
+            "backgrounds": ["a.mp4", "b.mp4"],
+            "copy_pool": [{"id": "c1", "title": "T"}],
+            "music": [{"id": "m1", "path": "bgm.mp3"}],
+            "settings": {
+                "background_pool_id": "builtin:background",
+                "use_voice": True,
+                "voice_pool_mode": "task",
+                "music_enabled": True,
+                "music_pool_id": "",
+                "layers": [
+                    {"id": "title", "kind": "title", "enabled": True},
+                    {"id": "body", "kind": "body", "enabled": True},
+                    {"id": "cap1", "kind": "caption", "name": "高亮字幕", "enabled": True},
+                    {"id": "img1", "kind": "image", "name": "角标Logo", "source": "file", "enabled": True},
+                    {"id": "wm1", "kind": "watermark", "name": "四角水印", "enabled": False},
+                ],
+            },
+        }
+        snap = summarize_loadout(state)
+        self.assertEqual(snap["background"]["state"], "equipped")
+        self.assertIn("2 项", snap["background"]["title"])
+        self.assertEqual(snap["copy"]["state"], "equipped")
+        self.assertEqual(snap["voice"]["state"], "equipped")
+        self.assertEqual(snap["voice"]["enchant_state"], "active")
+        self.assertIn("高亮字幕", snap["voice"]["enchant_text"])
+        self.assertEqual(snap["music"]["state"], "equipped")
+        self.assertEqual([layer["id"] for layer in snap["accessories"]], ["img1", "wm1"])
