@@ -17,8 +17,57 @@ class WorkspaceNavigation:
         self.project_selector.setMinimumContentsLength(12)
         self.project_selector.activated.connect(self._navigate_project)
         row.addWidget(self.project_selector)
+
+        from .quick_batch_panel import QuickBatchPanel, quick_auto_pair, quick_run_pending
+        self._workspace_mode = 'studio'
+        self.studio_mode_btn = QtWidgets.QPushButton('工坊精调', self.navigation)
+        self.batch_mode_btn = QtWidgets.QPushButton('快捷产线', self.navigation)
+        for btn in (self.studio_mode_btn, self.batch_mode_btn):
+            btn.setCheckable(True)
+            btn.setAutoDefault(False)
+        self.studio_mode_btn.setChecked(True)
+        self.studio_mode_btn.setToolTip('完整精调模式：图层、特效、预览与全部参数。')
+        self.batch_mode_btn.setToolTip('大批量产线模式：隐藏细颗粒参数，专注一键投料、自动搭配、预检与批量开跑。')
+        self.studio_mode_btn.clicked.connect(lambda: self.set_workspace_mode('studio'))
+        self.batch_mode_btn.clicked.connect(lambda: self.set_workspace_mode('batch'))
+        row.addSpacing(8)
+        row.addWidget(self.studio_mode_btn)
+        row.addWidget(self.batch_mode_btn)
+
         row.addStretch()
+        self.quick_import_sheet_btn = QtWidgets.QPushButton('导文案', self.navigation)
+        self.quick_import_folder_btn = QtWidgets.QPushButton('导目录', self.navigation)
+        self.quick_pair_btn = QtWidgets.QToolButton(self.navigation)
+        self.quick_pair_btn.setText('一键搭配')
+        self.quick_pair_btn.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        pair_menu = QtWidgets.QMenu(self.quick_pair_btn)
+        pair_menu.addAction('一键自动搭配入队', lambda: quick_auto_pair(self))
+        pair_menu.addAction('打开详细搭配窗口…', self.compose_queue)
+        self.quick_pair_btn.setMenu(pair_menu)
+        self.quick_pair_btn.clicked.connect(lambda: quick_auto_pair(self))
+        self.quick_run_btn = QtWidgets.QPushButton('一键开跑', self.navigation)
+        self.quick_import_sheet_btn.setToolTip('从当前任务表格导入文案（含人声与字幕）')
+        self.quick_import_folder_btn.setToolTip('导入任务目录到素材池')
+        self.quick_pair_btn.setToolTip('按现有文案池与背景池一键自动搭配入队；点右侧箭头可打开详细搭配窗口。')
+        self.quick_run_btn.setToolTip('将当前已勾选的待完成任务加入计划并立即开始批量渲染。')
+        self.quick_import_sheet_btn.clicked.connect(self.import_sheet_text)
+        self.quick_import_folder_btn.clicked.connect(self.add_task_folder)
+        self.quick_run_btn.clicked.connect(lambda: quick_run_pending(self))
+        for btn in (self.quick_import_sheet_btn, self.quick_import_folder_btn, self.quick_run_btn):
+            btn.setAutoDefault(False)
+        row.addWidget(self.quick_import_sheet_btn)
+        row.addWidget(self.quick_import_folder_btn)
+        row.addWidget(self.quick_pair_btn)
+        row.addWidget(self.quick_run_btn)
         layout.insertWidget(1, self.navigation)
+
+        self.quick_batch_panel = QuickBatchPanel(self)
+        self.quick_batch_panel.hide()
+        splitter_index = layout.indexOf(self.splitter)
+        if splitter_index >= 0:
+            layout.insertWidget(splitter_index + 1, self.quick_batch_panel, 1)
+        else:
+            layout.addWidget(self.quick_batch_panel, 1)
 
         self.pool_tools = QtWidgets.QWidget()
         tools = QtWidgets.QVBoxLayout(self.pool_tools)
@@ -44,13 +93,38 @@ class WorkspaceNavigation:
         install_style(self)
         self.refresh_navigation()
 
+    def set_workspace_mode(self, mode):
+        mode = 'batch' if mode == 'batch' else 'studio'
+        self._workspace_mode = mode
+        if hasattr(self, 'studio_mode_btn'):
+            self.studio_mode_btn.setChecked(mode == 'studio')
+        if hasattr(self, 'batch_mode_btn'):
+            self.batch_mode_btn.setChecked(mode == 'batch')
+        if hasattr(self, 'splitter'):
+            self.splitter.setVisible(mode == 'studio')
+        if hasattr(self, 'quick_batch_panel'):
+            self.quick_batch_panel.setVisible(mode == 'batch')
+            if mode == 'batch':
+                self.quick_batch_panel.refresh()
+
+    def open_job_in_studio(self, job_id):
+        self.set_workspace_mode('studio')
+        for row, job in enumerate(self.state.get('jobs', [])):
+            if job['id'] == job_id:
+                with QtCore.QSignalBlocker(self.jobs):
+                    self.jobs.setCurrentCell(row, 0)
+                self._selection_changed(row)
+                break
+
     def show_resources(self):
+        self.set_workspace_mode('studio')
         self.tabs.setCurrentWidget(self.resources)
         key = self.visible_pool_key()
         if key: self._remember_resource(key)
         self.refresh_resource_actions()
 
     def show_design(self):
+        self.set_workspace_mode('studio')
         self.tabs.setCurrentIndex(self.layer_tab_index)
         self.right_tabs.setCurrentIndex(0)
 
@@ -67,6 +141,8 @@ class WorkspaceNavigation:
                 self.project_selector.addItem(profile['name'], profile['id'])
             self.project_selector.setCurrentIndex(max(0, self.project_selector.findData(self.state['active_profile'])))
         self.refresh_resource_actions()
+        if hasattr(self, 'quick_batch_panel'):
+            self.quick_batch_panel.refresh()
         self.update_navigation_busy(self.is_batch_busy())
 
     def update_navigation_busy(self, busy):
@@ -75,6 +151,12 @@ class WorkspaceNavigation:
         self.canvas_settings_action.setEnabled(not busy)
         self.set_pool_close_enabled(not busy)
         self.render_queue_panel.tools.set_editable(not busy)
+        for name in ('quick_import_sheet_btn', 'quick_import_folder_btn', 'quick_pair_btn', 'quick_run_btn'):
+            btn = getattr(self, name, None)
+            if btn is not None:
+                btn.setEnabled(not busy)
+        if hasattr(self, 'quick_batch_panel'):
+            self.quick_batch_panel.set_busy(busy)
 
     def visible_pool_key(self):
         page = self.resources.currentWidget()

@@ -1310,6 +1310,8 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         finally:
             self._loading = was_loading
         self.render_queue_panel.refresh(state=self.state)
+        if hasattr(self, 'quick_batch_panel'):
+            self.quick_batch_panel.refresh()
 
     def _populate_jobs(self):
         from .render_selection import identifiers
