@@ -1,6 +1,7 @@
 """Translate a confirmed smart-edit review to Resolve's source-range contract."""
 
 from bisect import bisect_right
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from functools import partial
 from hashlib import sha256
@@ -24,12 +25,14 @@ from .engine import (
     validate_smart_video_bundle_for_export,
 )
 from .review_reanalysis import analysis_summary, task_identity
-from ..davinci_remote.smart_edit_client import request
+from ..davinci_remote.smart_edit_client import SmartEditSession, request
 
 
-def _timed_request(action, stage, **payload):
+def _timed_request(action, stage, *, session=None, **payload):
     sink = timing_sink()
     with measure(stage):
+        if session is not None:
+            return session.request(action, **payload)
         return request(action, timing_log=sink, **payload) if sink is not None else request(action, **payload)
 
 
@@ -179,7 +182,7 @@ def _decode_placed_audio(task, row, fps, context):
                        f"apad=whole_len={samples},atrim=end_sample={samples},asetpts=N/SR/TB[a{index}]")
     joined = "".join(f"[a{index}]" for index in range(len(filters)))
     filters.append(f"{joined}concat=n={len(filters)}:v=0:a=1[out]")
-    args.extend(["-filter_complex_threads", "1", "-filter_complex", ";".join(filters),
+    args.extend(["-filter_complex", ";".join(filters),
                  "-map", "[out]", "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"])
     context.check_canceled()
     with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -243,7 +246,17 @@ def _subtitle_alignment_runner(context):
     return run
 
 
-def _aligned_subtitle_cues(task, row, fps, output, context, alignment_runner=None):
+def _aligned_cache_path(task, row, fps, output):
+    settings = task["subtitle_settings"]
+    identity = [2, task["cuts"], row.get("skipped_cuts", ()), row["source_ranges"], row["cut_frames"], fps,
+                task["subtitle_text"], task["language"], settings]
+    digest = sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+    cache_dir = output / ".smart_edit_cache"
+    data_directory(cache_dir).ensure(parents=True, exist_ok=True)
+    return cache_dir / f"resolve_aligned_{digest}.srt"
+
+
+def _aligned_subtitle_cues(task, row, fps, output, context, alignment_runner=None, *, prefetched_audio=None):
     if not task.get("subtitle_text"):
         raise ValueError("没有可用于按音频对齐的核对文案。")
     for path, expected in {cut["source"]: cut["fingerprint"] for cut in task["cuts"]}.items():
@@ -251,12 +264,7 @@ def _aligned_subtitle_cues(task, row, fps, output, context, alignment_runner=Non
         if expected != {"size": info.st_size, "mtime_ns": info.st_mtime_ns}:
             raise ValueError(f"素材已变化：{Path(path).name}")
     settings = task["subtitle_settings"]
-    identity = [2, task["cuts"], row.get("skipped_cuts", ()), row["source_ranges"], row["cut_frames"], fps,
-                task["subtitle_text"], task["language"], settings]
-    digest = sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
-    cache_dir = output / ".smart_edit_cache"
-    data_directory(cache_dir).ensure(parents=True, exist_ok=True)
-    saved = cache_dir / f"resolve_aligned_{digest}.srt"
+    saved = _aligned_cache_path(task, row, fps, output)
     if saved.is_file():
         try:
             cached = list(_read_aligned_srt(saved))
@@ -264,8 +272,11 @@ def _aligned_subtitle_cues(task, row, fps, output, context, alignment_runner=Non
                 return cached
         except (OSError, ValueError):
             pass
-    context.report(f"正在拼接剪后人声 · {task['task_id']}", None)
-    audio = _decode_placed_audio(task, row, fps, context)
+    if prefetched_audio is not None:
+        audio = prefetched_audio
+    else:
+        context.report(f"正在拼接剪后人声 · {task['task_id']}", None)
+        audio = _decode_placed_audio(task, row, fps, context)
 
     run_alignment = alignment_runner or _subtitle_alignment_runner(context)
     with measure("字幕模型对齐及排版"):
@@ -277,7 +288,7 @@ def _aligned_subtitle_cues(task, row, fps, output, context, alignment_runner=Non
 
 
 def _write_placed_subtitles(task, cut_frames, fps, *, skipped_cuts=(), aligned_row=None, context=None,
-                            alignment_runner=None):
+                            alignment_runner=None, prefetched_audio=None):
     durations = [cut["end"] - cut["start"] for cut in task["cuts"]]
     rate = Fraction(fps)
     skipped = _skipped_cut_indices(task, skipped_cuts)
@@ -306,7 +317,8 @@ def _write_placed_subtitles(task, cut_frames, fps, *, skipped_cuts=(), aligned_r
     data_directory(output).ensure(parents=True, exist_ok=True)
     frame_cues = []
     if aligned_row is not None:
-        cues = _aligned_subtitle_cues(task, aligned_row, fps, output, context, alignment_runner)
+        cues = _aligned_subtitle_cues(task, aligned_row, fps, output, context, alignment_runner,
+                                      prefetched_audio=prefetched_audio)
         end_frame = sum(cut_frames)
         for cue in cues:
             left = max(0, to_frame(cue["start"]), frame_cues[-1][1] if frame_cues else 0)
@@ -335,13 +347,13 @@ def _write_placed_subtitles(task, cut_frames, fps, *, skipped_cuts=(), aligned_r
     return path, frame_cues
 
 
-def _send_subtitles(reference, entries, fps):
+def _send_subtitles(reference, entries, fps, *, session=None):
     if len(entries) == 1:
-        return {entries[0]["placed"]["key"]: _timed_request("subtitle", "字幕写入回执", reference=reference, **entries[0])}
+        return {entries[0]["placed"]["key"]: _timed_request("subtitle", "字幕写入回执", session=session, reference=reference, **entries[0])}
     ordered = sorted(entries, key=lambda entry: entry["placed"]["start"])
     rows = [entry["placed"] for entry in ordered]
     if any(left["end"] > right["start"] for left, right in zip(rows, rows[1:])):
-        return _timed_request("subtitles", "字幕写入回执", reference=reference, entries=ordered)
+        return _timed_request("subtitles", "字幕写入回执", session=session, reference=reference, entries=ordered)
     rate = Fraction(fps)
     origin = rows[0]["start"]
     directory = Path(ordered[0]["source"]).parent
@@ -355,7 +367,7 @@ def _send_subtitles(reference, entries, fps):
         _write_srt(batch_path, cues, minimum_duration=0)
         info = batch_path.stat()
         combined = {"source": str(batch_path), "fingerprint": {"size": info.st_size, "mtime_ns": info.st_mtime_ns}}
-        return _timed_request("subtitles", "字幕写入回执", reference=reference, entries=ordered, combined=combined)
+        return _timed_request("subtitles", "字幕写入回执", session=session, reference=reference, entries=ordered, combined=combined)
 
 
 def run_transfer(payload, context):
@@ -370,111 +382,162 @@ def run_transfer(payload, context):
 
 
 def _run_transfer(payload, context):
-    """One write at a time. No process kill or automatic retry after submission."""
+    """One write at a time over a single live Resolve worker session."""
     context.check_canceled()
     slots = payload.get("number_slots")
     numbers = set()
     slot_note = ""
-    if slots:
-        slots = dict(slots, pending=[task["task_id"] for task in payload["tasks"] if task.get("task_id")])
-        reserved = _timed_request("number_slots", "写入已确认的编号占位", reference=payload["reference"],
-                                  before=True, **slots)
-        numbers.update(reserved["numbers"])
-    context.report("在 Resolve 临时轨试排并核对 V1／A1", None)
-    numbering = {"begin": slots["begin"]} if slots else {}
-    data = _timed_request("apply", "试排及剪辑写入回执", reference=payload["reference"], tasks=payload["tasks"], **numbering,
-                          keep_short_music=payload.get("keep_short_music") is True)
-    rows = data["rows"]
-    for task in payload["tasks"][len(rows):]:
-        rows.append({"key": task["key"], "label": task["label"], "state": "not_started",
-                     "message": "前一任务的写入或恢复未确认，未继续提交。"})
-    pool_id = payload.get("music_pool_id")
-    used = []
-    uncertainty = any(row.get("recovery_unconfirmed") for row in rows)
-    for row in sorted((row for row in rows if row["state"] == "placed"), key=lambda row: row["start"]):
-        if row.get("music") != "available":
-            continue
-        row["music"] = "pending"
-        if not pool_id or uncertainty or context.is_canceled():
-            row["message"] = row.get("message") or "A2 留空，补齐后再批量导出。"
-            continue
-        context.report(f"正在核对并配乐 · {row['label']}", None)
-        try:
-            music = music_api().select_music_segment(
-                pool_id, row["duration_seconds"], avoid_item_ids=tuple(used)
-            )
-            if not music or music["pool_id"] != pool_id or not music.get("item_id") or music["item_id"] in used:
-                row["message"] = "共享音乐库未返回能使用的曲目，补齐后再批量导出。"
-                continue
-        except Exception as error:
-            row["message"] = f"共享音乐接口不可用：{error}。补齐后再批量导出。"
-            continue
-        try:
-            result = _timed_request("music", "新增配乐写入回执", reference=payload["reference"], placed=row, music=music)
-        except Exception as error:
-            result = {"music": "pending", "message": f"A2 写入状态未确认：{error}", "recovery_unconfirmed": True}
-        row.update(result)
-        uncertainty |= bool(result.get("recovery_unconfirmed"))
-        if result["music"] == "added":
-            used.append(music["item_id"])
-    jobs = {task["key"]: task for task in payload["tasks"]}
-    subtitle_entries = []
-    align_subtitles = payload.get("align_subtitles", False)
-    alignment_runner = _subtitle_alignment_runner(context) if align_subtitles else None
-    for row in rows:
-        task = jobs[row["key"]]
-        if row["state"] != "placed" or "subtitle_cues" not in task:
-            continue
-        row["subtitle"] = "pending"
-        if not (task.get("subtitle_text") if align_subtitles else task["subtitle_cues"]):
-            row["subtitle_note"] = "没有已核对的字幕。"
-            continue
-        if context.is_canceled():
-            row["subtitle_note"] = "本批已取消后续工作，字幕未写出。"
-            continue
-        try:
-            with timing_task(task.get("task_id")), measure("生成并保存任务字幕"):
-                path, cues = _write_placed_subtitles(task, row["cut_frames"], data["reference"]["fps"],
-                                                     skipped_cuts=row.get("skipped_cuts", ()),
-                                                     aligned_row=row if align_subtitles else None, context=context,
-                                                     alignment_runner=alignment_runner)
-            row["srt"] = str(path)
-            row["subtitle"] = "saved"
-            if uncertainty:
-                row["subtitle_note"] = "前一次写入或恢复未确认，已保存 SRT，未继续写入时间线。"
-                continue
-            info = path.stat()
-        except Exception as error:
-            row["subtitle_note"] = f"字幕处理未完成：{error}"
-            continue
-        subtitle_entries.append({"task_dir": task["task_dir"], "source": str(path),
-                                 "fingerprint": {"size": info.st_size, "mtime_ns": info.st_mtime_ns},
-                                 "placed": row, "cues": cues})
-    if subtitle_entries and not context.is_canceled():
-        context.report(f"正在对齐达芬奇字幕 · {len(subtitle_entries)} 项", None)
-        try:
-            subtitle_results = _send_subtitles(payload["reference"], subtitle_entries, data["reference"]["fps"])
-        except Exception as error:
-            subtitle_results = {entry["placed"]["key"]: {
-                "subtitle_note": f"字幕写入状态未确认：{error}", "recovery_unconfirmed": True,
-            } for entry in subtitle_entries}
-        for entry in subtitle_entries:
-            row = entry["placed"]
-            result = subtitle_results[row["key"]]
-            row.update(result)
-            uncertainty |= bool(result.get("recovery_unconfirmed"))
-    elif subtitle_entries:
-        for entry in subtitle_entries:
-            entry["placed"]["subtitle_note"] = "本批已取消后续工作，SRT 已保存。"
-    if slots and not uncertainty and not context.is_canceled():
-        try:
-            reserved = _timed_request("number_slots", "扫描已放置任务之间的缺号",
-                                      reference=payload["reference"], **slots)
+    with SmartEditSession(timing_log=timing_sink()) as session:
+        if slots:
+            slots = dict(slots, pending=[task["task_id"] for task in payload["tasks"] if task.get("task_id")])
+            reserved = _timed_request("number_slots", "写入已确认的编号占位", session=session,
+                                      reference=payload["reference"], before=True, **slots)
             numbers.update(reserved["numbers"])
-            slot_note = reserved["summary"]
-        except Exception as error:
-            slot_note = f"补缺号结果未确认：{error}"
-            uncertainty = True
+        context.report("在 Resolve 临时轨试排并核对 V1／A1", None)
+        numbering = {"begin": slots["begin"]} if slots else {}
+        data = _timed_request("apply", "试排及剪辑写入回执", session=session, reference=payload["reference"],
+                              tasks=payload["tasks"], **numbering,
+                              keep_short_music=payload.get("keep_short_music") is True)
+        rows = data["rows"]
+        for task in payload["tasks"][len(rows):]:
+            rows.append({"key": task["key"], "label": task["label"], "state": "not_started",
+                         "message": "前一任务的写入或恢复未确认，未继续提交。"})
+        pool_id = payload.get("music_pool_id")
+        used = []
+        uncertainty = any(row.get("recovery_unconfirmed") for row in rows)
+        music_entries = []
+        for row in sorted((row for row in rows if row["state"] == "placed"), key=lambda row: row["start"]):
+            if row.get("music") != "available":
+                continue
+            row["music"] = "pending"
+            if not pool_id or uncertainty or context.is_canceled():
+                row["message"] = row.get("message") or "A2 留空，补齐后再批量导出。"
+                continue
+            try:
+                music = music_api().select_music_segment(
+                    pool_id, row["duration_seconds"], avoid_item_ids=tuple(used)
+                )
+                if not music or music["pool_id"] != pool_id or not music.get("item_id") or music["item_id"] in used:
+                    row["message"] = "共享音乐库未返回能使用的曲目，补齐后再批量导出。"
+                    continue
+            except Exception as error:
+                row["message"] = f"共享音乐接口不可用：{error}。补齐后再批量导出。"
+                continue
+            used.append(music["item_id"])
+            music_entries.append({"placed": row, "music": music})
+        if music_entries and not uncertainty and not context.is_canceled():
+            context.report(f"正在批量核对并配乐 · {len(music_entries)} 项", None)
+            try:
+                if len(music_entries) == 1:
+                    only = music_entries[0]
+                    music_results = {
+                        only["placed"]["key"]: _timed_request(
+                            "music", "新增配乐写入回执", session=session,
+                            reference=payload["reference"], placed=only["placed"], music=only["music"]
+                        )
+                    }
+                else:
+                    music_results = _timed_request(
+                        "music_batch", "批量新增配乐写入回执", session=session,
+                        reference=payload["reference"], entries=music_entries
+                    )
+            except Exception as error:
+                music_results = {entry["placed"]["key"]: {
+                    "music": "pending", "message": f"A2 写入状态未确认：{error}", "recovery_unconfirmed": True,
+                } for entry in music_entries}
+            for entry in music_entries:
+                row = entry["placed"]
+                result = music_results.get(row["key"]) or {"music": "pending", "message": "未返回配乐结果。"}
+                row.update(result)
+                uncertainty |= bool(result.get("recovery_unconfirmed"))
+        jobs = {task["key"]: task for task in payload["tasks"]}
+        subtitle_entries = []
+        align_subtitles = payload.get("align_subtitles", False)
+        alignment_runner = _subtitle_alignment_runner(context) if align_subtitles else None
+        eligible_sub_rows = []
+        for row in rows:
+            task = jobs[row["key"]]
+            if row["state"] != "placed" or "subtitle_cues" not in task:
+                continue
+            row["subtitle"] = "pending"
+            if not (task.get("subtitle_text") if align_subtitles else task["subtitle_cues"]):
+                row["subtitle_note"] = "没有已核对的字幕。"
+                continue
+            eligible_sub_rows.append((row, task))
+
+        fps = data["reference"]["fps"]
+        # Pipeline 1-ahead FFmpeg audio decoding on CPU while GPU runs alignment (bit-exact PCM, 0 precision loss).
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="btv-audio-prefetch") as prefetcher:
+            def _schedule_prefetch(item_index):
+                if not align_subtitles or item_index >= len(eligible_sub_rows) or context.is_canceled():
+                    return None
+                next_row, next_task = eligible_sub_rows[item_index]
+                try:
+                    tdir = Path(next_task["task_dir"]).resolve(strict=True)
+                    out_dir = (tdir / next_task["output_folder_name"]).resolve()
+                    if out_dir.parent == tdir and _aligned_cache_path(next_task, next_row, fps, out_dir).is_file():
+                        return None
+                except Exception:
+                    return None
+                return prefetcher.submit(_decode_placed_audio, next_task, next_row, fps, context)
+
+            pending_audio = _schedule_prefetch(0) if len(eligible_sub_rows) > 1 else None
+            for idx, (row, task) in enumerate(eligible_sub_rows):
+                if context.is_canceled():
+                    row["subtitle_note"] = "本批已取消后续工作，字幕未写出。"
+                    continue
+                prefetched = None
+                if pending_audio is not None:
+                    try:
+                        prefetched = pending_audio.result()
+                    except Exception:
+                        prefetched = None
+                pending_audio = _schedule_prefetch(idx + 1)
+                try:
+                    with timing_task(task.get("task_id")), measure("生成并保存任务字幕"):
+                        path, cues = _write_placed_subtitles(
+                            task, row["cut_frames"], fps,
+                            skipped_cuts=row.get("skipped_cuts", ()),
+                            aligned_row=row if align_subtitles else None, context=context,
+                            alignment_runner=alignment_runner, prefetched_audio=prefetched,
+                        )
+                    row["srt"] = str(path)
+                    row["subtitle"] = "saved"
+                    if uncertainty:
+                        row["subtitle_note"] = "前一次写入或恢复未确认，已保存 SRT，未继续写入时间线。"
+                        continue
+                    info = path.stat()
+                except Exception as error:
+                    row["subtitle_note"] = f"字幕处理未完成：{error}"
+                    continue
+                subtitle_entries.append({"task_dir": task["task_dir"], "source": str(path),
+                                         "fingerprint": {"size": info.st_size, "mtime_ns": info.st_mtime_ns},
+                                         "placed": row, "cues": cues})
+        if subtitle_entries and not context.is_canceled():
+            context.report(f"正在对齐达芬奇字幕 · {len(subtitle_entries)} 项", None)
+            try:
+                subtitle_results = _send_subtitles(payload["reference"], subtitle_entries, fps, session=session)
+            except Exception as error:
+                subtitle_results = {entry["placed"]["key"]: {
+                    "subtitle_note": f"字幕写入状态未确认：{error}", "recovery_unconfirmed": True,
+                } for entry in subtitle_entries}
+            for entry in subtitle_entries:
+                row = entry["placed"]
+                result = subtitle_results[row["key"]]
+                row.update(result)
+                uncertainty |= bool(result.get("recovery_unconfirmed"))
+        elif subtitle_entries:
+            for entry in subtitle_entries:
+                entry["placed"]["subtitle_note"] = "本批已取消后续工作，SRT 已保存。"
+        if slots and not uncertainty and not context.is_canceled():
+            try:
+                reserved = _timed_request("number_slots", "扫描已放置任务之间的缺号", session=session,
+                                          reference=payload["reference"], **slots)
+                numbers.update(reserved["numbers"])
+                slot_note = reserved["summary"]
+            except Exception as error:
+                slot_note = f"补缺号结果未确认：{error}"
+                uncertainty = True
     placed = sum(row["state"] == "placed" for row in rows)
     pending = sum(row.get("music") == "pending" for row in rows)
     summary = f"已放置 V1／A1 {placed} 项，待补配乐 {pending} 项，未放置 {len(rows) - placed} 项"

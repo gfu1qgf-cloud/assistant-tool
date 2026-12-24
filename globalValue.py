@@ -108,10 +108,19 @@ class GlobalValue:
                 return cached
             source = self._model_source(requested)
             try:
+                if device == "cuda":
+                    try:
+                        import ctranslate2
+                        supported = set(ctranslate2.get_supported_compute_types("cuda"))
+                        compute_type = "float16" if "float16" in supported else "int8_float32"
+                    except Exception:
+                        compute_type = "int8_float32"
+                else:
+                    compute_type = "int8"
                 replacement = WhisperModel(
                     source,
                     device=device,
-                    compute_type="int8_float32" if device == "cuda" else "int8",
+                    compute_type=compute_type,
                     **({"local_files_only": True} if device == "cuda" or is_offline() else {}),
                 )
             except Exception as error:

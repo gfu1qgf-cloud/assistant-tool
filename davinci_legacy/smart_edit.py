@@ -342,18 +342,30 @@ class EditTimeline:
         return {source: self._media[target_id, key] for source, key in keys.items()}
 
     def import_into_task_bin(self, paths, target):
+        import time
         self.require_current(self.reference)
         pool = self.pool
         original = pool.GetCurrentFolder()
         target_id = uid(target)
         try:
             if uid(original) != target_id and not pool.SetCurrentFolder(target):
-                raise RuntimeError(f"无法进入任务素材箱「{target.GetName()}」。")
+                time.sleep(0.1)
+                if not pool.SetCurrentFolder(target):
+                    raise RuntimeError(f"无法进入任务素材箱「{target.GetName()}」。")
             self.require_current(self.reference)
+            if uid(pool.GetCurrentFolder()) != target_id:
+                pool.SetCurrentFolder(target)
+                time.sleep(0.08)
             if uid(pool.GetCurrentFolder()) != target_id:
                 raise RuntimeError("媒体池当前素材箱已变化，未导入。")
             imported = {uid(item) for item in pool.ImportMedia(list(map(str, paths.values()))) or []}
             matches = _clips_by_path(target, paths)
+            # Resolve can finish indexing large media files a fraction of a second after ImportMedia returns.
+            for _attempt in range(5):
+                if all(len(items) == 1 and (not imported or uid(items[0]) in imported) for items in matches.values()):
+                    break
+                time.sleep(0.15)
+                matches = _clips_by_path(target, paths)
             for key, items in matches.items():
                 if len(items) != 1 or (imported and uid(items[0]) not in imported):
                     raise RuntimeError(f"无法在任务素材箱确认导入「{Path(paths[key]).name}」，未放入时间线。")
@@ -1578,6 +1590,22 @@ def place_music(edit, placed, music):
     return {"music": "added", "message": ""}
 
 
+@timed("批量新增 A2 配乐")
+def place_music_batch(edit, entries):
+    results = {}
+    uncertainty = False
+    for entry in entries:
+        placed = entry["placed"]
+        key = placed["key"]
+        if uncertainty:
+            results[key] = {"music": "pending", "message": "前一任务配乐恢复未确认，已停止后续配乐。"}
+            continue
+        result = place_music(edit, placed, entry["music"])
+        results[key] = result
+        uncertainty = bool(result.get("recovery_unconfirmed"))
+    return results
+
+
 def _caption_text(text):
     return " ".join(str(text or "").split())
 
@@ -1870,6 +1898,8 @@ def dispatch(resolve, project, timeline, action, payload):
         return repair_gaps(edit, payload["task_dirs"], payload["repairs"])
     if action == "music":
         return place_music(edit, payload["placed"], payload["music"])
+    if action == "music_batch":
+        return place_music_batch(edit, payload["entries"])
     if action == "subtitle":
         _, item = _import_task_subtitle(edit, payload)
         return {"subtitle_media_id": uid(item), **_place_captions(edit, payload["placed"], item, payload["cues"])}
