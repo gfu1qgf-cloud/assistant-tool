@@ -8,6 +8,8 @@ from app_paths import APP_ROOT
 
 
 class GeminiKeysEditor(QtWidgets.QWidget):
+    changed = QtCore.pyqtSignal()
+
     def __init__(self, config=None, parent=None):
         super().__init__(parent)
         self.manager = GeminiKeyManager(config or {}, self)
@@ -52,9 +54,13 @@ class GeminiKeysEditor(QtWidgets.QWidget):
     def load_config(self, config):
         self.manager.apply_config(config, merge_local=False)
         self.key_list.clear()
-        for key in normalize_keys(config.get(KEYS_CONFIG_KEY, config.get("gemini_api_key", []))):
+        raw_keys = config.get(KEYS_CONFIG_KEY)
+        if not raw_keys:
+            raw_keys = config.get("gemini_api_key", [])
+        for key in normalize_keys(raw_keys):
             self._append_key(key)
         self.show_status()
+        self.changed.emit()
 
     def _append_key(self, key):
         if key not in self.keys():
@@ -76,9 +82,12 @@ class GeminiKeysEditor(QtWidgets.QWidget):
         return [self.key_list.item(i).data(QtCore.Qt.ItemDataRole.UserRole) for i in range(self.key_list.count())]
 
     def add_keys(self):
-        for key in normalize_keys(self.key_edit.text()):
+        added = normalize_keys(self.key_edit.text())
+        for key in added:
             self._append_key(key)
         self.key_edit.clear()
+        if added:
+            self.changed.emit()
 
     def remove_selected(self):
         selected = self.key_list.selectedItems()
@@ -94,6 +103,8 @@ class GeminiKeysEditor(QtWidgets.QWidget):
             self.key_list.takeItem(self.key_list.row(item))
         self.refresh_labels()
         self.show_status()
+        if selected:
+            self.changed.emit()
 
     def recover_backup(self):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
@@ -110,6 +121,8 @@ class GeminiKeysEditor(QtWidgets.QWidget):
         before = len(self.keys())
         for key in keys:
             self._append_key(key)
+        if len(self.keys()) != before:
+            self.changed.emit()
         QtWidgets.QMessageBox.information(
             self, "已读取备份", f"新增 {len(self.keys()) - before} 个 Key，目前共 {len(self.keys())} 个。\n点击保存后生效，其他设置不会从备份恢复。",
         )
@@ -127,6 +140,7 @@ class GeminiKeysEditor(QtWidgets.QWidget):
         self.manager.apply_config(config, merge_local=False)
         self.refresh_labels()
         self.show_status()
+        self.changed.emit()
 
     def show_status(self, *_args):
         item = self.key_list.currentItem()

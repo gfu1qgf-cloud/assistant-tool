@@ -64,7 +64,9 @@ class SettingsNavigationTests(unittest.TestCase):
         self.assertTrue(nav.plugin_group.isHidden())
         self.assertTrue(dialog.settingTabWidget.tabBar().isHidden())
         self.assertEqual(dialog.settingTabWidget.indexOf(dialog.tab_2), -1)
-        self.assertGreaterEqual(dialog.settingTabWidget.indexOf(dialog.gemini_keys_editor), 0)
+        self.assertGreaterEqual(dialog.settingTabWidget.indexOf(dialog.ai_service_keys), 0)
+        self.assertEqual(dialog.settingTabWidget.indexOf(dialog.gemini_keys_editor), -1)
+        self.assertIs(dialog.gemini_keys_editor, dialog.ai_service_keys.gemini_editor)
         self.assertGreaterEqual(dialog.settingTabWidget.indexOf(dialog.tab_4), 0)
 
     def test_new_plugin_pages_automatically_group_without_core_edits(self):

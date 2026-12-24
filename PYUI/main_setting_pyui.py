@@ -321,8 +321,8 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         self._build_background_tasks_tab()
         self._build_google_accounts_tab()
         self._build_network_tab()
-        self._build_gemini_tab()
         self.ai_service_keys = AIServiceKeysPage(self.settingTabWidget)
+        self.gemini_keys_editor = self.ai_service_keys.gemini_editor
         self.settingTabWidget.addTab(self.ai_service_keys, 'AI 服务密钥')
         self._build_elevenlabs_alignment_settings()
         self._build_flow_guard_tab()
@@ -379,7 +379,6 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         if empty_index >= 0 and self.tab_2.layout() is None:
             self.settingTabWidget.removeTab(empty_index)
         self.settingTabWidget.setTabText(self.settingTabWidget.indexOf(self.tab_4), "ElevenLabs 密钥")
-        self.settingTabWidget.setTabText(self.settingTabWidget.indexOf(self.gemini_keys_editor), "Gemini 密钥")
         if self.plugin_host is not None and self.plugin_host.plugin("task_delivery") is not None:
             self.task_result_tab.setProperty("settings_plugin_id", "task_delivery")
             self.task_result_tab.setProperty("settings_plugin_name", "任务交付")
@@ -463,7 +462,6 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
             load_task_hotkey = DEFAULT_LOAD_TASK_HOTKEY
         self.load_task_hotkey_edit.setKeySequence(QtGui.QKeySequence(load_task_hotkey))
         self._load_flow_guard_settings(flow_guard_settings)
-        self.gemini_keys_editor.load_config(config)
         self.ai_service_keys.load_config(config)
         theme_index = self.ui_theme_combo.findData(ui_theme)
         self.ui_theme_combo.setCurrentIndex(max(0, theme_index))
@@ -1543,15 +1541,10 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
                 )
             )
         config.update(self._get_task_result_config())
-        config.update(self.gemini_keys_editor.get_config())
         self.ai_service_keys.update_config(config)
         if self.plugin_host is not None:
             self.plugin_host.update_settings_config(config)
         return config
-
-    def _build_gemini_tab(self):
-        self.gemini_keys_editor = GeminiKeysEditor(parent=self.settingTabWidget)
-        self.settingTabWidget.addTab(self.gemini_keys_editor, 'AI 密钥')
 
     def _build_elevenlabs_alignment_settings(self):
         from PYUI.elevenlabs_key_probe import KeyProbeController

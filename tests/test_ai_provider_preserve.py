@@ -68,6 +68,33 @@ class ProviderPreservationTests(unittest.TestCase):
             self.assertEqual(conflicts, [])
             self.assertIn('openai', merged[KEYS_CONFIG_KEY])
             self.assertIn('openrouter', merged[KEYS_CONFIG_KEY])
+
+    def test_gemini_merged_into_ai_service_keys_preserves_legacy_configs_and_statuses(self):
+        legacy = {
+            **self.fixture(),
+            'gemini_api_keys': [],
+            'gemini_api_key': 'synthetic-legacy-single-gemini',
+            'gemini_api_key_statuses': {},
+        }
+        page = self.page(legacy)
+        page.select_provider('gemini')
+        self.assertEqual(page.service.currentData(), 'gemini')
+        self.assertEqual(page.gemini_editor.keys(), ['synthetic-legacy-single-gemini'])
+        projected = {}
+        page.update_config(projected)
+        self.assertEqual(projected['gemini_api_keys'], ['synthetic-legacy-single-gemini'])
+        self.assertIn('gemini_api_key_statuses', projected)
+        self.assertEqual(projected[KEYS_CONFIG_KEY], legacy[KEYS_CONFIG_KEY])
+
+    def test_editing_gemini_keys_in_ai_service_keys_does_not_disturb_other_providers(self):
+        config = {**self.fixture(), 'gemini_api_keys': ['synthetic-gemini-1']}
+        page = self.page(config)
+        page.gemini_editor.key_edit.setText('synthetic-gemini-2')
+        page.gemini_editor.add_keys()
+        projected = {}
+        page.update_config(projected)
+        self.assertEqual(projected['gemini_api_keys'], ['synthetic-gemini-1', 'synthetic-gemini-2'])
+        self.assertEqual(projected[KEYS_CONFIG_KEY], config[KEYS_CONFIG_KEY])
             self.assertEqual(merged['unrelated'], disk['unrelated'])
             disk = merged
 

@@ -3,9 +3,14 @@
 from copy import deepcopy
 
 from qt_compat import QtWidgets
+from PYUI.gemini_keys_pyui import GeminiKeysEditor
 from PYUI.provider_key_editor import ProviderKeysEditor
 from PYUI.wrapped_hint import WrappedHint
 from model.AIProviderKeys import ENV_KEYS, KEYS_CONFIG_KEY, PROVIDER_NAMES
+from model.GeminiKeyManager import (
+    KEYS_CONFIG_KEY as GEMINI_KEYS_CONFIG_KEY,
+    STATUSES_CONFIG_KEY as GEMINI_STATUSES_CONFIG_KEY,
+)
 
 
 class AIServiceKeysPage(QtWidgets.QWidget):
@@ -13,13 +18,15 @@ class AIServiceKeysPage(QtWidgets.QWidget):
         super().__init__(parent)
         self._loaded_pools = {}
         self._has_pools = False
+        self._has_gemini = False
+        self._gemini_loaded_snapshot = None
         self._compat_cloudflare_account = ''
         self.editors = {}
         self.errors = {}
         layout = QtWidgets.QVBoxLayout(self)
         layout.addWidget(WrappedHint(
             '试用台、图片翻版及其他使用这些服务的插件共用此处。切换服务商不会丢失待保存修改。'
-            '列表只显示脱敏标识，Key 由 Windows 当前用户加密。Gemini 和 ElevenLabs 仍在各自的程序设置页。', self))
+            'Gemini 密钥兼容沿用原有配置并自动记录冷却状态；其他服务商 Key 由 Windows 当前用户加密。ElevenLabs 仍在独立设置页。', self))
         self.service = QtWidgets.QComboBox(self)
         form = QtWidgets.QFormLayout()
         form.addRow('服务商', self.service)
@@ -50,6 +57,14 @@ class AIServiceKeysPage(QtWidgets.QWidget):
             body.addWidget(WrappedHint('也可使用环境变量 ' + env + '。', page))
             body.addStretch(1)
             self.pages.addWidget(page)
+        self.service.addItem('Gemini', 'gemini')
+        gemini_page = QtWidgets.QWidget(self.pages)
+        gemini_body = QtWidgets.QVBoxLayout(gemini_page)
+        gemini_body.setContentsMargins(0, 4, 0, 0)
+        self.gemini_editor = GeminiKeysEditor(parent=gemini_page)
+        self.gemini_editor.changed.connect(self._update_counts)
+        gemini_body.addWidget(self.gemini_editor)
+        self.pages.addWidget(gemini_page)
         self.service.currentIndexChanged.connect(self.pages.setCurrentIndex)
         layout.addStretch(1)
         self.load_config({})
@@ -80,6 +95,11 @@ class AIServiceKeysPage(QtWidgets.QWidget):
             self.errors[provider].setText(problem)
             self.errors[provider].setVisible(bool(problem))
             editor.setEnabled(not problem)
+        self._has_gemini = any(
+            key in config for key in (GEMINI_KEYS_CONFIG_KEY, 'gemini_api_key', GEMINI_STATUSES_CONFIG_KEY)
+        )
+        self.gemini_editor.load_config(config)
+        self._gemini_loaded_snapshot = deepcopy(self.gemini_editor.get_config())
         self._update_counts()
 
     def _update_counts(self):
@@ -88,9 +108,22 @@ class AIServiceKeysPage(QtWidgets.QWidget):
             count = len(self.editors[provider].pool['items'])
             total += count
             self.service.setItemText(self.service.findData(provider), f'{name}（{count} 个 Key）')
-        self.count.setText(f'共保存 {total} 个可读取的 Key（不含环境变量）。')
+        gemini_count = len(self.gemini_editor.keys())
+        gemini_index = self.service.findData('gemini')
+        if gemini_index >= 0:
+            self.service.setItemText(gemini_index, f'Gemini（{gemini_count} 个 Key）')
+        if gemini_count:
+            self.count.setText(f'共保存 {total} 个可读取的 Key，另含 {gemini_count} 个 Gemini Key（不含环境变量）。')
+        else:
+            self.count.setText(f'共保存 {total} 个可读取的 Key（不含环境变量）。')
 
     def update_config(self, config):
+        gemini_cfg = self.gemini_editor.get_config()
+        gemini_changed = gemini_cfg != self._gemini_loaded_snapshot
+        if self._has_gemini or gemini_changed or GEMINI_KEYS_CONFIG_KEY in config or GEMINI_STATUSES_CONFIG_KEY in config:
+            config[GEMINI_KEYS_CONFIG_KEY] = gemini_cfg[GEMINI_KEYS_CONFIG_KEY]
+            config[GEMINI_STATUSES_CONFIG_KEY] = gemini_cfg[GEMINI_STATUSES_CONFIG_KEY]
+            self._gemini_loaded_snapshot = deepcopy(gemini_cfg)
         source = config.get(KEYS_CONFIG_KEY, self._loaded_pools)
         if not isinstance(source, dict):
             if any(editor.dirty for editor in self.editors.values()):

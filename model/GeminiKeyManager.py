@@ -76,7 +76,10 @@ class GeminiKeyManager(QtCore.QObject):
 
     def apply_config(self, config, merge_local=True):
         with self._lock:
-            self._keys = normalize_keys(config.get(KEYS_CONFIG_KEY, config.get("gemini_api_key", [])))
+            raw_keys = config.get(KEYS_CONFIG_KEY)
+            if not raw_keys:
+                raw_keys = config.get("gemini_api_key", [])
+            self._keys = normalize_keys(raw_keys)
             register_sensitive_values(self._keys)
             self._statuses = merge_statuses(config.get(STATUSES_CONFIG_KEY, {}),
                                             self._statuses if merge_local else {})
@@ -192,4 +195,4 @@ class GeminiKeyManager(QtCore.QObject):
             return "离线安全模式已暂停 Gemini 云端生成；密钥仍保留，关闭离线模式并重启后可使用。"
         with self._lock:
             count = len(self._keys)
-        return ("未配置 Gemini Key" if not count else "Gemini Key 当前均不可用或处于冷却中") + "；请查看程序设置 → AI 密钥。"
+        return ("未配置 Gemini Key" if not count else "Gemini Key 当前均不可用或处于冷却中") + "；请查看程序设置 → AI 服务密钥 → Gemini。"
