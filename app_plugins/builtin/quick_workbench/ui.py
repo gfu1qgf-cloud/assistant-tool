@@ -96,6 +96,10 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self._cut = self._animation(650)
         self._locate_pulse = self._animation(1100)
         self._locate_pulse.setEasingCurve(QtCore.QEasingCurve.Type.Linear)
+        self._hud_phase = 0.0
+        self._hud_timer = QtCore.QTimer(self)
+        self._hud_timer.setInterval(55)
+        self._hud_timer.timeout.connect(self._advance_hud_phase)
         self._axis = "horizontal"
         self.setToolTip("悬停查看剪贴板；处理文件时，把文件拖到主球。")
 
@@ -518,8 +522,18 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self._progress_phase = (self._progress_phase + 15) % 360
         self._update_ball_progress()
 
+    def _advance_hud_phase(self):
+        active = self.dragging or self._clip_hover is not None or self._dashboard_open or self._task_progress.running
+        self._hud_phase = (self._hud_phase + (0.022 if active else 0.0055)) % 1.0
+        if self.dragging or self._clip_hover is not None or self._dashboard_open:
+            self.update()
+        else:
+            self._update_ball_progress()
+
     def showEvent(self, event):
         super().showEvent(event)
+        if not self._hud_timer.isActive():
+            self._hud_timer.start()
         if self._background is not None:
             self._background.changed.connect(self._schedule_progress_refresh)
             self._refresh_task_progress()
@@ -527,6 +541,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
     def hideEvent(self, event):
         if self._background is not None:
             self._background.changed.disconnect(self._schedule_progress_refresh)
+        self._hud_timer.stop()
         self._progress_refresh.stop()
         self._progress_motion.stop()
         self._locate_pulse.stop()
@@ -691,20 +706,51 @@ class WorkbenchWindow(QtWidgets.QWidget):
 
     def _rail(self, painter, parent, child, active):
         path = connector(parent, child, self.orbit.direction)
-        # The painted stroke forms a continuous native drop hit surface.
-        self._ink(painter, "#700B2135", 23)
+        painter.save()
+        painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+        # Near-invisible stroke preserves the continuous native drop hit surface.
+        self._ink(painter, "#050B2135", 22)
         painter.drawPath(path)
-        self._ink(painter, "#AA5FEBE0" if active else "#956882A7", 1.4)
-        painter.drawPath(path)
+        if active:
+            for color, width in (("#3238BDF8", 7.0), ("#C85CF2DE", 2.3), ("#F5ECFFFF", 1.0)):
+                self._ink(painter, color, width)
+                painter.drawPath(path)
+            if path.length() > 10:
+                t = (self._hud_phase * 1.35) % 1.0
+                head = path.pointAtPercent(t)
+                flare = QtGui.QRadialGradient(head, 6.8)
+                flare.setColorAt(0.0, QtGui.QColor("#FFFFFFFF"))
+                flare.setColorAt(0.45, QtGui.QColor("#CC69F7D7"))
+                flare.setColorAt(1.0, QtGui.QColor("#0038BDF8"))
+                painter.setPen(QtCore.Qt.PenStyle.NoPen)
+                painter.setBrush(flare)
+                painter.drawEllipse(head, 6.8, 6.8)
+                painter.setBrush(QtGui.QColor("#FFFFFF"))
+                painter.drawEllipse(head, 1.7, 1.7)
+        else:
+            for color, width in (("#1E38BDF8", 3.8), ("#886EB4D6", 1.3)):
+                self._ink(painter, color, width)
+                painter.drawPath(path)
+        # Glowing terminal energy socket rings at both ends
+        for pct in (0.0, 1.0):
+            pt = path.pointAtPercent(pct)
+            if active:
+                painter.setPen(QtCore.Qt.PenStyle.NoPen)
+                painter.setBrush(QtGui.QColor("#5569F7D7"))
+                painter.drawEllipse(pt, 4.2, 4.2)
+            painter.setBrush(QtGui.QColor("#081527"))
+            self._ink(painter, "#B4FFF5" if active else "#7A74C4E2", 1.2 if active else 0.95)
+            painter.drawEllipse(pt, 2.2 if active else 1.7, 2.2 if active else 1.7)
+        painter.restore()
 
     def _chip(self, painter, rect, text, icon="", *, active=False, muted=False, danger=False):
         center = rect.center()
         radius = rect.height() / 2
         painter.setPen(QtCore.Qt.PenStyle.NoPen)
         if danger:
-            painter.setBrush(QtGui.QColor("#48FB7185" if active else "#26FB7185"))
+            painter.setBrush(QtGui.QColor("#52FB7185" if active else "#26FB7185"))
         else:
-            painter.setBrush(QtGui.QColor("#384DDEDB" if active else "#1D408795"))
+            painter.setBrush(QtGui.QColor("#4452F0E2" if active else "#1E38BDF8"))
         painter.drawRoundedRect(rect.adjusted(-3, -3, 3, 3), radius + 3, radius + 3)
         fill = QtGui.QLinearGradient(rect.topLeft(), rect.bottomLeft())
         if danger:
@@ -712,12 +758,17 @@ class WorkbenchWindow(QtWidgets.QWidget):
             fill.setColorAt(1, QtGui.QColor("#2B131B" if active else "#1C1219"))
             border = "#FB7185" if active else "#9E5363"
         else:
-            fill.setColorAt(0, QtGui.QColor("#233D51" if active else "#1B3047"))
-            fill.setColorAt(1, QtGui.QColor("#0D312F" if active else "#101A2C"))
-            border = "#69F7D7" if active else "#527185"
+            fill.setColorAt(0, QtGui.QColor("#25445B" if active else "#1A3049"))
+            fill.setColorAt(1, QtGui.QColor("#0C3232" if active else "#0D182A"))
+            border = "#72FFE6" if active else "#557F9A"
         painter.setBrush(fill)
-        self._ink(painter, border, 1.25)
+        self._ink(painter, border, 1.35 if active else 1.15)
         painter.drawRoundedRect(rect, radius, radius)
+        # Subtle holographic glass rim highlight
+        sheen_color = "#55FFE4E6" if danger else ("#70C8FFF5" if active else "#3094E2FF")
+        self._ink(painter, sheen_color, 0.9)
+        painter.drawLine(QtCore.QPointF(rect.left() + radius, rect.top() + 1.2),
+                         QtCore.QPointF(rect.right() - radius, rect.top() + 1.2))
         gutter = 10
         if icon and rect.width() > 72:
             point = QtCore.QPointF(rect.left() + 18, center.y())
@@ -761,22 +812,84 @@ class WorkbenchWindow(QtWidgets.QWidget):
 
     def _ball(self, painter, rect):
         center = rect.center()
-        for offset, color in ((_GLOW_RADIUS, "#154DF2D8"), (4, "#244DF2D8")):
-            painter.setPen(QtCore.Qt.PenStyle.NoPen)
-            painter.setBrush(QtGui.QColor(color))
-            painter.drawEllipse(rect.adjusted(-offset, -offset, offset, offset))
-        gradient = QtGui.QRadialGradient(QtCore.QPointF(center.x() - 8, center.y() - 10), 47)
-        gradient.setColorAt(0, QtGui.QColor("#255767" if self.dragging else "#233D57"))
-        gradient.setColorAt(1, QtGui.QColor("#071021"))
+        r = rect.width() / 2.0
+        pulse = 0.5 + 0.5 * math.sin(self._hud_phase * math.tau * 1.4)
+
+        # 1. Breathing volumetric sci-fi aura
+        aura_r = r + _GLOW_RADIUS
+        aura = QtGui.QRadialGradient(center, aura_r)
+        aura.setColorAt(0.62, QtGui.QColor(77, 242, 216, int((58 if self.dragging else 34) + 18 * pulse)))
+        aura.setColorAt(0.84, QtGui.QColor(56, 189, 248, int((28 if self.dragging else 16) + 10 * pulse)))
+        aura.setColorAt(1.0, QtGui.QColor(56, 189, 248, 0))
+        painter.setPen(QtCore.Qt.PenStyle.NoPen)
+        painter.setBrush(aura)
+        painter.drawEllipse(center, aura_r, aura_r)
+
+        # 2. Outer HUD micro radar tick ring (24 ticks around the rim)
+        painter.save()
+        tick_in = r + 1.4
+        for i in range(24):
+            major = (i % 6 == 0)
+            angle = math.radians(i * 15.0 + self._hud_phase * 24.0)
+            ca, sa = math.cos(angle), math.sin(angle)
+            tick_out = r + (4.2 if major else 2.8)
+            self._ink(painter, "#A869F7D7" if (major or self.dragging) else "#4A67C6E8", 1.15 if major else 0.75)
+            painter.drawLine(QtCore.QPointF(center.x() + ca * tick_in, center.y() + sa * tick_in),
+                             QtCore.QPointF(center.x() + ca * tick_out, center.y() + sa * tick_out))
+        painter.restore()
+
+        # 3. Obsidian-navy holographic glass dome
+        gradient = QtGui.QRadialGradient(QtCore.QPointF(center.x() - r * 0.28, center.y() - r * 0.34), r * 1.55)
+        gradient.setColorAt(0.0, QtGui.QColor("#2A6D80" if self.dragging else "#254866"))
+        gradient.setColorAt(0.55, QtGui.QColor("#0E2239"))
+        gradient.setColorAt(1.0, QtGui.QColor("#050C1B"))
         painter.setBrush(gradient)
-        self._ink(painter, "#6BFFE2" if self.dragging else "#57989C", 1.5)
+        self._ink(painter, "#78FFE8" if self.dragging else "#5CAAB2", 1.6)
         painter.drawEllipse(rect)
-        ring = rect.adjusted(4, 4, -4, -4)
+
+        # 4. Faint inner hexagonal wireframe + upper specular glass crescent
+        painter.save()
+        clip = QtGui.QPainterPath()
+        clip.addEllipse(rect.adjusted(1.5, 1.5, -1.5, -1.5))
+        painter.setClipPath(clip)
+        hex_r = r * 0.64
+        hex_pts = [QtCore.QPointF(center.x() + hex_r * math.cos(math.radians(a + self._hud_phase * 18.0)),
+                                  center.y() + hex_r * math.sin(math.radians(a + self._hud_phase * 18.0)))
+                   for a in range(0, 360, 60)]
+        hex_pts.append(hex_pts[0])
         painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
-        self._ink(painter, "#BA53F5D7", 1.5)
-        painter.drawArc(ring, 18 * 16, 106 * 16)
-        self._ink(painter, "#C18796FF", 1.25)
-        painter.drawArc(ring, 206 * 16, 82 * 16)
+        self._ink(painter, "#2469F7D7", 0.85)
+        painter.drawPolyline(QtGui.QPolygonF(hex_pts))
+        sheen_rect = QtCore.QRectF(rect.left() + r * 0.24, rect.top() + r * 0.10, r * 1.52, r * 0.72)
+        sheen = QtGui.QLinearGradient(sheen_rect.topLeft(), sheen_rect.bottomLeft())
+        sheen.setColorAt(0.0, QtGui.QColor("#40D8FFF9"))
+        sheen.setColorAt(1.0, QtGui.QColor("#00D8FFF9"))
+        painter.setPen(QtCore.Qt.PenStyle.NoPen)
+        painter.setBrush(sheen)
+        painter.drawEllipse(sheen_rect)
+        painter.restore()
+
+        # 5. Dual counter-rotating Arc-Reactor orbital energy arcs
+        painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+        outer_ring = rect.adjusted(3.6, 3.6, -3.6, -3.6)
+        inner_ring = rect.adjusted(6.8, 6.8, -6.8, -6.8)
+        rot_cw = int(self._hud_phase * 360.0)
+        rot_ccw = int(-self._hud_phase * 480.0)
+        self._ink(painter, "#D653F5D7", 1.55)
+        painter.drawArc(outer_ring, (18 - rot_cw) * 16, 98 * 16)
+        painter.drawArc(outer_ring, (198 - rot_cw) * 16, 62 * 16)
+        self._ink(painter, "#CE8796FF", 1.2)
+        painter.drawArc(inner_ring, (210 - rot_ccw) * 16, 84 * 16)
+        painter.drawArc(inner_ring, (42 - rot_ccw) * 16, 42 * 16)
+        # Micro orbital energy node riding the outer cyan arc
+        node_rad = math.radians(-(18 - rot_cw))
+        node_pt = QtCore.QPointF(center.x() + (r - 3.6) * math.cos(node_rad),
+                                 center.y() + (r - 3.6) * math.sin(node_rad))
+        painter.setPen(QtCore.Qt.PenStyle.NoPen)
+        painter.setBrush(QtGui.QColor("#E8FFFFFF"))
+        painter.drawEllipse(node_pt, 1.55, 1.55)
+
+        # 6. Center holographic core icon
         painter.save()
         painter.translate(center)
         scale = min(1.65, rect.width() / 57)
@@ -785,13 +898,19 @@ class WorkbenchWindow(QtWidgets.QWidget):
             self._saw(painter, QtCore.QPointF(), float(self._cut.currentValue() or 0))
             painter.restore()
             return
-        self._ink(painter, "#E2FFF7", 1.8)
+        core_glow = QtGui.QRadialGradient(QtCore.QPointF(0, 0), 13.5)
+        core_glow.setColorAt(0.0, QtGui.QColor("#5869F7D7"))
+        core_glow.setColorAt(1.0, QtGui.QColor("#0069F7D7"))
+        painter.setPen(QtCore.Qt.PenStyle.NoPen)
+        painter.setBrush(core_glow)
+        painter.drawEllipse(QtCore.QPointF(0, 0), 13.5, 13.5)
+        self._ink(painter, "#EBFFF9", 1.8)
         x = y = 0
         points = [QtCore.QPointF(x + dx, y + dy) for dx, dy in ((-11, 0), (0, -8), (11, 0), (0, 8), (-11, 0))]
         painter.drawPolyline(QtGui.QPolygonF(points))
         painter.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x - 9, y + 6), QtCore.QPointF(x, y + 12), QtCore.QPointF(x + 9, y + 6)]))
-        painter.setBrush(QtGui.QColor("#76FFE1"))
-        painter.drawEllipse(QtCore.QPointF(x, y - 1), 2.2, 2.2)
+        painter.setBrush(QtGui.QColor("#8CFFF0"))
+        painter.drawEllipse(QtCore.QPointF(x, y - 1), 2.3, 2.3)
         painter.restore()
 
     def _draw_task_progress(self, painter, rect):
@@ -900,22 +1019,40 @@ class WorkbenchWindow(QtWidgets.QWidget):
                     self._chip(painter, child, label, values.get("axis", ""), active=i == self.hover_choice)
                 painter.setOpacity(1)
         elif self._dashboard_open:
+            br = self._dashboard_bridge
+            cy = float(self.anchor.y())
+            # Subtle hit bridge keeps mouse transition to clipboard panel smooth
             painter.setPen(QtCore.Qt.PenStyle.NoPen)
-            painter.setBrush(QtGui.QColor("#861B4163"))
-            painter.drawRoundedRect(self._dashboard_bridge, 5, 5)
-            self._ink(painter, "#A864CFFF", 1.1)
-            painter.drawLine(QtCore.QLineF(self._dashboard_bridge.left(), self.anchor.y(),
-                                          self._dashboard_bridge.right(), self.anchor.y()))
+            painter.setBrush(QtGui.QColor("#121B4163"))
+            painter.drawRoundedRect(br, 5, 5)
+            # Dual-rail magnetic data bus + central neon fiber core
+            for dy, color, width in ((-3.0, "#5538BDF8", 1.0), (3.0, "#5538BDF8", 1.0),
+                                     (0.0, "#3638BDF8", 5.5), (0.0, "#CC69F7D7", 1.6)):
+                self._ink(painter, color, width)
+                painter.drawLine(QtCore.QLineF(br.left(), cy + dy, br.right(), cy + dy))
+            if br.width() > 6:
+                t = (self._hud_phase * 1.4) % 1.0
+                px = br.left() + br.width() * t
+                pulse_pt = QtCore.QPointF(px, cy)
+                flare = QtGui.QRadialGradient(pulse_pt, 5.5)
+                flare.setColorAt(0.0, QtGui.QColor("#FFFFFFFF"))
+                flare.setColorAt(0.5, QtGui.QColor("#BB69F7D7"))
+                flare.setColorAt(1.0, QtGui.QColor("#0038BDF8"))
+                painter.setPen(QtCore.Qt.PenStyle.NoPen)
+                painter.setBrush(flare)
+                painter.drawEllipse(pulse_pt, 5.5, 5.5)
         elif _STATUS in orbit.actions:
             self._rail(painter, orbit.ball, orbit.actions[_STATUS], True)
             self._chip(painter, orbit.actions[_STATUS], self._brief, muted=True)
         if self.satellites:
             items = self.plugin.clipboard_items()
-            paint_connections(painter, self._satellite_idle_path, self._satellite_paths.get(self._clip_hover))
+            paint_connections(painter, self._satellite_idle_path, self._satellite_paths.get(self._clip_hover),
+                              routes=self._satellite_routes, hot_key=self._clip_hover, phase=self._hud_phase)
             for item in items:
                 rect = self.satellites.get(item.key)
                 if rect is not None:
-                    paint_satellite(painter, item, rect, item.key == self._clip_hover, item.key == self._clip_flash)
+                    paint_satellite(painter, item, rect, item.key == self._clip_hover,
+                                    item.key == self._clip_flash, phase=self._hud_phase)
         self._ball(painter, orbit.ball)
         self._draw_locate_pulse(painter, orbit.ball)
         self._draw_task_progress(painter, orbit.ball)
@@ -931,5 +1068,5 @@ class WorkbenchWindow(QtWidgets.QWidget):
             painter.setFont(font)
             painter.drawText(tag, QtCore.Qt.AlignmentFlag.AlignCenter, f"+{self._overflow}")
         if self._satellite_routes:
-            paint_ports(painter, self._satellite_routes, self._clip_hover)
+            paint_ports(painter, self._satellite_routes, self._clip_hover, phase=self._hud_phase)
         painter.end()

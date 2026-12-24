@@ -96,53 +96,118 @@ def rounded_route(route):
     return path
 
 
-def paint_connections(painter, idle_path, selected):
+def paint_connections(painter, idle_path, selected, *, routes=None, hot_key=None, phase=0.0):
     painter.save()
     pen = QtGui.QPen()
     pen.setCapStyle(QtCore.Qt.PenCapStyle.RoundCap)
-    groups = [(idle_path, (("#4472BEDD", 1),))]
+    pen.setJoinStyle(QtCore.Qt.PenJoinStyle.RoundJoin)
+
+    # 1. Idle fiber-optic PCB traces (soft outer cyan halo + crisp circuit core)
+    for color, width in (("#1C38BDF8", 3.4), ("#686AD6F0", 1.15)):
+        pen.setWidthF(width)
+        pen.setColor(QtGui.QColor(color))
+        painter.setPen(pen)
+        painter.drawPath(idle_path)
+
+    # 2. Micro PCB Via rings at intermediate 45-degree elbows
+    if routes:
+        for key, route in routes.items():
+            is_hot = key == hot_key
+            pts = route.points[1:-1] if len(route.points) > 2 else ()
+            for pt in pts:
+                if is_hot:
+                    painter.setPen(QtCore.Qt.PenStyle.NoPen)
+                    painter.setBrush(QtGui.QColor("#5569F7D7"))
+                    painter.drawEllipse(pt, 4.0, 4.0)
+                painter.setBrush(QtGui.QColor("#091629"))
+                painter.setPen(QtGui.QPen(QtGui.QColor("#A8FFF4" if is_hot else "#6E65C7E8"), 1.15 if is_hot else 0.9))
+                painter.drawEllipse(pt, 2.0 if is_hot else 1.45, 2.0 if is_hot else 1.45)
+
+    # 3. Active / hovered 3-layer laser fiber beam + live traveling photon pulse
     if selected is not None:
-        groups.append((selected, (("#4E43C9FF", 4), ("#F096F2FF", 1.5))))
-    for path, layers in groups:
-        for color, width in layers:
+        for color, width in (("#3638BDF8", 6.8), ("#C85CF2DE", 2.4), ("#F5ECFFFF", 1.0)):
             pen.setWidthF(width)
             pen.setColor(QtGui.QColor(color))
             painter.setPen(pen)
-            painter.drawPath(path)
+            painter.drawPath(selected)
+        if selected.length() > 12:
+            t = (phase * 1.15) % 1.0
+            head = selected.pointAtPercent(t)
+            flare = QtGui.QRadialGradient(head, 6.5)
+            flare.setColorAt(0.0, QtGui.QColor("#FFFFFFFF"))
+            flare.setColorAt(0.45, QtGui.QColor("#CC69F7D7"))
+            flare.setColorAt(1.0, QtGui.QColor("#0038BDF8"))
+            painter.setPen(QtCore.Qt.PenStyle.NoPen)
+            painter.setBrush(flare)
+            painter.drawEllipse(head, 6.5, 6.5)
+            painter.setBrush(QtGui.QColor("#FFFFFF"))
+            painter.drawEllipse(head, 1.7, 1.7)
     painter.restore()
 
 
-def paint_ports(painter, routes, hot):
+def paint_ports(painter, routes, hot, *, phase=0.0):
     painter.save()
-    painter.setPen(QtCore.Qt.PenStyle.NoPen)
     for key, route in routes.items():
         point, active = route.points[0], key == hot
         if active:
-            radius = 5.6
-            glow = QtGui.QRadialGradient(point, radius)
-            glow.setColorAt(0, QtGui.QColor("#B57ADCFF"))
+            pulse = 5.4 + 1.2 * math.sin(phase * math.tau * 2.0)
+            glow = QtGui.QRadialGradient(point, pulse)
+            glow.setColorAt(0, QtGui.QColor("#D87CFFF0"))
+            glow.setColorAt(0.55, QtGui.QColor("#6638BDF8"))
             glow.setColorAt(1, QtGui.QColor("#004BC9FF"))
+            painter.setPen(QtCore.Qt.PenStyle.NoPen)
             painter.setBrush(glow)
-            painter.drawEllipse(point, radius, radius)
-        painter.setBrush(QtGui.QColor("#EEFBFF" if active else "#668BD4E9"))
-        painter.drawEllipse(point, 2 if active else 1.15, 2 if active else 1.15)
+            painter.drawEllipse(point, pulse, pulse)
+            painter.setBrush(QtGui.QColor("#091629"))
+            painter.setPen(QtGui.QPen(QtGui.QColor("#D8FFF9"), 1.3))
+            painter.drawEllipse(point, 2.5, 2.5)
+            painter.setPen(QtCore.Qt.PenStyle.NoPen)
+            painter.setBrush(QtGui.QColor("#FFFFFF"))
+            painter.drawEllipse(point, 1.1, 1.1)
+        else:
+            painter.setBrush(QtGui.QColor("#0A172B"))
+            painter.setPen(QtGui.QPen(QtGui.QColor("#7878D4EE"), 1.0))
+            painter.drawEllipse(point, 1.8, 1.8)
     painter.restore()
 
 
-def paint_satellite(painter, item, rect, hot=False, flash=False):
+def paint_satellite(painter, item, rect, hot=False, flash=False, *, phase=0.0):
     fill, edge, ink = TONES[item.kind]
     if item.locked:
         edge = "#FFDA83"
     painter.save()
     painter.setPen(QtCore.Qt.PenStyle.NoPen)
-    painter.setBrush(QtGui.QColor("#497AFFE5" if hot or flash else "#234CAFB8"))
-    painter.drawEllipse(rect.adjusted(-4, -4, 4, 4))
+    bloom_r = rect.width() * 0.78
+    bloom = QtGui.QRadialGradient(rect.center(), bloom_r)
+    glow_color = QtGui.QColor(edge)
+    glow_color.setAlpha(115 if (hot or flash) else 48)
+    bloom.setColorAt(0.0, glow_color)
+    bloom.setColorAt(1.0, QtGui.QColor(0, 0, 0, 0))
+    painter.setBrush(bloom)
+    painter.drawEllipse(rect.adjusted(-6, -6, 6, 6))
+
+    # Outer HUD radar targeting arcs
+    hud_ring = rect.adjusted(-2.6, -2.6, 2.6, 2.6)
+    spin = int((phase * 140) % 360) if hot else 0
+    arc_color = QtGui.QColor(edge)
+    arc_color.setAlpha(225 if (hot or flash) else 105)
+    painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+    painter.setPen(QtGui.QPen(arc_color, 1.35 if hot else 0.9, QtCore.Qt.PenStyle.SolidLine, QtCore.Qt.PenCapStyle.RoundCap))
+    painter.drawArc(hud_ring, (25 + spin) * 16, 65 * 16)
+    painter.drawArc(hud_ring, (205 + spin) * 16, 65 * 16)
+
     gradient = QtGui.QLinearGradient(rect.topLeft(), rect.bottomRight())
     gradient.setColorAt(0, QtGui.QColor(fill))
-    gradient.setColorAt(1, QtGui.QColor("#0D182C"))
+    gradient.setColorAt(1, QtGui.QColor("#091324"))
     painter.setBrush(gradient)
-    painter.setPen(QtGui.QPen(QtGui.QColor(edge), 2 if item.locked or hot else 1.35))
+    painter.setPen(QtGui.QPen(QtGui.QColor(edge), 1.9 if item.locked or hot else 1.25))
     painter.drawEllipse(rect)
+
+    # Subtle top glass specular crescent
+    gloss = QtCore.QRectF(rect.left() + 4, rect.top() + 2.5, rect.width() - 8, rect.height() * 0.36)
+    painter.setPen(QtCore.Qt.PenStyle.NoPen)
+    painter.setBrush(QtGui.QColor(255, 255, 255, 36 if hot else 22))
+    painter.drawEllipse(gloss)
 
     painter.translate(rect.center())
     painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
