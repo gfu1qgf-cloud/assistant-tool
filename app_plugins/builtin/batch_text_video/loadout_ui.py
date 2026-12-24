@@ -1,9 +1,16 @@
-"""RPG-inspired Loadout / Equipment Board for batch_text_video.
+"""True RPG-style Hero Loadout / Equipment Screen for batch_text_video.
 
-Pure visual & shortcut projection over the existing ``owner.state`` and
-``owner.layer_panel``: no new storage schema, zero migration, 100% live sync
-with the full studio workspace.
+Visual layout:
+  - Center: Glowing 9:16 Video Core ("英雄立绘") with live equipped preview/aura
+  - Left/Right wings: 4 core equipment sockets (背景, 文案, 人声+字幕附魔宝石, 音乐)
+    connected to the central core via glowing energy conduits
+  - Top crown: Reserved Rune socket (🔮 符文)
+  - Bottom belt: Square RPG accessory sockets with real thumbnails & rarity glow
+
+Pure visual & shortcut projection over ``owner.state`` and ``owner.layer_panel``:
+zero storage schema changes, 100% seamless live sync with ``工坊精调``.
 """
+import math
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets
@@ -13,156 +20,30 @@ from .engine import AUDIO_SUFFIXES, VIDEO_SUFFIXES
 
 ACCESSORY_KINDS = ("image", "text", "watermark", "audio_visualizer", "node_effect")
 KIND_BADGE = {
-    "image": ("🖼", "视觉饰品"),
-    "text": ("🔤", "文本饰品"),
-    "watermark": ("🏷", "四角水印"),
-    "audio_visualizer": ("📊", "音频可视化"),
-    "node_effect": ("⚡", "节点效果"),
+    "image": ("视觉饰品", "#38BDF8"),
+    "text": ("文本饰品", "#FBBF24"),
+    "watermark": ("四角水印", "#A78BFA"),
+    "audio_visualizer": ("音频波形", "#34D399"),
+    "node_effect": ("节点效果", "#FB7185"),
 }
-SOURCE_LABELS = {
-    "file": "固定",
-    "sequence": "序列轮换",
-    "pool": "池轮换",
-    "custom": "固定文案",
-    "task": "按任务",
+SOURCE_SHORT = {
+    "file": "固",
+    "sequence": "序",
+    "pool": "池",
+    "custom": "固",
+    "task": "任",
 }
 MIN_ACCESSORY_SLOTS = 6
 
-LOADOUT_QSS = """
-QFrame#loadoutBoard {
-    background: #0F172A;
-    border: 1px solid #2A3F5F;
-    border-radius: 12px;
+RARITY_COLORS = {
+    "sky": (QtGui.QColor("#38BDF8"), QtGui.QColor("#0C4A6E")),
+    "amber": (QtGui.QColor("#F59E0B"), QtGui.QColor("#78350F")),
+    "emerald": (QtGui.QColor("#34D399"), QtGui.QColor("#064E3B")),
+    "violet": (QtGui.QColor("#A78BFA"), QtGui.QColor("#3B0764")),
+    "cyan": (QtGui.QColor("#69F7D7"), QtGui.QColor("#115E59")),
+    "rose": (QtGui.QColor("#FB7185"), QtGui.QColor("#881337")),
+    "gold": (QtGui.QColor("#FBBF24"), QtGui.QColor("#713F12")),
 }
-QLabel#loadoutHeader {
-    color: #E2F1FF;
-    font-size: 13px;
-    font-weight: 700;
-    background: transparent;
-}
-QLabel#loadoutSub {
-    color: #8BA3C0;
-    font-size: 11px;
-    background: transparent;
-}
-QLabel#loadoutSection {
-    color: #9DD9F3;
-    font-size: 11px;
-    font-weight: 700;
-    background: transparent;
-}
-QFrame#slotCard {
-    background: #162238;
-    border: 1.5px solid #324A6D;
-    border-radius: 10px;
-}
-QFrame#slotCard[state="equipped"] {
-    background: #182842;
-    border: 1.5px solid #4E86B5;
-}
-QFrame#slotCard[accent="sky"][state="equipped"] {
-    border-color: #38BDF8;
-}
-QFrame#slotCard[accent="amber"][state="equipped"] {
-    border-color: #F59E0B;
-}
-QFrame#slotCard[accent="emerald"][state="equipped"] {
-    border-color: #34D399;
-}
-QFrame#slotCard[accent="violet"][state="equipped"] {
-    border-color: #A78BFA;
-}
-QFrame#slotCard[accent="cyan"][state="equipped"] {
-    border-color: #69F7D7;
-}
-QFrame#slotCard[state="disabled"] {
-    background: #131B2C;
-    border: 1.5px solid #334155;
-}
-QFrame#slotCard[state="empty"] {
-    background: #111A2C;
-    border: 1.5px dashed #364F72;
-}
-QFrame#slotCard[dragOver="true"] {
-    background: #1D3554;
-    border: 2px solid #69F7D7;
-}
-QLabel#slotKind {
-    color: #8BA3C0;
-    font-size: 11px;
-    font-weight: 600;
-    background: transparent;
-}
-QLabel#slotTitle {
-    color: #F0F9FF;
-    font-size: 13px;
-    font-weight: 700;
-    background: transparent;
-}
-QLabel#slotTitle[muted="true"] {
-    color: #64748B;
-}
-QLabel#slotBadge {
-    color: #B6E7FF;
-    background: #0D192B;
-    border: 1px solid #314B6E;
-    border-radius: 5px;
-    padding: 2px 6px;
-    font-size: 11px;
-}
-QPushButton#enchantChip {
-    background: #1B2D48;
-    color: #FDE68A;
-    border: 1px solid #D97706;
-    border-radius: 6px;
-    padding: 2px 7px;
-    font-size: 11px;
-    font-weight: 600;
-}
-QPushButton#enchantChip:hover {
-    background: #274063;
-    border-color: #FBBF24;
-    color: #FEF3C7;
-}
-QPushButton#enchantChip[enchantState="idle"] {
-    background: #121C2E;
-    color: #7C93B0;
-    border: 1px dashed #3B5274;
-}
-QPushButton#enchantChip[enchantState="idle"]:hover {
-    color: #CBD5E1;
-    border-color: #69F7D7;
-}
-QPushButton#slotMiniBtn {
-    background: transparent;
-    color: #94A3B8;
-    border: none;
-    border-radius: 4px;
-    padding: 1px 4px;
-    font-size: 11px;
-}
-QPushButton#slotMiniBtn:hover {
-    background: #263B59;
-    color: #FFFFFF;
-}
-QPushButton#slotMiniBtn[danger="true"]:hover {
-    background: #583644;
-    color: #FFD1D3;
-}
-QLabel#runeTeaser {
-    color: #64748B;
-    background: #111A2C;
-    border: 1px dashed #2B3E5A;
-    border-radius: 6px;
-    padding: 2px 8px;
-    font-size: 11px;
-}
-"""
-
-
-def _repolish(widget):
-    widget.style().unpolish(widget)
-    widget.style().polish(widget)
 
 
 def accessory_layers(layers):
@@ -175,39 +56,51 @@ def caption_layers(layers):
     return [layer for layer in (layers or ()) if isinstance(layer, dict) and layer.get("kind") == "caption"]
 
 
+def _first_image_thumbnail(paths):
+    for p in paths or ():
+        path = Path(str(p))
+        if path.suffix.casefold() in IMAGE_SUFFIXES and path.is_file():
+            return str(path)
+    return ""
+
+
 def summarize_loadout(state, layers=None):
     """Pure read-only snapshot of all RPG equipment slots from existing state."""
     settings = state.get("settings") or {}
     all_layers = layers if layers is not None else settings.get("layers", [])
     bg_pool_id = str(settings.get("background_pool_id") or "")
-    bg_count = len(state.get("backgrounds", []))
+    bg_list = state.get("backgrounds", [])
+    bg_count = len(bg_list)
+    bg_thumb = _first_image_thumbnail(bg_list)
     if bg_pool_id == "none":
-        bg_state, bg_title, bg_badge = "disabled", "无底层背景", "仅控件合成"
+        bg_state, bg_title, bg_badge = "disabled", "无底图", "OFF"
     elif bg_pool_id == "builtin:background":
         bg_state = "equipped" if bg_count else "empty"
-        bg_title = f"背景池 · {bg_count} 项" if bg_count else "空背景槽"
-        bg_badge = "默认池轮换" if bg_count else "拖入视频/图片"
+        bg_title = f"背景池 · {bg_count} 项" if bg_count else "背景槽"
+        bg_badge = f"池×{bg_count}" if bg_count else ""
     elif bg_pool_id:
         pool = next((p for p in state.get("resource_pools", []) if p.get("id") == bg_pool_id), None)
         count = len(pool.get("items", [])) if pool else 0
         bg_state = "equipped" if count else "empty"
-        bg_title = f"{pool.get('name', '自定义池')} · {count} 项" if pool else "自定义背景池"
-        bg_badge = "自定义池轮换"
+        bg_title = f"{pool.get('name', '自定义池')} · {count} 项" if pool else "自定义池"
+        bg_badge = f"池×{count}" if count else ""
+        if pool:
+            bg_thumb = _first_image_thumbnail([it.get("path", "") for it in pool.get("items", [])])
     else:
         bg_state = "equipped" if bg_count else "empty"
-        bg_title = f"按任务背景 · {bg_count} 项" if bg_count else "按任务背景"
-        bg_badge = "任务搭配" if bg_count else "拖入视频/图片"
+        bg_title = f"按任务背景 · {bg_count} 项" if bg_count else "背景槽"
+        bg_badge = f"×{bg_count}" if bg_count else ""
 
     copy_count = len(state.get("copy_pool", []))
     copy_state = "equipped" if copy_count else "empty"
-    copy_title = f"文案池 · {copy_count} 条" if copy_count else "空文案槽"
-    copy_badge = "批量基准" if copy_count else "拖入目录/文案"
+    copy_title = f"文案池 · {copy_count} 条" if copy_count else "文案槽"
+    copy_badge = f"×{copy_count}" if copy_count else ""
 
     use_voice = bool(settings.get("use_voice"))
     voice_mode = str(settings.get("voice_pool_mode") or "task")
     voice_state = "equipped" if use_voice else "disabled"
-    voice_title = ("人声池轮换" if voice_mode == "pool" else "按任务配人声") if use_voice else "未装备人声"
-    voice_badge = "已开启" if use_voice else "已关闭"
+    voice_title = ("人声池轮换" if voice_mode == "pool" else "按任务人声") if use_voice else "人声已关"
+    voice_badge = "池" if (use_voice and voice_mode == "pool") else ("任务" if use_voice else "OFF")
 
     caps = caption_layers(all_layers)
     active_caps = [c for c in caps if c.get("enabled", True)]
@@ -225,20 +118,20 @@ def summarize_loadout(state, layers=None):
     music_count = len(state.get("music", []))
     music_pool_id = str(settings.get("music_pool_id") or "")
     if not music_enabled:
-        music_state, music_title, music_badge = "disabled", "背景音乐已卸下", "静音"
+        music_state, music_title, music_badge = "disabled", "音乐已关", "OFF"
     elif music_pool_id:
         shared = next((p for p in state.get("shared_music_pools", []) if p.get("id") == music_pool_id), None)
         sc = len(shared.get("items", [])) if shared else 0
         music_state = "equipped" if sc else "empty"
-        music_title = f"{shared.get('name', '共享音乐池')} · {sc} 首" if shared else "共享音乐池"
-        music_badge = "共享池续播"
+        music_title = f"{shared.get('name', '共享音乐')} · {sc} 首" if shared else "共享音乐"
+        music_badge = f"共×{sc}" if sc else ""
     else:
         music_state = "equipped" if music_count else "empty"
-        music_title = f"音乐池 · {music_count} 首" if music_count else "空音乐槽"
-        music_badge = "顺序续播" if music_count else "拖入音频"
+        music_title = f"音乐池 · {music_count} 首" if music_count else "音乐槽"
+        music_badge = f"×{music_count}" if music_count else ""
 
     return {
-        "background": {"state": bg_state, "title": bg_title, "badge": bg_badge},
+        "background": {"state": bg_state, "title": bg_title, "badge": bg_badge, "thumb": bg_thumb},
         "copy": {"state": copy_state, "title": copy_title, "badge": copy_badge},
         "voice": {
             "state": voice_state, "title": voice_title, "badge": voice_badge,
@@ -249,82 +142,609 @@ def summarize_loadout(state, layers=None):
     }
 
 
-class EquipmentSlotCard(QtWidgets.QFrame):
-    """Interactive RPG slot card supporting click menus and file drag-and-drop."""
+def _bevel_path(rect, cut=8):
+    """Octagonal RPG-socket beveled rectangle path."""
+    x, y, w, h = rect.x(), rect.y(), rect.width(), rect.height()
+    c = min(cut, w / 4, h / 4)
+    p = QtGui.QPainterPath()
+    p.moveTo(x + c, y)
+    p.lineTo(x + w - c, y)
+    p.lineTo(x + w, y + c)
+    p.lineTo(x + w, y + h - c)
+    p.lineTo(x + w - c, y + h)
+    p.lineTo(x + c, y + h)
+    p.lineTo(x, y + h - c)
+    p.lineTo(x, y + c)
+    p.closeSubpath()
+    return p
+
+
+def _draw_slot_glyph(painter, kind, rect, color, muted=False):
+    """Crisp custom vector RPG item artwork inside each equipment socket."""
+    painter.save()
+    c = QtGui.QColor(color)
+    if muted:
+        c.setAlpha(95)
+    pen = QtGui.QPen(c, 2.0, QtCore.Qt.PenStyle.SolidLine, QtCore.Qt.PenCapStyle.RoundCap, QtCore.Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    fill = QtGui.QColor(c)
+    fill.setAlpha(45 if not muted else 16)
+    painter.setBrush(fill)
+
+    cx, cy = rect.center().x(), rect.center().y()
+    s = min(rect.width(), rect.height()) * 0.34
+
+    if kind == "background":
+        frame = QtCore.QRectF(cx - s * 1.15, cy - s * 0.85, s * 2.3, s * 1.7)
+        painter.drawRoundedRect(frame, 3, 3)
+        # Mountain silhouette + sun
+        poly = QtGui.QPolygonF([
+            QtCore.QPointF(frame.left() + 3, frame.bottom() - 3),
+            QtCore.QPointF(cx - s * 0.35, cy - s * 0.1),
+            QtCore.QPointF(cx + s * 0.1, cy + s * 0.32),
+            QtCore.QPointF(cx + s * 0.55, cy - s * 0.25),
+            QtCore.QPointF(frame.right() - 3, frame.bottom() - 3),
+        ])
+        painter.drawPolyline(poly)
+        painter.setBrush(c)
+        painter.drawEllipse(QtCore.QPointF(cx - s * 0.58, cy - s * 0.42), s * 0.18, s * 0.18)
+
+    elif kind == "copy":
+        # Golden RPG scroll
+        body = QtCore.QRectF(cx - s * 0.8, cy - s * 0.95, s * 1.6, s * 1.9)
+        painter.drawRoundedRect(body, 4, 4)
+        painter.drawLine(QtCore.QPointF(cx - s * 0.45, cy - s * 0.4), QtCore.QPointF(cx + s * 0.45, cy - s * 0.4))
+        painter.drawLine(QtCore.QPointF(cx - s * 0.45, cy), QtCore.QPointF(cx + s * 0.45, cy))
+        painter.drawLine(QtCore.QPointF(cx - s * 0.45, cy + s * 0.4), QtCore.QPointF(cx + s * 0.15, cy + s * 0.4))
+
+    elif kind == "voice":
+        # Emerald studio mic + sound arcs
+        mic = QtCore.QRectF(cx - s * 0.36, cy - s * 0.92, s * 0.72, s * 1.1)
+        painter.drawRoundedRect(mic, s * 0.34, s * 0.34)
+        arc_rect = QtCore.QRectF(cx - s * 0.68, cy - s * 0.55, s * 1.36, s * 1.1)
+        painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+        painter.drawArc(arc_rect, 200 * 16, 140 * 16)
+        painter.drawLine(QtCore.QPointF(cx, cy + s * 0.55), QtCore.QPointF(cx, cy + s * 0.95))
+        painter.drawLine(QtCore.QPointF(cx - s * 0.42, cy + s * 0.95), QtCore.QPointF(cx + s * 0.42, cy + s * 0.95))
+
+    elif kind == "music":
+        # Arcane musical note / vinyl wave
+        painter.setBrush(c)
+        painter.drawEllipse(QtCore.QPointF(cx - s * 0.42, cy + s * 0.58), s * 0.28, s * 0.22)
+        painter.drawEllipse(QtCore.QPointF(cx + s * 0.45, cy + s * 0.38), s * 0.28, s * 0.22)
+        painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+        painter.drawLine(QtCore.QPointF(cx - s * 0.16, cy + s * 0.52), QtCore.QPointF(cx - s * 0.16, cy - s * 0.65))
+        painter.drawLine(QtCore.QPointF(cx + s * 0.71, cy + s * 0.32), QtCore.QPointF(cx + s * 0.71, cy - s * 0.82))
+        painter.drawLine(QtCore.QPointF(cx - s * 0.16, cy - s * 0.65), QtCore.QPointF(cx + s * 0.71, cy - s * 0.82))
+
+    elif kind == "rune":
+        # Diamond arcane rune crystal
+        poly = QtGui.QPolygonF([
+            QtCore.QPointF(cx, cy - s * 0.95),
+            QtCore.QPointF(cx + s * 0.72, cy),
+            QtCore.QPointF(cx, cy + s * 0.95),
+            QtCore.QPointF(cx - s * 0.72, cy),
+        ])
+        painter.drawPolygon(poly)
+        painter.drawLine(QtCore.QPointF(cx, cy - s * 0.45), QtCore.QPointF(cx, cy + s * 0.45))
+
+    elif kind == "watermark":
+        # 4-corner seal badge
+        r = s * 0.85
+        for dx in (-1, 1):
+            for dy in (-1, 1):
+                painter.drawLine(QtCore.QPointF(cx + dx * r, cy + dy * r), QtCore.QPointF(cx + dx * r * 0.45, cy + dy * r))
+                painter.drawLine(QtCore.QPointF(cx + dx * r, cy + dy * r), QtCore.QPointF(cx + dx * r, cy + dy * r * 0.45))
+        painter.drawEllipse(QtCore.QPointF(cx, cy), s * 0.25, s * 0.25)
+
+    elif kind == "text":
+        # Rune tablet "T"
+        painter.drawLine(QtCore.QPointF(cx - s * 0.7, cy - s * 0.65), QtCore.QPointF(cx + s * 0.7, cy - s * 0.65))
+        painter.drawLine(QtCore.QPointF(cx, cy - s * 0.65), QtCore.QPointF(cx, cy + s * 0.78))
+        painter.drawLine(QtCore.QPointF(cx - s * 0.3, cy + s * 0.78), QtCore.QPointF(cx + s * 0.3, cy + s * 0.78))
+
+    elif kind == "audio_visualizer":
+        # Glowing EQ spectrum bars
+        heights = (0.45, 0.95, 0.65, 0.85, 0.4)
+        for i, h in enumerate(heights):
+            bx = cx + (i - 2) * s * 0.42
+            painter.drawLine(QtCore.QPointF(bx, cy + s * 0.65), QtCore.QPointF(bx, cy + s * 0.65 - s * 1.45 * h))
+
+    elif kind == "node_effect":
+        # Lightning / node bolt
+        bolt = QtGui.QPolygonF([
+            QtCore.QPointF(cx + s * 0.15, cy - s * 0.9),
+            QtCore.QPointF(cx - s * 0.45, cy + s * 0.05),
+            QtCore.QPointF(cx + s * 0.05, cy + s * 0.05),
+            QtCore.QPointF(cx - s * 0.15, cy + s * 0.9),
+            QtCore.QPointF(cx + s * 0.48, cy - s * 0.1),
+            QtCore.QPointF(cx - s * 0.02, cy - s * 0.1),
+        ])
+        painter.drawPolygon(bolt)
+
+    elif kind == "empty":
+        # Subtle recessed plus socket
+        painter.drawLine(QtCore.QPointF(cx - s * 0.45, cy), QtCore.QPointF(cx + s * 0.45, cy))
+        painter.drawLine(QtCore.QPointF(cx, cy - s * 0.45), QtCore.QPointF(cx, cy + s * 0.45))
+
+    else:
+        # Generic image/visual gem frame
+        frame = QtCore.QRectF(cx - s * 0.88, cy - s * 0.88, s * 1.76, s * 1.76)
+        painter.drawRoundedRect(frame, 4, 4)
+        painter.drawEllipse(QtCore.QPointF(cx, cy), s * 0.36, s * 0.36)
+
+    painter.restore()
+
+
+class RpgSocketWidget(QtWidgets.QWidget):
+    """Square beveled RPG inventory socket with rarity glow, real thumbnail,
+    stack badge, hover animation, optional corner enchantment gem, and D&D."""
 
     clicked = QtCore.pyqtSignal()
+    rightClicked = QtCore.pyqtSignal()
     filesDropped = QtCore.pyqtSignal(list)
+    enchantClicked = QtCore.pyqtSignal()
+    toggleClicked = QtCore.pyqtSignal()
+    removeClicked = QtCore.pyqtSignal()
 
-    def __init__(self, kind_label, *, accent="sky", parent=None):
+    def __init__(self, glyph_kind, caption, *, accent="sky", size=68, has_enchant=False, has_mini_controls=False, parent=None):
         super().__init__(parent)
-        self.setObjectName("slotCard")
-        self.setProperty("accent", accent)
-        self.setProperty("state", "empty")
-        self.setProperty("dragOver", False)
+        self.glyph_kind = glyph_kind
+        self.caption = caption
+        self.accent = accent
+        self.socket_size = size
+        self.has_enchant = has_enchant
+        self.has_mini_controls = has_mini_controls
+        self.state = "empty"
+        self.badge = ""
+        self.enchant_state = "idle"
+        self._thumb_path = ""
+        self._pixmap = None
+        self._hovered = False
+        self._drag_over = False
+        self._enchant_rect = QtCore.QRectF()
+        self._toggle_rect = QtCore.QRectF()
+        self._remove_rect = QtCore.QRectF()
         self.setAcceptDrops(True)
+        self.setMouseTracking(True)
         self.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.setFixedSize(size + 18, size + 24)
 
-        self.root = QtWidgets.QVBoxLayout(self)
-        self.root.setContentsMargins(10, 8, 10, 8)
-        self.root.setSpacing(4)
-
-        top = QtWidgets.QHBoxLayout()
-        top.setSpacing(4)
-        self.kind_label = QtWidgets.QLabel(kind_label, self)
-        self.kind_label.setObjectName("slotKind")
-        top.addWidget(self.kind_label)
-        top.addStretch()
-        self.top_actions = top
-        self.root.addLayout(top)
-
-        self.title_label = QtWidgets.QLabel("", self)
-        self.title_label.setObjectName("slotTitle")
-        self.root.addWidget(self.title_label)
-
-        bottom = QtWidgets.QHBoxLayout()
-        bottom.setSpacing(6)
-        self.badge_label = QtWidgets.QLabel("", self)
-        self.badge_label.setObjectName("slotBadge")
-        bottom.addWidget(self.badge_label)
-        bottom.addStretch()
-        self.bottom_row = bottom
-        self.root.addLayout(bottom)
-
-    def set_slot_display(self, *, state, title, badge, tooltip=""):
-        self.setProperty("state", state)
-        self.title_label.setText(title)
-        self.title_label.setProperty("muted", state in ("empty", "disabled"))
-        self.badge_label.setText(badge)
+    def set_data(self, *, state, caption=None, badge="", thumb_path="", enchant_state="idle", tooltip="", glyph_kind=None):
+        self.state = state
+        if caption is not None:
+            self.caption = caption
+        if glyph_kind is not None:
+            self.glyph_kind = glyph_kind
+        self.badge = badge or ""
+        self.enchant_state = enchant_state
+        if thumb_path != self._thumb_path:
+            self._thumb_path = thumb_path or ""
+            self._pixmap = None
+            if self._thumb_path and Path(self._thumb_path).is_file():
+                pm = QtGui.QPixmap(self._thumb_path)
+                if not pm.isNull():
+                    self._pixmap = pm
         if tooltip:
             self.setToolTip(tooltip)
-        _repolish(self)
-        _repolish(self.title_label)
+        self.update()
+
+    def socket_rect(self):
+        x = (self.width() - self.socket_size) / 2
+        return QtCore.QRectF(x, 4, self.socket_size, self.socket_size)
+
+    def socket_center_in_parent(self):
+        c = self.socket_rect().center().toPoint()
+        return self.mapToParent(c)
+
+    def paintEvent(self, _event):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
+
+        rect = self.socket_rect()
+        bright, deep = RARITY_COLORS.get(self.accent, RARITY_COLORS["sky"])
+        equipped = self.state == "equipped"
+        disabled = self.state == "disabled"
+        empty = self.state == "empty"
+
+        # 1. Outer ambient aura when equipped or hovered/dragged
+        if self._drag_over or (equipped and self._hovered):
+            glow = QtGui.QRadialGradient(rect.center(), rect.width() * 0.72)
+            gc = QtGui.QColor("#69F7D7" if self._drag_over else bright)
+            gc.setAlpha(95 if self._drag_over else 68)
+            glow.setColorAt(0.0, gc)
+            glow.setColorAt(1.0, QtGui.QColor(0, 0, 0, 0))
+            p.setPen(QtCore.Qt.PenStyle.NoPen)
+            p.setBrush(glow)
+            p.drawEllipse(rect.adjusted(-8, -8, 8, 8))
+
+        # 2. Socket plate background (octagonal beveled RPG frame)
+        path = _bevel_path(rect, cut=9)
+        if equipped:
+            bg = QtGui.QLinearGradient(rect.topLeft(), rect.bottomRight())
+            bg.setColorAt(0.0, deep)
+            bg.setColorAt(1.0, QtGui.QColor("#0B1324"))
+            p.fillPath(path, bg)
+        elif disabled:
+            p.fillPath(path, QtGui.QColor("#0F1726"))
+        else:
+            p.fillPath(path, QtGui.QColor("#09101E"))
+
+        # 3. Inner item art: real thumbnail OR custom vector RPG glyph
+        inner = rect.adjusted(4, 4, -4, -4)
+        p.save()
+        p.setClipPath(_bevel_path(inner, cut=6))
+        if self._pixmap is not None and not empty:
+            scaled = self._pixmap.scaled(
+                int(inner.width()), int(inner.height()),
+                QtCore.Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                QtCore.Qt.TransformationMode.SmoothTransformation,
+            )
+            sx = (scaled.width() - inner.width()) / 2
+            sy = (scaled.height() - inner.height()) / 2
+            if disabled:
+                p.setOpacity(0.35)
+            p.drawPixmap(inner, scaled, QtCore.QRectF(sx, sy, inner.width(), inner.height()))
+            p.setOpacity(1.0)
+        else:
+            if equipped:
+                # Subtle inner rarity radial highlight behind vector icon
+                ig = QtGui.QRadialGradient(inner.center(), inner.width() * 0.55)
+                ic = QtGui.QColor(bright)
+                ic.setAlpha(60)
+                ig.setColorAt(0.0, ic)
+                ig.setColorAt(1.0, QtGui.QColor(0, 0, 0, 0))
+                p.fillRect(inner, ig)
+            icon_color = bright if equipped else (QtGui.QColor("#64748B") if disabled else QtGui.QColor("#3B5274"))
+            _draw_slot_glyph(p, "empty" if empty and self.glyph_kind == "empty" else self.glyph_kind, inner, icon_color, muted=not equipped)
+
+        # Disabled diagonal hatch overlay so OFF state is unmistakable
+        if disabled:
+            hatch = QtGui.QPen(QtGui.QColor(15, 23, 42, 160), 2)
+            p.setPen(hatch)
+            for offset in range(-int(inner.height()), int(inner.width()), 10):
+                p.drawLine(
+                    QtCore.QPointF(inner.left() + offset, inner.top()),
+                    QtCore.QPointF(inner.left() + offset + inner.height(), inner.bottom()),
+                )
+        p.restore()
+
+        # 4. Outer metallic beveled border
+        if self._drag_over:
+            border_pen = QtGui.QPen(QtGui.QColor("#69F7D7"), 2.4)
+        elif equipped:
+            border_pen = QtGui.QPen(bright.lighter(115) if self._hovered else bright, 2.0)
+        elif disabled:
+            border_pen = QtGui.QPen(QtGui.QColor("#475569"), 1.5)
+        else:
+            border_pen = QtGui.QPen(QtGui.QColor("#69F7D7" if self._hovered else "#2E4363"), 1.4, QtCore.Qt.PenStyle.DashLine)
+        p.setPen(border_pen)
+        p.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+        p.drawPath(path)
+
+        # 5. Top-left active rarity gem dot
+        if equipped:
+            p.setPen(QtCore.Qt.PenStyle.NoPen)
+            p.setBrush(bright)
+            p.drawEllipse(QtCore.QPointF(rect.left() + 9, rect.top() + 9), 3.2, 3.2)
+
+        # 6. Bottom-right stack/mode badge pill (classic RPG item count badge)
+        if self.badge:
+            font = p.font()
+            font.setPointSize(7)
+            font.setBold(True)
+            p.setFont(font)
+            fm = QtGui.QFontMetrics(font)
+            tw = fm.horizontalAdvance(self.badge) + 8
+            th = fm.height() + 2
+            bx = rect.right() - tw - 3 if not self.has_enchant else rect.left() + 3
+            by = rect.bottom() - th - 3
+            badge_rect = QtCore.QRectF(bx, by, tw, th)
+            p.setPen(QtGui.QPen(QtGui.QColor("#475569" if disabled else bright), 0.9))
+            p.setBrush(QtGui.QColor(9, 15, 28, 225))
+            p.drawRoundedRect(badge_rect, 4, 4)
+            p.setPen(QtGui.QColor("#94A3B8" if disabled else "#F8FAFC"))
+            p.drawText(badge_rect, QtCore.Qt.AlignmentFlag.AlignCenter, self.badge)
+
+        # 7. Embedded Diamond Subtitle Enchantment Gem (bottom-right of Voice slot!)
+        if self.has_enchant:
+            gx, gy, gr = rect.right() - 2, rect.bottom() - 2, 11
+            self._enchant_rect = QtCore.QRectF(gx - gr, gy - gr, gr * 2, gr * 2)
+            diamond = QtGui.QPolygonF([
+                QtCore.QPointF(gx, gy - gr),
+                QtCore.QPointF(gx + gr, gy),
+                QtCore.QPointF(gx, gy + gr),
+                QtCore.QPointF(gx - gr, gy),
+            ])
+            active_ench = self.enchant_state == "active"
+            if active_ench:
+                eg = QtGui.QRadialGradient(QtCore.QPointF(gx, gy), gr * 1.3)
+                eg.setColorAt(0.0, QtGui.QColor("#FEF08A"))
+                eg.setColorAt(0.55, QtGui.QColor("#F59E0B"))
+                eg.setColorAt(1.0, QtGui.QColor("#92400E"))
+                p.setBrush(eg)
+                p.setPen(QtGui.QPen(QtGui.QColor("#FEF9C3"), 1.4))
+            else:
+                p.setBrush(QtGui.QColor("#111B2E"))
+                p.setPen(QtGui.QPen(QtGui.QColor("#64748B"), 1.2, QtCore.Qt.PenStyle.DashLine))
+            p.drawPolygon(diamond)
+            f = p.font()
+            f.setPointSize(8)
+            f.setBold(True)
+            p.setFont(f)
+            p.setPen(QtGui.QColor("#1E1B4B" if active_ench else "#94A3B8"))
+            p.drawText(self._enchant_rect, QtCore.Qt.AlignmentFlag.AlignCenter, "字")
+
+        # 8. Hover mini controls on equipped/disabled accessories (top-right toggle & unequip ×)
+        self._toggle_rect = QtCore.QRectF()
+        self._remove_rect = QtCore.QRectF()
+        if self.has_mini_controls and not empty and self._hovered:
+            r_rect = QtCore.QRectF(rect.right() - 16, rect.top() + 2, 14, 14)
+            t_rect = QtCore.QRectF(rect.right() - 32, rect.top() + 2, 14, 14)
+            self._remove_rect = r_rect
+            self._toggle_rect = t_rect
+            p.setPen(QtCore.Qt.PenStyle.NoPen)
+            p.setBrush(QtGui.QColor(15, 23, 42, 225))
+            p.drawEllipse(t_rect)
+            p.setBrush(QtGui.QColor(136, 19, 55, 230))
+            p.drawEllipse(r_rect)
+            mf = p.font()
+            mf.setPointSize(7)
+            mf.setBold(True)
+            p.setFont(mf)
+            p.setPen(QtGui.QColor("#E2E8F0"))
+            p.drawText(t_rect, QtCore.Qt.AlignmentFlag.AlignCenter, "●" if equipped else "○")
+            p.setPen(QtGui.QColor("#FFE4E6"))
+            p.drawText(r_rect, QtCore.Qt.AlignmentFlag.AlignCenter, "×")
+
+        # 9. Crisp compact label beneath socket
+        lbl_rect = QtCore.QRectF(0, rect.bottom() + 2, self.width(), 17)
+        lf = p.font()
+        lf.setPointSize(8)
+        lf.setBold(equipped)
+        p.setFont(lf)
+        p.setPen(QtGui.QColor("#E2F1FF" if equipped else ("#64748B" if disabled else "#7C93B0")))
+        short = self.caption if len(self.caption) <= 7 else self.caption[:6] + "…"
+        p.drawText(lbl_rect, QtCore.Qt.AlignmentFlag.AlignHCenter | QtCore.Qt.AlignmentFlag.AlignTop, short)
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
 
     def mousePressEvent(self, event):
-        if event.button() in (QtCore.Qt.MouseButton.LeftButton, QtCore.Qt.MouseButton.RightButton):
+        pos = event.position() if hasattr(event, "position") else QtCore.QPointF(event.pos())
+        if event.button() == QtCore.Qt.MouseButton.LeftButton:
+            if self.has_enchant and self._enchant_rect.contains(pos):
+                self.enchantClicked.emit()
+                event.accept()
+                return
+            if self.has_mini_controls and self._remove_rect.contains(pos):
+                self.removeClicked.emit()
+                event.accept()
+                return
+            if self.has_mini_controls and self._toggle_rect.contains(pos):
+                self.toggleClicked.emit()
+                event.accept()
+                return
             self.clicked.emit()
+            event.accept()
+            return
+        if event.button() == QtCore.Qt.MouseButton.RightButton:
+            self.rightClicked.emit()
             event.accept()
             return
         super().mousePressEvent(event)
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
-            self.setProperty("dragOver", True)
-            _repolish(self)
+            self._drag_over = True
+            self.update()
             event.acceptProposedAction()
 
     def dragLeaveEvent(self, event):
-        self.setProperty("dragOver", False)
-        _repolish(self)
+        self._drag_over = False
+        self.update()
         super().dragLeaveEvent(event)
 
     def dropEvent(self, event):
-        self.setProperty("dragOver", False)
-        _repolish(self)
+        self._drag_over = False
+        self.update()
         paths = [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
         if paths:
             self.filesDropped.emit(paths)
             event.acceptProposedAction()
+
+
+class HeroCoreStage(QtWidgets.QWidget):
+    """Central 9:16 RPG 'Hero Portrait' representing the assembled video build."""
+
+    clicked = QtCore.pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(112, 168)
+        self.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self._profile_name = "默认套装"
+        self._thumb_path = ""
+        self._pixmap = None
+        self._power_count = 0
+        self._has_caption = False
+        self._has_music = False
+        self._has_voice = False
+        self._acc_count = 0
+        self.setToolTip("视频核心立绘 · 点击切入「工坊精调」细调图层与参数（右侧可实时预览）")
+
+    def set_hero_state(self, *, profile_name, thumb_path, power_count, has_voice, has_caption, has_music, acc_count):
+        self._profile_name = profile_name or "默认套装"
+        self._power_count = power_count
+        self._has_voice = has_voice
+        self._has_caption = has_caption
+        self._has_music = has_music
+        self._acc_count = acc_count
+        if thumb_path != self._thumb_path:
+            self._thumb_path = thumb_path or ""
+            self._pixmap = None
+            if self._thumb_path and Path(self._thumb_path).is_file():
+                pm = QtGui.QPixmap(self._thumb_path)
+                if not pm.isNull():
+                    self._pixmap = pm
+        self.update()
+
+    def paintEvent(self, _event):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
+
+        rect = QtCore.QRectF(8, 6, self.width() - 16, self.height() - 12)
+        # Central arcane halo behind the 9:16 video frame
+        halo = QtGui.QRadialGradient(rect.center(), rect.height() * 0.58)
+        halo.setColorAt(0.0, QtGui.QColor(56, 189, 248, 70 if self._power_count else 22))
+        halo.setColorAt(0.65, QtGui.QColor(105, 247, 215, 24 if self._power_count else 8))
+        halo.setColorAt(1.0, QtGui.QColor(0, 0, 0, 0))
+        p.setPen(QtCore.Qt.PenStyle.NoPen)
+        p.setBrush(halo)
+        p.drawEllipse(rect.adjusted(-10, -6, 10, 6))
+
+        # 9:16 beveled screen core
+        path = _bevel_path(rect, cut=12)
+        bg = QtGui.QLinearGradient(rect.topLeft(), rect.bottomRight())
+        bg.setColorAt(0.0, QtGui.QColor("#162946"))
+        bg.setColorAt(1.0, QtGui.QColor("#091120"))
+        p.fillPath(path, bg)
+
+        inner = rect.adjusted(4, 4, -4, -4)
+        p.save()
+        p.setClipPath(_bevel_path(inner, cut=9))
+        if self._pixmap is not None:
+            scaled = self._pixmap.scaled(
+                int(inner.width()), int(inner.height()),
+                QtCore.Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                QtCore.Qt.TransformationMode.SmoothTransformation,
+            )
+            sx = (scaled.width() - inner.width()) / 2
+            sy = (scaled.height() - inner.height()) / 2
+            p.setOpacity(0.55)
+            p.drawPixmap(inner, scaled, QtCore.QRectF(sx, sy, inner.width(), inner.height()))
+            p.setOpacity(1.0)
+        # Subtle HUD grid & play emblem inside the video hero silhouette
+        p.setPen(QtGui.QPen(QtGui.QColor(148, 163, 184, 38), 1))
+        p.drawLine(QtCore.QPointF(inner.left(), inner.center().y()), QtCore.QPointF(inner.right(), inner.center().y()))
+        p.drawLine(QtCore.QPointF(inner.center().x(), inner.top()), QtCore.QPointF(inner.center().x(), inner.bottom()))
+
+        # Center glowing video play crystal
+        cx, cy = inner.center().x(), inner.center().y() - 8
+        tri = QtGui.QPolygonF([
+            QtCore.QPointF(cx - 8, cy - 11),
+            QtCore.QPointF(cx + 12, cy),
+            QtCore.QPointF(cx - 8, cy + 11),
+        ])
+        p.setPen(QtGui.QPen(QtGui.QColor("#69F7D7"), 1.6))
+        p.setBrush(QtGui.QColor(56, 189, 248, 95))
+        p.drawPolygon(tri)
+
+        # Mini subtitle bar preview if caption enchantment is active!
+        if self._has_caption:
+            sub_rect = QtCore.QRectF(inner.left() + 12, inner.bottom() - 40, inner.width() - 24, 9)
+            p.setPen(QtCore.Qt.PenStyle.NoPen)
+            p.setBrush(QtGui.QColor("#FBBF24"))
+            p.drawRoundedRect(sub_rect, 3, 3)
+
+        # Bottom dark plate showing build power
+        plate = QtCore.QRectF(inner.left(), inner.bottom() - 24, inner.width(), 24)
+        p.fillRect(plate, QtGui.QColor(7, 12, 22, 210))
+        f = p.font()
+        f.setPointSize(7)
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QtGui.QColor("#69F7D7"))
+        p.drawText(plate, QtCore.Qt.AlignmentFlag.AlignCenter, f"已装 {self._power_count} 件")
+        p.restore()
+
+        # Metallic outer hero border + gold corner brackets
+        p.setPen(QtGui.QPen(QtGui.QColor("#38BDF8" if self._power_count else "#334155"), 2.0))
+        p.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+        p.drawPath(path)
+
+    def mousePressEvent(self, event):
+        if event.button() == QtCore.Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
+class LoadoutArena(QtWidgets.QWidget):
+    """Canvas holding the symmetric Hero Core + flanking slots with painted energy conduits."""
+
+    def __init__(self, board):
+        super().__init__(board)
+        self.board = board
+        self.setMinimumHeight(188)
+
+        grid = QtWidgets.QGridLayout(self)
+        grid.setContentsMargins(16, 4, 16, 4)
+        grid.setHorizontalSpacing(26)
+        grid.setVerticalSpacing(6)
+
+        self.bg_slot = RpgSocketWidget("background", "背景槽", accent="sky", size=66, parent=self)
+        self.copy_slot = RpgSocketWidget("copy", "文案槽", accent="amber", size=66, parent=self)
+        self.hero = HeroCoreStage(self)
+        self.music_slot = RpgSocketWidget("music", "音乐槽", accent="violet", size=66, parent=self)
+        self.voice_slot = RpgSocketWidget("voice", "人声槽", accent="emerald", size=66, has_enchant=True, parent=self)
+        self.rune_slot = RpgSocketWidget("rune", "符文(预留)", accent="gold", size=50, parent=self)
+        self.rune_slot.set_data(state="empty", caption="符文(预留)", tooltip="🔮 符文槽（预留）：后续可用于装载全局特效/滤镜符文。")
+
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(4, 1)
+        grid.addWidget(self.bg_slot, 0, 1, QtCore.Qt.AlignmentFlag.AlignCenter)
+        grid.addWidget(self.copy_slot, 1, 1, QtCore.Qt.AlignmentFlag.AlignCenter)
+        grid.addWidget(self.hero, 0, 2, 2, 1, QtCore.Qt.AlignmentFlag.AlignCenter)
+        grid.addWidget(self.music_slot, 0, 3, QtCore.Qt.AlignmentFlag.AlignCenter)
+        grid.addWidget(self.voice_slot, 1, 3, QtCore.Qt.AlignmentFlag.AlignCenter)
+        grid.addWidget(self.rune_slot, 0, 4, 2, 1, QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignTop)
+
+    def paintEvent(self, _event):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+
+        # Subtle hexagonal magic circle behind the central Video Hero
+        hc = self.hero.geometry().center()
+        hex_r = 78
+        poly = QtGui.QPolygonF([
+            QtCore.QPointF(hc.x() + hex_r * math.cos(math.radians(60 * i - 30)),
+                           hc.y() + hex_r * math.sin(math.radians(60 * i - 30)))
+            for i in range(6)
+        ])
+        p.setPen(QtGui.QPen(QtGui.QColor(56, 189, 248, 38), 1.2, QtCore.Qt.PenStyle.DashLine))
+        p.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+        p.drawPolygon(poly)
+
+        # Glowing energy conduit lines from each core slot to the Hero Core!
+        for slot in (self.bg_slot, self.copy_slot, self.music_slot, self.voice_slot):
+            start = slot.socket_center_in_parent()
+            bright, _ = RARITY_COLORS.get(slot.accent, RARITY_COLORS["sky"])
+            equipped = slot.state == "equipped"
+            mid_x = (start.x() + hc.x()) / 2
+            path = QtGui.QPainterPath()
+            path.moveTo(start)
+            path.lineTo(mid_x, start.y())
+            path.lineTo(hc.x(), hc.y())
+            if equipped:
+                glow = QtGui.QPen(QtGui.QColor(bright.red(), bright.green(), bright.blue(), 75), 5.0)
+                p.setPen(glow)
+                p.drawPath(path)
+                core_pen = QtGui.QPen(bright, 1.8)
+            else:
+                core_pen = QtGui.QPen(QtGui.QColor(51, 65, 85, 130), 1.2, QtCore.Qt.PenStyle.DashLine)
+            p.setPen(core_pen)
+            p.drawPath(path)
 
 
 class LoadoutBoard(QtWidgets.QFrame):
@@ -335,72 +755,64 @@ class LoadoutBoard(QtWidgets.QFrame):
         self.owner = owner
         self._busy = False
         self.setObjectName("loadoutBoard")
-        self.setStyleSheet(LOADOUT_QSS)
+        self.setStyleSheet(
+            "QFrame#loadoutBoard { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #0B1221, stop:1 #111C31);"
+            " border: 1.5px solid #2A4060; border-radius: 12px; }"
+            "QLabel#loadoutHeader { color: #E2F1FF; font-size: 13px; font-weight: 700; background: transparent; }"
+            "QLabel#loadoutSub { color: #7C93B0; font-size: 11px; background: transparent; }"
+            "QLabel#beltLabel { color: #9DD9F3; font-size: 11px; font-weight: 700; background: transparent; }"
+        )
 
         root = QtWidgets.QVBoxLayout(self)
-        root.setContentsMargins(12, 10, 12, 10)
-        root.setSpacing(8)
+        root.setContentsMargins(12, 8, 12, 8)
+        root.setSpacing(4)
 
-        # Header
         header = QtWidgets.QHBoxLayout()
-        self.header_title = QtWidgets.QLabel("⚔️ 角色配装", self)
+        self.header_title = QtWidgets.QLabel("⚔️ 视频角色配装", self)
         self.header_title.setObjectName("loadoutHeader")
-        header_sub = QtWidgets.QLabel("拖入素材即装备 · 点击槽位切词条/卸下 · 与「工坊精调」实时双向同步", self)
+        header_sub = QtWidgets.QLabel("亮边=已装备 · 暗格=空槽 · 拖入文件即穿戴 · 右下角菱形宝石=字幕附魔", self)
         header_sub.setObjectName("loadoutSub")
         header.addWidget(self.header_title)
         header.addStretch()
         header.addWidget(header_sub)
         root.addLayout(header)
 
-        # Core 4 main equipment slots
-        core_row = QtWidgets.QHBoxLayout()
-        core_row.setSpacing(8)
-        self.bg_slot = EquipmentSlotCard("🖼 背景槽", accent="sky", parent=self)
-        self.copy_slot = EquipmentSlotCard("📜 文案槽", accent="amber", parent=self)
-        self.voice_slot = EquipmentSlotCard("🎙 人声槽", accent="emerald", parent=self)
-        self.music_slot = EquipmentSlotCard("🎵 音乐槽", accent="violet", parent=self)
-
-        # Subtitle enchantment chip embedded right inside the Voice slot!
-        self.enchant_btn = QtWidgets.QPushButton("✨ 字幕附魔", self.voice_slot)
-        self.enchant_btn.setObjectName("enchantChip")
-        self.enchant_btn.setAutoDefault(False)
-        self.enchant_btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
-        self.enchant_btn.setToolTip("字幕附魔槽：依附于人声时间轴，点击可开关、添加或去工坊精调字幕样式。")
-        self.enchant_btn.clicked.connect(self._open_caption_enchant_menu)
-        self.voice_slot.bottom_row.addWidget(self.enchant_btn)
+        # Central RPG Hero Equipment Arena
+        self.arena = LoadoutArena(self)
+        self.bg_slot = self.arena.bg_slot
+        self.copy_slot = self.arena.copy_slot
+        self.voice_slot = self.arena.voice_slot
+        self.music_slot = self.arena.music_slot
+        self.hero = self.arena.hero
 
         self.bg_slot.clicked.connect(self._open_bg_menu)
+        self.bg_slot.rightClicked.connect(self._open_bg_menu)
         self.bg_slot.filesDropped.connect(self._drop_background)
         self.copy_slot.clicked.connect(self._open_copy_menu)
+        self.copy_slot.rightClicked.connect(self._open_copy_menu)
         self.copy_slot.filesDropped.connect(self._drop_copy)
         self.voice_slot.clicked.connect(self._open_voice_menu)
+        self.voice_slot.rightClicked.connect(self._open_voice_menu)
+        self.voice_slot.enchantClicked.connect(self._open_caption_enchant_menu)
         self.voice_slot.filesDropped.connect(self._drop_voice)
         self.music_slot.clicked.connect(self._open_music_menu)
+        self.music_slot.rightClicked.connect(self._open_music_menu)
         self.music_slot.filesDropped.connect(self._drop_music)
+        self.hero.clicked.connect(lambda: self.owner.set_workspace_mode("studio"))
+        root.addWidget(self.arena)
 
-        for slot in (self.bg_slot, self.copy_slot, self.voice_slot, self.music_slot):
-            slot.setMinimumHeight(86)
-            core_row.addWidget(slot, 1)
-        root.addLayout(core_row)
-
-        # Accessory header + future rune teaser
-        acc_head = QtWidgets.QHBoxLayout()
-        acc_label = QtWidgets.QLabel("✨ 饰品槽（图片 / GIF / 视频叠层 / 水印 / 文本框 / 音频可视化）", self)
-        acc_label.setObjectName("loadoutSection")
-        acc_head.addWidget(acc_label)
-        acc_head.addStretch()
-        rune_teaser = QtWidgets.QLabel("🔮 符文槽 · 敬请期待", self)
-        rune_teaser.setObjectName("runeTeaser")
-        rune_teaser.setToolTip("预留的特效符文插槽（后续可扩展特效/滤镜预设）。")
-        acc_head.addWidget(rune_teaser)
-        root.addLayout(acc_head)
-
-        # Accessory slots strip
+        # Bottom Accessory Belt (square icon sockets with real thumbnails)
+        belt_row = QtWidgets.QHBoxLayout()
+        belt_row.setSpacing(6)
+        belt_title = QtWidgets.QLabel("饰品栏", self)
+        belt_title.setObjectName("beltLabel")
+        belt_row.addWidget(belt_title)
         self.acc_container = QtWidgets.QWidget(self)
         self.acc_layout = QtWidgets.QHBoxLayout(self.acc_container)
         self.acc_layout.setContentsMargins(0, 0, 0, 0)
-        self.acc_layout.setSpacing(6)
-        root.addWidget(self.acc_container)
+        self.acc_layout.setSpacing(4)
+        belt_row.addWidget(self.acc_container, 1)
+        root.addLayout(belt_row)
 
     def set_busy(self, busy):
         self._busy = bool(busy)
@@ -415,30 +827,43 @@ class LoadoutBoard(QtWidgets.QFrame):
         state = self.owner.state
         profile = next((p for p in state.get("profiles", []) if p.get("id") == state.get("active_profile")), None)
         profile_name = profile.get("name", "默认配置") if profile else "默认配置"
-        self.header_title.setText(f"⚔️ 角色配装 · 套装「{profile_name}」")
+        self.header_title.setText(f"⚔️ 视频角色配装 · 套装「{profile_name}」")
 
         snap = summarize_loadout(state, self._layers())
-        self.bg_slot.set_slot_display(
-            **snap["background"],
-            tooltip="背景槽：拖入视频/图片自动入背景池，点击切换轮换模式或清空。",
+        bg = snap["background"]
+        self.bg_slot.set_data(
+            state=bg["state"], caption=bg["title"], badge=bg["badge"], thumb_path=bg.get("thumb", ""),
+            tooltip=f"【背景槽】{bg['title']}\n拖入视频/图片直接装备；点击切换轮换模式或卸下。",
         )
-        self.copy_slot.set_slot_display(
-            **snap["copy"],
-            tooltip="文案槽：拖入任务目录或点击导入表格文案，决定本批生成的视频条数。",
+        cp = snap["copy"]
+        self.copy_slot.set_data(
+            state=cp["state"], caption=cp["title"], badge=cp["badge"],
+            tooltip=f"【文案槽】{cp['title']}\n拖入任务目录或点击导入表格文案。",
         )
-        v = snap["voice"]
-        self.voice_slot.set_slot_display(
-            state=v["state"], title=v["title"], badge=v["badge"],
-            tooltip="人声槽：拖入人声文件或点击切换按任务/人声池；右下角可附魔动态字幕。",
+        vc = snap["voice"]
+        self.voice_slot.set_data(
+            state=vc["state"], caption=vc["title"], badge=vc["badge"], enchant_state=vc["enchant_state"],
+            tooltip=f"【人声槽】{vc['title']} · {vc['enchant_text']}\n点击主槽开关人声；点击右下角「字」宝石附魔动态字幕。",
         )
-        self.enchant_btn.setText(v["enchant_text"])
-        self.enchant_btn.setProperty("enchantState", v["enchant_state"])
-        _repolish(self.enchant_btn)
-        self.music_slot.set_slot_display(
-            **snap["music"],
-            tooltip="背景音乐槽：拖入音频直接加入音乐池，点击可静音卸下或切换共享音乐池。",
+        ms = snap["music"]
+        self.music_slot.set_data(
+            state=ms["state"], caption=ms["title"], badge=ms["badge"],
+            tooltip=f"【音乐槽】{ms['title']}\n拖入音频直接入音乐池；点击静音卸下或切换共享音乐池。",
         )
-        self._rebuild_accessories(snap["accessories"])
+        acc = snap["accessories"]
+        active_acc = sum(1 for a in acc if a.get("enabled", True))
+        power = sum(1 for s in (bg, cp, vc, ms) if s["state"] == "equipped") + active_acc + (1 if vc["enchant_state"] == "active" else 0)
+        self.hero.set_hero_state(
+            profile_name=profile_name,
+            thumb_path=bg.get("thumb", ""),
+            power_count=power,
+            has_voice=vc["state"] == "equipped",
+            has_caption=vc["enchant_state"] == "active",
+            has_music=ms["state"] == "equipped",
+            acc_count=active_acc,
+        )
+        self._rebuild_accessories(acc)
+        self.arena.update()
 
     def _rebuild_accessories(self, accessories):
         while self.acc_layout.count():
@@ -451,53 +876,41 @@ class LoadoutBoard(QtWidgets.QFrame):
         for index in range(total_slots):
             if index < len(accessories):
                 layer = accessories[index]
-                card = self._build_equipped_accessory(layer)
+                kind = layer.get("kind", "image")
+                kind_name, _ = KIND_BADGE.get(kind, ("饰品", "#69F7D7"))
+                accent = {"image": "cyan", "text": "amber", "watermark": "violet",
+                          "audio_visualizer": "emerald", "node_effect": "rose"}.get(kind, "cyan")
+                enabled = bool(layer.get("enabled", True))
+                thumb = str(layer.get("thumbnail") or layer.get("path") or "") if kind == "image" else ""
+                if thumb and Path(thumb).suffix.casefold() not in IMAGE_SUFFIXES:
+                    thumb = ""
+                badge = SOURCE_SHORT.get(layer.get("source", "file"), "固") if enabled else "OFF"
+                sock = RpgSocketWidget(kind, str(layer.get("name") or kind_name), accent=accent, size=56,
+                                       has_mini_controls=True, parent=self.acc_container)
+                sock.set_data(
+                    state="equipped" if enabled else "disabled",
+                    caption=str(layer.get("name") or kind_name),
+                    badge=badge,
+                    thumb_path=thumb,
+                    tooltip=f"【{kind_name}】{layer.get('name', kind_name)}\n悬停右上角可快速停用/卸下；点击切换轮换方式或去工坊精调。",
+                )
+                lid = layer["id"]
+                sock.clicked.connect(lambda l=lid: self._open_accessory_menu(l))
+                sock.rightClicked.connect(lambda l=lid: self._open_accessory_menu(l))
+                sock.toggleClicked.connect(lambda l=lid: self._toggle_layer(l))
+                sock.removeClicked.connect(lambda l=lid: self._remove_layer(l))
+                sock.filesDropped.connect(self._drop_accessory)
             else:
-                card = self._build_empty_accessory(index + 1)
-            card.setMinimumHeight(74)
-            self.acc_layout.addWidget(card, 1)
-
-    def _build_equipped_accessory(self, layer):
-        kind = layer.get("kind", "image")
-        icon, kind_name = KIND_BADGE.get(kind, ("✨", "饰品"))
-        enabled = bool(layer.get("enabled", True))
-        src = SOURCE_LABELS.get(layer.get("source", "file"), "固定")
-        card = EquipmentSlotCard(f"{icon} {kind_name}", accent="cyan", parent=self.acc_container)
-        name = str(layer.get("name") or kind_name)
-        if len(name) > 12:
-            name = name[:11] + "…"
-        card.set_slot_display(
-            state="equipped" if enabled else "disabled",
-            title=name,
-            badge=src if enabled else "已停用",
-            tooltip=f"{layer.get('name', kind_name)}（{kind_name} · {src}）\n点击调词条或去工坊精调；点右上角可停用或卸下。",
-        )
-        toggle_btn = QtWidgets.QPushButton("👁" if enabled else "◌", card)
-        toggle_btn.setObjectName("slotMiniBtn")
-        toggle_btn.setToolTip("临时停用（保留位置与参数）" if enabled else "重新启用此饰品")
-        toggle_btn.clicked.connect(lambda _=False, lid=layer["id"]: self._toggle_layer(lid))
-        remove_btn = QtWidgets.QPushButton("×", card)
-        remove_btn.setObjectName("slotMiniBtn")
-        remove_btn.setProperty("danger", True)
-        remove_btn.setToolTip("彻底卸下（移除该饰品图层）")
-        remove_btn.clicked.connect(lambda _=False, lid=layer["id"]: self._remove_layer(lid))
-        card.top_actions.addWidget(toggle_btn)
-        card.top_actions.addWidget(remove_btn)
-        card.clicked.connect(lambda lid=layer["id"]: self._open_accessory_menu(lid))
-        card.filesDropped.connect(self._drop_accessory)
-        return card
-
-    def _build_empty_accessory(self, slot_num):
-        card = EquipmentSlotCard(f"饰品槽 #{slot_num}", accent="cyan", parent=self.acc_container)
-        card.set_slot_display(
-            state="empty",
-            title="+ 装备饰品",
-            badge="拖入图/视频",
-            tooltip="拖入图片、GIF 或视频直接装备为叠加饰品；点击也可添加文本框或水印。",
-        )
-        card.clicked.connect(self._open_empty_accessory_menu)
-        card.filesDropped.connect(self._drop_accessory)
-        return card
+                sock = RpgSocketWidget("empty", f"空槽#{index + 1}", accent="cyan", size=56, parent=self.acc_container)
+                sock.set_data(
+                    state="empty", caption=f"空槽#{index + 1}",
+                    tooltip="空饰品槽：直接拖入图片、GIF 或视频装备；点击可添加文本框或水印。",
+                )
+                sock.clicked.connect(self._open_empty_accessory_menu)
+                sock.rightClicked.connect(self._open_empty_accessory_menu)
+                sock.filesDropped.connect(self._drop_accessory)
+            self.acc_layout.addWidget(sock)
+        self.acc_layout.addStretch()
 
     # --- Drag & Drop Handlers ---
     def _drop_background(self, paths):
@@ -512,10 +925,7 @@ class LoadoutBoard(QtWidgets.QFrame):
         if self._busy:
             return
         audio = [p for p in paths if Path(p).is_file() and Path(p).suffix.casefold() in AUDIO_SUFFIXES]
-        if audio:
-            self.owner.add_files(audio)
-        else:
-            self.owner.add_files(paths)
+        self.owner.add_files(audio or paths)
 
     def _drop_music(self, paths):
         if self._busy:
@@ -600,6 +1010,7 @@ class LoadoutBoard(QtWidgets.QFrame):
         menu.addAction("模式：从人声池轮换", lambda: (self._set_check_control("use_voice", True), self._set_combo_control("voice_pool_mode", "pool")))
         menu.addAction("导入任务人声…", self.owner.add_voices)
         menu.addSeparator()
+        menu.addAction("✨ 字幕附魔设置…", self._open_caption_enchant_menu)
         menu.addAction("去工坊精调人声与闪避 →", lambda: self._jump_studio_tab(1))
         menu.exec(QtGui.QCursor.pos())
 
@@ -669,7 +1080,7 @@ class LoadoutBoard(QtWidgets.QFrame):
         menu.addAction("🏷 装备四角水印…", lp.edit_corner_watermarks)
         menu.exec(QtGui.QCursor.pos())
 
-    # --- Layer Mutation Helpers (reuse official LayerPanel API) ---
+    # --- Layer Mutation Helpers ---
     def _toggle_layer(self, layer_id):
         if not hasattr(self.owner, "layer_panel"):
             return

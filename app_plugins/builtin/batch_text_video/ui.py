@@ -302,6 +302,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self.left_column.addWidget(self.resource_pane)
         self.splitter.addWidget(self.left_column)
         preview_page = QtWidgets.QWidget()
+        self.preview_page = preview_page
         preview_layout = QtWidgets.QVBoxLayout(preview_page)
         self.preview = Preview()
         self.init_playback(preview_layout)

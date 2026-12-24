@@ -63,11 +63,20 @@ class WorkspaceNavigation:
 
         self.quick_batch_panel = QuickBatchPanel(self)
         self.quick_batch_panel.hide()
-        splitter_index = layout.indexOf(self.splitter)
-        if splitter_index >= 0:
-            layout.insertWidget(splitter_index + 1, self.quick_batch_panel, 1)
+        self._studio_splitter_sizes = None
+        self._batch_splitter_sizes = None
+        if hasattr(self, 'splitter') and hasattr(self, 'preview_page'):
+            preview_index = self.splitter.indexOf(self.preview_page)
+            insert_at = preview_index if preview_index >= 0 else 1
+            self.splitter.insertWidget(insert_at, self.quick_batch_panel)
+            self.splitter.setStretchFactor(insert_at, 1)
+            self.splitter.setStretchFactor(self.splitter.indexOf(self.preview_page), 1)
         else:
-            layout.addWidget(self.quick_batch_panel, 1)
+            splitter_index = layout.indexOf(self.splitter)
+            if splitter_index >= 0:
+                layout.insertWidget(splitter_index + 1, self.quick_batch_panel, 1)
+            else:
+                layout.addWidget(self.quick_batch_panel, 1)
 
         self.pool_tools = QtWidgets.QWidget()
         tools = QtWidgets.QVBoxLayout(self.pool_tools)
@@ -95,26 +104,61 @@ class WorkspaceNavigation:
 
     def set_workspace_mode(self, mode):
         mode = 'batch' if mode == 'batch' else 'studio'
+        prev_mode = getattr(self, '_workspace_mode', 'studio')
+        if hasattr(self, 'splitter') and hasattr(self, 'preview_page') and prev_mode != mode:
+            current_sizes = self.splitter.sizes()
+            if sum(current_sizes) > 0:
+                if prev_mode == 'studio':
+                    self._studio_splitter_sizes = list(current_sizes)
+                else:
+                    self._batch_splitter_sizes = list(current_sizes)
+
         self._workspace_mode = mode
         if hasattr(self, 'studio_mode_btn'):
             self.studio_mode_btn.setChecked(mode == 'studio')
         if hasattr(self, 'batch_mode_btn'):
             self.batch_mode_btn.setChecked(mode == 'batch')
-        if hasattr(self, 'splitter'):
-            self.splitter.setVisible(mode == 'studio')
-        if hasattr(self, 'quick_batch_panel'):
-            self.quick_batch_panel.setVisible(mode == 'batch')
-            if mode == 'batch':
-                self.quick_batch_panel.refresh()
 
-    def open_job_in_studio(self, job_id):
-        self.set_workspace_mode('studio')
+        if hasattr(self, 'splitter') and hasattr(self, 'preview_page'):
+            self.splitter.setVisible(True)
+            if hasattr(self, 'left_column'):
+                self.left_column.setVisible(mode == 'studio')
+            if hasattr(self, 'right_tabs'):
+                self.right_tabs.setVisible(mode == 'studio')
+            self.preview_page.setVisible(True)
+            if hasattr(self, 'quick_batch_panel'):
+                self.quick_batch_panel.setVisible(mode == 'batch')
+            total = max(self.splitter.width(), 1200)
+            if mode == 'batch':
+                sizes = self._batch_splitter_sizes or [0, int(total * 0.60), int(total * 0.40), 0]
+                if len(sizes) == self.splitter.count():
+                    self.splitter.setSizes(sizes)
+            else:
+                sizes = self._studio_splitter_sizes or [260, 0, max(380, total - 700), 440]
+                if len(sizes) == self.splitter.count():
+                    self.splitter.setSizes(sizes)
+        else:
+            if hasattr(self, 'splitter'):
+                self.splitter.setVisible(mode == 'studio')
+            if hasattr(self, 'quick_batch_panel'):
+                self.quick_batch_panel.setVisible(mode == 'batch')
+
+        if mode == 'batch' and hasattr(self, 'quick_batch_panel'):
+            self.quick_batch_panel.refresh()
+            if hasattr(self, 'update_preview'):
+                self.update_preview()
+
+    def select_job_for_preview(self, job_id):
         for row, job in enumerate(self.state.get('jobs', [])):
             if job['id'] == job_id:
                 with QtCore.QSignalBlocker(self.jobs):
                     self.jobs.setCurrentCell(row, 0)
                 self._selection_changed(row)
                 break
+
+    def open_job_in_studio(self, job_id):
+        self.set_workspace_mode('studio')
+        self.select_job_for_preview(job_id)
 
     def show_resources(self):
         self.set_workspace_mode('studio')

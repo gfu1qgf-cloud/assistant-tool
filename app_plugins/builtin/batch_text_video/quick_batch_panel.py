@@ -187,6 +187,7 @@ class QuickBatchPanel(QtWidgets.QWidget):
         self.table.setColumnWidth(1, 90)
         self.table.setColumnWidth(2, 85)
         self.table.itemChanged.connect(self._check_toggled)
+        self.table.currentCellChanged.connect(self._preview_selected_row)
         self.table.cellDoubleClicked.connect(self._open_row_in_studio)
         root.addWidget(self.table, 1)
 
@@ -278,9 +279,16 @@ class QuickBatchPanel(QtWidgets.QWidget):
             if jobs else "预检：队列为空，可先导入素材后点「一键自动搭配入队」"
         )
 
+        active_job_id = None
+        if hasattr(self.owner, "jobs"):
+            cur = self.owner.jobs.currentRow()
+            if 0 <= cur < len(jobs):
+                active_job_id = jobs[cur].get("id")
+
         self._syncing = True
         try:
             self.table.setRowCount(len(rows))
+            active_table_row = -1
             for row_idx, (job, level, reason, voice) in enumerate(rows):
                 name = job.get("label") or job.get("name") or (Path(job["path"]).stem if job.get("path") else "未命名任务")
                 name_item = QtWidgets.QTableWidgetItem(name)
@@ -307,8 +315,22 @@ class QuickBatchPanel(QtWidgets.QWidget):
                 self.table.setItem(row_idx, 1, badge_item)
                 self.table.setItem(row_idx, 2, status_item)
                 self.table.setItem(row_idx, 3, summary_item)
+                if active_job_id and job["id"] == active_job_id:
+                    active_table_row = row_idx
+            if active_table_row >= 0:
+                self.table.setCurrentCell(active_table_row, 0)
         finally:
             self._syncing = False
+
+    def _preview_selected_row(self, row, _col, _prev_row, _prev_col):
+        if self._syncing or row < 0:
+            return
+        item = self.table.item(row, 0)
+        if item is None:
+            return
+        job_id = item.data(QtCore.Qt.ItemDataRole.UserRole)
+        if job_id and hasattr(self.owner, "select_job_for_preview"):
+            self.owner.select_job_for_preview(job_id)
 
     def _check_toggled(self, item):
         if self._syncing or item.column() != 0 or self.owner.is_batch_busy():
