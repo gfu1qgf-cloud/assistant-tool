@@ -99,7 +99,7 @@ class PluginMenuUiTests(unittest.TestCase):
         ball = child(menu, "快捷工作台")
         self.assertEqual(
             [a.text() for a in ball.actions()],
-            ["快捷工作台 · 悬浮球", "找回悬浮球", "二维码生成面板…", "临时 TOTP 验证码…"],
+            ["快捷工作台 · 悬浮球", "找回悬浮球", "生成 UUID 并复制", "二维码生成面板…", "临时 TOTP 验证码…"],
         )
         self.assertIn("二维码识别与生成…", [a.text() for a in self.host.tools_menu.actions()])
         self.assertNotIn("test_disabled.open0", self.host._main_actions)

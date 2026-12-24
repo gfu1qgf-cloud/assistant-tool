@@ -473,3 +473,385 @@ class QuickTotpPopover(QtWidgets.QFrame):
     def closeEvent(self, event):
         self.clear_session()
         event.accept()
+
+
+WORKBENCH_DIALOG_QSS = """
+QDialog#quickWorkbenchDialog {
+    background: #111D30;
+    color: #EBF8FF;
+}
+QDialog#quickWorkbenchDialog QWidget {
+    color: #EBF8FF;
+}
+QDialog#quickWorkbenchDialog QLabel {
+    background: transparent;
+    color: #DAE9FA;
+}
+QDialog#quickWorkbenchDialog QLabel#wbHeaderTitle {
+    color: #B6E7FF;
+    font-size: 15px;
+    font-weight: 700;
+}
+QDialog#quickWorkbenchDialog QLabel#wbHeaderSub {
+    color: #879DB8;
+    font-size: 12px;
+}
+QDialog#quickWorkbenchDialog QLabel#wbSectionTitle {
+    color: #9DD9F3;
+    font-size: 12px;
+    font-weight: 600;
+}
+QDialog#quickWorkbenchDialog QLabel#wbHint {
+    color: #879DB8;
+    font-size: 11px;
+}
+QDialog#quickWorkbenchDialog QFrame#wbCard {
+    background: #16253C;
+    border: 1px solid #355070;
+    border-radius: 10px;
+}
+QDialog#quickWorkbenchDialog QFrame#wbStatusBar {
+    background: #0C1524;
+    border: 1px solid #2A415E;
+    border-radius: 8px;
+}
+QDialog#quickWorkbenchDialog QLabel#wbPreviewCanvas {
+    background: #0C1524;
+    border: 1px dashed #3F5D80;
+    border-radius: 10px;
+    color: #879DB8;
+    padding: 10px;
+}
+QDialog#quickWorkbenchDialog QLabel#wbPreviewCanvas[hasQr="true"] {
+    background: #FFFFFF;
+    border: 1px solid #506D91;
+    border-radius: 10px;
+    padding: 8px;
+}
+QDialog#quickWorkbenchDialog QTabWidget::pane {
+    background: #142238;
+    border: 1px solid #355070;
+    border-radius: 10px;
+    top: -1px;
+    padding: 8px;
+}
+QDialog#quickWorkbenchDialog QTabBar::tab {
+    background: #16253C;
+    color: #9EB6D0;
+    border: 1px solid #355070;
+    border-bottom: none;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+    padding: 7px 18px;
+    margin-right: 4px;
+    font-weight: 600;
+}
+QDialog#quickWorkbenchDialog QTabBar::tab:selected {
+    background: #1F3654;
+    color: #69F7D7;
+    border-color: #506D91;
+}
+QDialog#quickWorkbenchDialog QTabBar::tab:hover:!selected {
+    background: #1B2F4B;
+    color: #EBF8FF;
+}
+QDialog#quickWorkbenchDialog QPlainTextEdit,
+QDialog#quickWorkbenchDialog QLineEdit,
+QDialog#quickWorkbenchDialog QComboBox,
+QDialog#quickWorkbenchDialog QSpinBox {
+    background: #0C1524;
+    color: #EBF8FF;
+    border: 1px solid #385373;
+    border-radius: 6px;
+    padding: 5px 8px;
+    selection-background-color: #275375;
+}
+QDialog#quickWorkbenchDialog QPlainTextEdit:focus,
+QDialog#quickWorkbenchDialog QLineEdit:focus,
+QDialog#quickWorkbenchDialog QComboBox:focus,
+QDialog#quickWorkbenchDialog QSpinBox:focus {
+    border-color: #69F7D7;
+}
+QDialog#quickWorkbenchDialog QComboBox QAbstractItemView {
+    background: #111D30;
+    color: #EBF8FF;
+    border: 1px solid #506D91;
+    selection-background-color: #27445E;
+}
+QDialog#quickWorkbenchDialog QPushButton,
+QDialog#quickWorkbenchDialog QToolButton {
+    background: #1A2B43;
+    color: #DAE9FA;
+    border: 1px solid #44627E;
+    border-radius: 6px;
+    padding: 6px 12px;
+    font-weight: 500;
+}
+QDialog#quickWorkbenchDialog QPushButton:hover,
+QDialog#quickWorkbenchDialog QToolButton:hover {
+    background: #27445E;
+    color: #FFFFFF;
+    border-color: #69F7D7;
+}
+QDialog#quickWorkbenchDialog QPushButton:disabled {
+    background: #132033;
+    color: #5A708A;
+    border-color: #2A3F59;
+}
+QDialog#quickWorkbenchDialog QPushButton[primary="true"] {
+    background: #1C4B68;
+    color: #EBF8FF;
+    border: 1px solid #4F9DC4;
+    font-weight: 600;
+}
+QDialog#quickWorkbenchDialog QPushButton[primary="true"]:hover {
+    background: #246185;
+    border-color: #69F7D7;
+    color: #FFFFFF;
+}
+QDialog#quickWorkbenchDialog QPushButton[danger="true"]:hover {
+    background: #583644;
+    border-color: #FB7185;
+    color: #FFD1D3;
+}
+QDialog#quickWorkbenchDialog QPushButton#wbTotpCode {
+    background: #0C1524;
+    color: #69F7D7;
+    border: 1px solid #44627E;
+    border-radius: 10px;
+    font-weight: 700;
+    letter-spacing: 3px;
+}
+QDialog#quickWorkbenchDialog QPushButton#wbTotpCode:hover:enabled {
+    background: #162B45;
+    border-color: #69F7D7;
+}
+QDialog#quickWorkbenchDialog QPushButton#wbTotpCode:disabled {
+    color: #556D87;
+}
+QDialog#quickWorkbenchDialog QProgressBar {
+    background: #0C1524;
+    border: 1px solid #355070;
+    border-radius: 6px;
+    text-align: center;
+    color: #DAE9FA;
+    min-height: 18px;
+}
+QDialog#quickWorkbenchDialog QProgressBar::chunk {
+    background: #69F7D7;
+    border-radius: 5px;
+}
+QDialog#quickWorkbenchDialog QProgressBar[urgent="true"]::chunk {
+    background: #FB7185;
+}
+QDialog#quickWorkbenchDialog QScrollBar:vertical {
+    background: #0C1524;
+    width: 6px;
+    margin: 0;
+}
+QDialog#quickWorkbenchDialog QScrollBar::handle:vertical {
+    background: #44627E;
+    min-height: 24px;
+    border-radius: 3px;
+}
+QDialog#quickWorkbenchDialog QScrollBar::add-line:vertical,
+QDialog#quickWorkbenchDialog QScrollBar::sub-line:vertical {
+    height: 0;
+    border: none;
+}
+"""
+
+
+def _set_prop(widget, name, value):
+    widget.setProperty(name, value)
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
+
+
+def create_workbench_qr_dialog(context, parent=None):
+    from app_plugins.builtin.qr_tools.ui import QRDialog
+
+    class QuickWorkbenchQRDialog(QRDialog):
+        def __init__(self, ctx, owner=None):
+            super().__init__(ctx, owner)
+            self.setObjectName("quickWorkbenchDialog")
+            self.setWindowTitle("快捷工作台 · 二维码生成面板")
+            self.resize(820, 600)
+            self.setStyleSheet(WORKBENCH_DIALOG_QSS)
+            self._restructure_ui()
+
+        def _restructure_ui(self):
+            root = self.layout()
+            root.setContentsMargins(16, 14, 16, 14)
+            root.setSpacing(10)
+
+            header = QtWidgets.QHBoxLayout()
+            header.setSpacing(8)
+            title = QtWidgets.QLabel("快捷工作台 · 二维码", self)
+            title.setObjectName("wbHeaderTitle")
+            subtitle = QtWidgets.QLabel("本地识别与生成 · 默认参数来自「程序设置 → 插件设置 → 快捷工作台 → 二维码生成」", self)
+            subtitle.setObjectName("wbHeaderSub")
+            header.addWidget(title)
+            header.addStretch()
+            header.addWidget(subtitle)
+            root.insertLayout(0, header)
+
+            # Wrap status label in a sleek recessed status bar
+            root.removeWidget(self.status)
+            status_bar = QtWidgets.QFrame(self)
+            status_bar.setObjectName("wbStatusBar")
+            status_layout = QtWidgets.QHBoxLayout(status_bar)
+            status_layout.setContentsMargins(10, 6, 10, 6)
+            self.status.setObjectName("wbHint")
+            status_layout.addWidget(self.status)
+            root.addWidget(status_bar)
+
+            # Style scan & preview canvases
+            self.scan_image.setObjectName("wbPreviewCanvas")
+            self.preview.setObjectName("wbPreviewCanvas")
+            self.preview.setText("输入内容后点击「生成预览」")
+
+            # Rebuild the Generate tab (index 1) into a clean 2-column workbench layout
+            gen_tab = self.tabs.widget(1)
+            old_layout = gen_tab.layout()
+            if old_layout is not None:
+                # Re-parent controls before replacing layout
+                make_btn = None
+                for btn in gen_tab.findChildren(QtWidgets.QPushButton):
+                    if btn.text() == "生成预览":
+                        make_btn = btn
+                        break
+                left_card = QtWidgets.QFrame(gen_tab)
+                left_card.setObjectName("wbCard")
+                left_layout = QtWidgets.QVBoxLayout(left_card)
+                left_layout.setContentsMargins(12, 12, 12, 12)
+                left_layout.setSpacing(8)
+
+                input_title = QtWidgets.QLabel("编码内容", left_card)
+                input_title.setObjectName("wbSectionTitle")
+                left_layout.addWidget(input_title)
+                self.text.setParent(left_card)
+                self.text.setMinimumHeight(96)
+                self.text.setMaximumHeight(130)
+                left_layout.addWidget(self.text)
+
+                param_title = QtWidgets.QLabel("本次生成参数（临时覆盖）", left_card)
+                param_title.setObjectName("wbSectionTitle")
+                left_layout.addWidget(param_title)
+                form = QtWidgets.QFormLayout()
+                form.setSpacing(8)
+                for widget in (self.ecc, self.mode, self.version, self.scale, self.border, self.foreground, self.background):
+                    widget.setParent(left_card)
+                row1 = QtWidgets.QHBoxLayout()
+                row1.addWidget(self.ecc)
+                row1.addWidget(self.mode)
+                form.addRow("纠错 / 编码：", row1)
+                row2 = QtWidgets.QHBoxLayout()
+                row2.addWidget(self.version)
+                row2.addWidget(self.scale)
+                row2.addWidget(self.border)
+                form.addRow("版本 / 像素 / 留白：", row2)
+                row3 = QtWidgets.QHBoxLayout()
+                row3.addWidget(self.foreground)
+                row3.addWidget(self.background)
+                form.addRow("前景 / 背景：", row3)
+                left_layout.addLayout(form)
+
+                tip = QtWidgets.QLabel("纠错越高抗遮挡越强；建议至少保留 4 格白边。", left_card)
+                tip.setObjectName("wbHint")
+                tip.setWordWrap(True)
+                left_layout.addWidget(tip)
+                left_layout.addStretch()
+
+                gen_actions = QtWidgets.QHBoxLayout()
+                if make_btn is None:
+                    make_btn = QtWidgets.QPushButton("生成预览", left_card)
+                    make_btn.clicked.connect(self.make_code)
+                else:
+                    make_btn.setParent(left_card)
+                _set_prop(make_btn, "primary", True)
+                gen_actions.addWidget(make_btn)
+                gen_actions.addStretch()
+                left_layout.addLayout(gen_actions)
+
+                right_card = QtWidgets.QFrame(gen_tab)
+                right_card.setObjectName("wbCard")
+                right_layout = QtWidgets.QVBoxLayout(right_card)
+                right_layout.setContentsMargins(12, 12, 12, 12)
+                right_layout.setSpacing(10)
+                preview_title = QtWidgets.QLabel("实时预览", right_card)
+                preview_title.setObjectName("wbSectionTitle")
+                right_layout.addWidget(preview_title)
+                self.preview.setParent(right_card)
+                self.preview.setMinimumSize(280, 280)
+                right_layout.addWidget(self.preview, 1)
+                export_row = QtWidgets.QHBoxLayout()
+                export_row.setSpacing(8)
+                self.copy_image.setParent(right_card)
+                self.save_image.setParent(right_card)
+                _set_prop(self.copy_image, "primary", True)
+                export_row.addWidget(self.copy_image, 1)
+                export_row.addWidget(self.save_image, 1)
+                right_layout.addLayout(export_row)
+
+                # Hide any leftover hint labels from the old vertical layout
+                for child in gen_tab.findChildren(QtWidgets.QWidget):
+                    if child.parent() is gen_tab and child not in (left_card, right_card):
+                        child.hide()
+
+                # Detach old layout and apply the new split layout
+                QtWidgets.QWidget().setLayout(old_layout)
+                split = QtWidgets.QHBoxLayout(gen_tab)
+                split.setContentsMargins(6, 6, 6, 6)
+                split.setSpacing(12)
+                split.addWidget(left_card, 5)
+                split.addWidget(right_card, 4)
+
+            # Accent primary buttons on Scan tab too
+            _set_prop(self.copy_result, "primary", True)
+            self.tabs.setTabText(0, "识别二维码")
+            self.tabs.setTabText(1, "生成二维码")
+
+        def show_code(self, result):
+            _set_prop(self.preview, "hasQr", True)
+            super().show_code(result)
+
+        def make_code(self):
+            _set_prop(self.preview, "hasQr", False)
+            super().make_code()
+
+        def clear_session(self, *args):
+            _set_prop(self.preview, "hasQr", False)
+            super().clear_session(*args)
+            self.preview.setText("输入内容后点击「生成预览」")
+
+    return QuickWorkbenchQRDialog(context, parent)
+
+
+def create_workbench_totp_dialog(clipboard_guard, parent=None):
+    from app_plugins.builtin.temporary_totp.ui import TemporaryTotpDialog
+
+    class QuickWorkbenchTotpDialog(TemporaryTotpDialog):
+        def __init__(self, guard, owner=None):
+            super().__init__(guard, owner)
+            self.setObjectName("quickWorkbenchDialog")
+            self.setWindowTitle("快捷工作台 · 临时 TOTP 验证码")
+            self.setStyleSheet(WORKBENCH_DIALOG_QSS)
+            self.code.setObjectName("wbTotpCode")
+            _set_prop(self.paste_button, "primary", True)
+            _set_prop(self.clear_button, "danger", True)
+            root = self.layout()
+            root.setContentsMargins(16, 14, 16, 14)
+            root.setSpacing(10)
+            header = QtWidgets.QLabel("快捷工作台 · 临时 TOTP 验证码", self)
+            header.setObjectName("wbHeaderTitle")
+            root.insertWidget(0, header)
+
+        def _tick(self):
+            result = super()._tick()
+            urgent = bool(result and result[1] <= 5)
+            if self.countdown.property("urgent") != urgent:
+                _set_prop(self.countdown, "urgent", urgent)
+            return result
+
+    return QuickWorkbenchTotpDialog(clipboard_guard, parent)

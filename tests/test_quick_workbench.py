@@ -17,7 +17,10 @@ from app_plugins.builtin.quick_workbench.file_dedupe import EDGE_BYTES, run_file
 from app_plugins.builtin.quick_workbench.file_wrap import run_file_wrap, wrap_file
 from app_plugins.builtin.quick_workbench.clipboard import CLIP_FILE, ClipboardHistory, clip_mime, make_clip, clip_from_mime
 from app_plugins.builtin.quick_workbench.orbit import DEFAULT_BALL_SIZE, MAX_BALL_SIZE, layout_orbit
-from app_plugins.builtin.quick_workbench.plugin import CONFIG_KEY, HOTKEY_KEY, STATE_FILE, FileOperation, QuickWorkbenchPlugin, QuickWorkbenchSettings
+from app_plugins.builtin.quick_workbench.plugin import (
+    CONFIG_KEY, HOTKEY_KEY, STATE_FILE, FileOperation,
+    QuickWorkbenchPlugin, QuickWorkbenchQRSettings, QuickWorkbenchSettings, QuickWorkbenchTotpSettings,
+)
 from app_plugins.builtin.quick_workbench.clipboard_panel import panel_placement
 from app_plugins.builtin.quick_workbench.satellite_ui import MAX_VISIBLE_TRACES, circuit_lines, satellite_layout
 from app_plugins.builtin.quick_workbench.task_progress import TaskIndicator, task_indicator
@@ -1368,30 +1371,61 @@ class WorkbenchQtTests(unittest.TestCase):
         self.assertIsNone(make_clip("text", "otpauth://totp/Demo:alice?secret=JBSWY3DPEHPK3PXP"))
         self.assertIsNotNone(make_clip("text", "https://example.com/normal"))
 
-    def test_qr_and_totp_settings_validate_and_save_in_program_settings(self):
-        page = QuickWorkbenchSettings()
-        self.addCleanup(page.close)
-        page.load_config({
+    def test_quick_workbench_registers_three_separate_settings_subpages(self):
+        pages = [call.args[0] for call in self.context.register_settings_page.call_args_list]
+        self.assertEqual([(p.page_id, p.title) for p in pages], [
+            ("settings", "常规与悬浮球"),
+            ("qr", "二维码生成"),
+            ("totp", "临时 TOTP 验证码"),
+        ])
+
+    def test_qr_and_totp_settings_pages_merge_cleanly_without_overwriting_each_other(self):
+        general = QuickWorkbenchSettings()
+        qr_page = QuickWorkbenchQRSettings()
+        totp_page = QuickWorkbenchTotpSettings()
+        self.addCleanup(general.widget.close)
+        self.addCleanup(qr_page.widget.close)
+        self.addCleanup(totp_page.widget.close)
+        initial = {
             CONFIG_KEY: {
-                "qr": {"error_correction": "H", "box_size": 12, "border": 2, "foreground": "#112233", "background": "#FFFFFF"},
+                "ball_size": 88,
+                "qr": {"ecc": "H", "mode": "byte", "version": 4, "scale": 12, "border": 2, "foreground": "#112233", "background": "#FFFFFF"},
                 "totp": {"algorithm": "SHA256", "digits": 8, "period": 60},
             }
-        })
-        self.assertEqual(page.qr_ec.currentData(), "H")
-        self.assertEqual(page.qr_box_size.value(), 12)
-        self.assertEqual(page.qr_border.value(), 2)
-        self.assertEqual(page.totp_algorithm.currentData(), "SHA256")
-        self.assertEqual(page.totp_digits.currentData(), 8)
-        self.assertEqual(page.totp_period.value(), 60)
-        self.assertIsNone(page.validate())
-        page.qr_fg.setText("#FFFFFF")
-        self.assertIsNotNone(page.validate())
-        page.qr_fg.setText("#112233")
+        }
+        general.load_config(initial)
+        qr_page.load_config(initial)
+        totp_page.load_config(initial)
+        self.assertEqual(qr_page.qr_ecc.currentData(), "H")
+        self.assertEqual(qr_page.qr_scale.value(), 12)
+        self.assertEqual(qr_page.qr_border.value(), 2)
+        self.assertEqual(totp_page.totp_algorithm.currentData(), "SHA256")
+        self.assertEqual(totp_page.totp_digits.currentData(), 8)
+        self.assertEqual(totp_page.totp_period.value(), 60)
+        qr_page.validate()
+        qr_page.qr_foreground.setText("#FFFFFF")
+        with self.assertRaises(ValueError):
+            qr_page.validate()
+        qr_page.qr_foreground.setText("#112233")
         out = {}
-        page.update_config(out)
-        self.assertEqual(out[CONFIG_KEY]["qr"]["error_correction"], "H")
+        qr_page.update_config(out)
+        totp_page.update_config(out)
+        general.update_config(out)
+        self.assertEqual(out[CONFIG_KEY]["ball_size"], 88)
+        self.assertEqual(out[CONFIG_KEY]["qr"]["ecc"], "H")
         self.assertEqual(out[CONFIG_KEY]["qr"]["foreground"], "#112233")
         self.assertEqual(out[CONFIG_KEY]["totp"], {"algorithm": "SHA256", "digits": 8, "period": 60})
+
+    def test_qr_and_totp_dialogs_use_unified_workbench_theme(self):
+        qr_dialog = self.plugin.open_qr_panel(tab=1)
+        totp_dialog = self.plugin.open_totp_dialog()
+        self.addCleanup(qr_dialog.close)
+        self.addCleanup(totp_dialog.close)
+        self.assertEqual(qr_dialog.objectName(), "quickWorkbenchDialog")
+        self.assertEqual(totp_dialog.objectName(), "quickWorkbenchDialog")
+        self.assertIn("#111D30", qr_dialog.styleSheet())
+        self.assertIn("#69F7D7", totp_dialog.styleSheet())
+        self.assertEqual(qr_dialog.tabs.tabText(1), "生成二维码")
 
     def test_totp_popover_generates_code_and_hiding_ball_clears_secret(self):
         self.plugin.set_visible(True)

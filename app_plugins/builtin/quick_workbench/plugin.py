@@ -15,8 +15,8 @@ from .clipboard import ClipboardCollection, DEFAULT_LIMIT, MAX_LIMIT, copy_clip
 from .orbit import DEFAULT_BALL_SIZE, MAX_BALL_SIZE, MIN_BALL_SIZE
 from .qr_totp import (
     ECC_CHOICES, MODE_CHOICES, TOTP_ALG_CHOICES, TOTP_DIGIT_CHOICES,
-    QuickQRPopover, QuickTotpPopover, normalize_qr_settings, normalize_totp_settings,
-    run_qr_scan, validate_qr_colors,
+    QuickQRPopover, QuickTotpPopover, create_workbench_qr_dialog, create_workbench_totp_dialog,
+    normalize_qr_settings, normalize_totp_settings, run_qr_scan, validate_qr_colors,
 )
 from .route_history import HISTORY_FILE, RouteHistory, file_kind
 
@@ -117,59 +117,6 @@ class QuickWorkbenchSettings:
         note.setWordWrap(True)
         capture_form.addRow(note)
         layout.addWidget(capture_group)
-        qr_group = QtWidgets.QGroupBox("二维码生成默认参数", self.widget)
-        qr_form = QtWidgets.QFormLayout(qr_group)
-        self.qr_ecc = QtWidgets.QComboBox(qr_group)
-        for label, key in ECC_CHOICES:
-            self.qr_ecc.addItem(label, key)
-        self.qr_mode = QtWidgets.QComboBox(qr_group)
-        for label, key in MODE_CHOICES:
-            self.qr_mode.addItem(label, key)
-        qr_row1 = QtWidgets.QHBoxLayout()
-        qr_row1.addWidget(self.qr_ecc)
-        qr_row1.addWidget(self.qr_mode)
-        qr_form.addRow("纠错／编码：", qr_row1)
-        self.qr_version = QtWidgets.QSpinBox(qr_group)
-        self.qr_version.setRange(0, 40)
-        self.qr_version.setSpecialValueText("自动")
-        self.qr_scale = QtWidgets.QSpinBox(qr_group)
-        self.qr_scale.setRange(2, 24)
-        self.qr_scale.setSuffix(" px")
-        self.qr_border = QtWidgets.QSpinBox(qr_group)
-        self.qr_border.setRange(0, 16)
-        self.qr_border.setSuffix(" 格")
-        qr_row2 = QtWidgets.QHBoxLayout()
-        qr_row2.addWidget(self.qr_version)
-        qr_row2.addWidget(self.qr_scale)
-        qr_row2.addWidget(self.qr_border)
-        qr_form.addRow("版本／像素／留白：", qr_row2)
-        self.qr_foreground = QtWidgets.QLineEdit(qr_group)
-        self.qr_background = QtWidgets.QLineEdit(qr_group)
-        qr_row3 = QtWidgets.QHBoxLayout()
-        qr_row3.addWidget(self.qr_foreground)
-        qr_row3.addWidget(self.qr_background)
-        qr_form.addRow("前景／背景（#RRGGBB）：", qr_row3)
-        layout.addWidget(qr_group)
-        totp_group = QtWidgets.QGroupBox("临时 TOTP 默认参数", self.widget)
-        totp_form = QtWidgets.QFormLayout(totp_group)
-        self.totp_algorithm = QtWidgets.QComboBox(totp_group)
-        for label, key in TOTP_ALG_CHOICES:
-            self.totp_algorithm.addItem(label, key)
-        self.totp_digits = QtWidgets.QComboBox(totp_group)
-        for count in TOTP_DIGIT_CHOICES:
-            self.totp_digits.addItem(f"{count} 位", count)
-        self.totp_period = QtWidgets.QSpinBox(totp_group)
-        self.totp_period.setRange(1, 3600)
-        self.totp_period.setSuffix(" 秒")
-        totp_row = QtWidgets.QHBoxLayout()
-        totp_row.addWidget(self.totp_algorithm)
-        totp_row.addWidget(self.totp_digits)
-        totp_row.addWidget(self.totp_period)
-        totp_form.addRow("算法／位数／周期：", totp_row)
-        totp_note = WrappedHint("仅保存算法默认参数；TOTP 密钥始终只在内存临时计算，不落盘、不进剪贴板小球。", totp_group)
-        totp_note.setWordWrap(True)
-        totp_form.addRow(totp_note)
-        layout.addWidget(totp_group)
         layout.addStretch()
         self.load_config({})
 
@@ -184,18 +131,6 @@ class QuickWorkbenchSettings:
         self.clipboard_persist.setChecked(settings["clipboard_persist_unlocked"])
         self.clipboard_limit.setMinimum(max(1, self.locked_count()))
         self.clipboard_limit.setValue(settings["clipboard_limit"])
-        qr = settings["qr"]
-        self.qr_ecc.setCurrentIndex(self.qr_ecc.findData(qr["ecc"]))
-        self.qr_mode.setCurrentIndex(self.qr_mode.findData(qr["mode"]))
-        self.qr_version.setValue(qr["version"])
-        self.qr_scale.setValue(qr["scale"])
-        self.qr_border.setValue(qr["border"])
-        self.qr_foreground.setText(qr["foreground"])
-        self.qr_background.setText(qr["background"])
-        totp = settings["totp"]
-        self.totp_algorithm.setCurrentIndex(self.totp_algorithm.findData(totp["algorithm"]))
-        self.totp_digits.setCurrentIndex(self.totp_digits.findData(totp["digits"]))
-        self.totp_period.setValue(totp["period"])
         try:
             shortcut = normalize_hotkey_sequence(settings[HOTKEY_KEY])
         except ValueError:
@@ -210,32 +145,127 @@ class QuickWorkbenchSettings:
 
     def validate(self):
         self._normalized_hotkey()
+
+    def update_config(self, config):
+        entry = dict(config.get(CONFIG_KEY)) if isinstance(config.get(CONFIG_KEY), dict) else {}
+        entry.update({"startup_mode": self.startup.currentData(), "show_at_start": self._legacy_show,
+                      "animate": self.animation.isChecked(),
+                      "learn_routes": self.learn_routes.isChecked(),
+                      "ball_size": self.ball_size.value(),
+                      "clipboard_capture": self.clipboard_capture.isChecked(),
+                      "clipboard_persist_unlocked": self.clipboard_persist.isChecked(),
+                      HOTKEY_KEY: self._normalized_hotkey(),
+                      "clipboard_limit": self.clipboard_limit.value()})
+        config[CONFIG_KEY] = entry
+
+
+class QuickWorkbenchQRSettings:
+    def __init__(self, parent=None):
+        self.widget = QtWidgets.QWidget(parent)
+        layout = QtWidgets.QVBoxLayout(self.widget)
+        form = QtWidgets.QFormLayout()
+        self.qr_ecc = QtWidgets.QComboBox(self.widget)
+        for label, key in ECC_CHOICES:
+            self.qr_ecc.addItem(label, key)
+        self.qr_mode = QtWidgets.QComboBox(self.widget)
+        for label, key in MODE_CHOICES:
+            self.qr_mode.addItem(label, key)
+        self.qr_version = QtWidgets.QSpinBox(self.widget)
+        self.qr_version.setRange(0, 40)
+        self.qr_version.setSpecialValueText("自动")
+        self.qr_scale = QtWidgets.QSpinBox(self.widget)
+        self.qr_scale.setRange(2, 24)
+        self.qr_scale.setSuffix(" px")
+        self.qr_border = QtWidgets.QSpinBox(self.widget)
+        self.qr_border.setRange(0, 16)
+        self.qr_border.setSuffix(" 格")
+        self.qr_foreground = QtWidgets.QLineEdit(self.widget)
+        self.qr_foreground.setPlaceholderText("#000000")
+        self.qr_background = QtWidgets.QLineEdit(self.widget)
+        self.qr_background.setPlaceholderText("#FFFFFF")
+        form.addRow("纠错等级：", self.qr_ecc)
+        form.addRow("编码模式：", self.qr_mode)
+        form.addRow("二维码版本：", self.qr_version)
+        form.addRow("模块像素：", self.qr_scale)
+        form.addRow("留白边框：", self.qr_border)
+        form.addRow("前景色（#RRGGBB）：", self.qr_foreground)
+        form.addRow("背景色（#RRGGBB）：", self.qr_background)
+        layout.addLayout(form)
+        note = WrappedHint("这些默认参数会自动应用到悬浮球快捷二维码预览浮层和「二维码生成面板」。", self.widget)
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        layout.addStretch()
+        self.load_config({})
+
+    def load_config(self, config):
+        qr = _settings(config)["qr"]
+        self.qr_ecc.setCurrentIndex(self.qr_ecc.findData(qr["ecc"]))
+        self.qr_mode.setCurrentIndex(self.qr_mode.findData(qr["mode"]))
+        self.qr_version.setValue(qr["version"])
+        self.qr_scale.setValue(qr["scale"])
+        self.qr_border.setValue(qr["border"])
+        self.qr_foreground.setText(qr["foreground"])
+        self.qr_background.setText(qr["background"])
+
+    def validate(self):
         validate_qr_colors(self.qr_foreground.text(), self.qr_background.text())
 
     def update_config(self, config):
         fg, bg = validate_qr_colors(self.qr_foreground.text(), self.qr_background.text())
-        config[CONFIG_KEY] = {"startup_mode": self.startup.currentData(), "show_at_start": self._legacy_show,
-                              "animate": self.animation.isChecked(),
-                              "learn_routes": self.learn_routes.isChecked(),
-                              "ball_size": self.ball_size.value(),
-                              "clipboard_capture": self.clipboard_capture.isChecked(),
-                              "clipboard_persist_unlocked": self.clipboard_persist.isChecked(),
-                              HOTKEY_KEY: self._normalized_hotkey(),
-                              "clipboard_limit": self.clipboard_limit.value(),
-                              "qr": {
-                                  "ecc": self.qr_ecc.currentData(),
-                                  "mode": self.qr_mode.currentData(),
-                                  "version": self.qr_version.value(),
-                                  "scale": self.qr_scale.value(),
-                                  "border": self.qr_border.value(),
-                                  "foreground": fg,
-                                  "background": bg,
-                              },
-                              "totp": {
-                                  "algorithm": self.totp_algorithm.currentData(),
-                                  "digits": self.totp_digits.currentData(),
-                                  "period": self.totp_period.value(),
-                              }}
+        entry = dict(config.get(CONFIG_KEY)) if isinstance(config.get(CONFIG_KEY), dict) else {}
+        entry["qr"] = {
+            "ecc": self.qr_ecc.currentData(),
+            "mode": self.qr_mode.currentData(),
+            "version": self.qr_version.value(),
+            "scale": self.qr_scale.value(),
+            "border": self.qr_border.value(),
+            "foreground": fg,
+            "background": bg,
+        }
+        config[CONFIG_KEY] = entry
+
+
+class QuickWorkbenchTotpSettings:
+    def __init__(self, parent=None):
+        self.widget = QtWidgets.QWidget(parent)
+        layout = QtWidgets.QVBoxLayout(self.widget)
+        form = QtWidgets.QFormLayout()
+        self.totp_algorithm = QtWidgets.QComboBox(self.widget)
+        for label, key in TOTP_ALG_CHOICES:
+            self.totp_algorithm.addItem(label, key)
+        self.totp_digits = QtWidgets.QComboBox(self.widget)
+        for count in TOTP_DIGIT_CHOICES:
+            self.totp_digits.addItem(f"{count} 位", count)
+        self.totp_period = QtWidgets.QSpinBox(self.widget)
+        self.totp_period.setRange(1, 3600)
+        self.totp_period.setSuffix(" 秒")
+        form.addRow("哈希算法：", self.totp_algorithm)
+        form.addRow("验证码位数：", self.totp_digits)
+        form.addRow("刷新周期：", self.totp_period)
+        layout.addLayout(form)
+        note = WrappedHint("仅保存算法默认参数；TOTP 密钥始终只在内存中临时计算，不落盘、不写入配置、不进剪贴板小球。", self.widget)
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        layout.addStretch()
+        self.load_config({})
+
+    def load_config(self, config):
+        totp = _settings(config)["totp"]
+        self.totp_algorithm.setCurrentIndex(self.totp_algorithm.findData(totp["algorithm"]))
+        self.totp_digits.setCurrentIndex(self.totp_digits.findData(totp["digits"]))
+        self.totp_period.setValue(totp["period"])
+
+    def validate(self):
+        return None
+
+    def update_config(self, config):
+        entry = dict(config.get(CONFIG_KEY)) if isinstance(config.get(CONFIG_KEY), dict) else {}
+        entry["totp"] = {
+            "algorithm": self.totp_algorithm.currentData(),
+            "digits": self.totp_digits.currentData(),
+            "period": self.totp_period.value(),
+        }
+        config[CONFIG_KEY] = entry
 
 
 class QuickWorkbenchPlugin:
@@ -335,9 +365,19 @@ class QuickWorkbenchPlugin:
             tooltip="打开临时 TOTP 验证码窗口（不保存密钥，关闭即清空）。", order=99,
         ))
         context.register_settings_page(PluginSettingsPage(
-            "settings", "快捷工作台",
+            "settings", "常规与悬浮球",
             lambda parent: QuickWorkbenchSettings(parent, locked_count=lambda: sum(item.locked for item in self.clipboard_items())),
             order=221,
+        ))
+        context.register_settings_page(PluginSettingsPage(
+            "qr", "二维码生成",
+            lambda parent: QuickWorkbenchQRSettings(parent),
+            order=222,
+        ))
+        context.register_settings_page(PluginSettingsPage(
+            "totp", "临时 TOTP 验证码",
+            lambda parent: QuickWorkbenchTotpSettings(parent),
+            order=223,
         ))
 
     def start(self):
@@ -508,9 +548,8 @@ class QuickWorkbenchPlugin:
         dialog.background.setText(qr["background"])
 
     def open_qr_panel(self, initial_text=None, *, tab=1):
-        from app_plugins.builtin.qr_tools.ui import QRDialog
         if self._qr_dialog is None:
-            self._qr_dialog = QRDialog(self.context, self.context.parent_widget)
+            self._qr_dialog = create_workbench_qr_dialog(self.context, self.context.parent_widget)
         self._apply_qr_defaults_to_dialog(self._qr_dialog)
         self._qr_dialog.tabs.setCurrentIndex(tab)
         if initial_text is not None:
@@ -523,9 +562,8 @@ class QuickWorkbenchPlugin:
         return self._qr_dialog
 
     def open_totp_dialog(self):
-        from app_plugins.builtin.temporary_totp.ui import TemporaryTotpDialog
         if self._totp_dialog is None:
-            self._totp_dialog = TemporaryTotpDialog(self._ensure_otp_clipboard(), self.context.parent_widget)
+            self._totp_dialog = create_workbench_totp_dialog(self._ensure_otp_clipboard(), self.context.parent_widget)
         totp = self.settings["totp"]
         if self._totp_dialog.settings is None:
             self._totp_dialog.algorithm.setCurrentIndex(self._totp_dialog.algorithm.findData(totp["algorithm"]))
