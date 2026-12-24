@@ -72,3 +72,37 @@ class LoadoutProjectionTests(unittest.TestCase):
         self.assertIn("高亮字幕", snap["voice"]["enchant_text"])
         self.assertEqual(snap["music"]["state"], "equipped")
         self.assertEqual([layer["id"] for layer in snap["accessories"]], ["img1", "wm1"])
+
+    def test_list_inventory_pools_projects_builtin_shared_and_custom_pools_with_items(self):
+        from app_plugins.builtin.batch_text_video.inventory_ui import list_inventory_pools
+
+        state = {
+            "backgrounds": ["bg1.mp4", "bg2.mp4"],
+            "image_pool": [{"id": "i1", "path": "logo.png"}],
+            "copy_pool": [{"id": "c1", "title": "开头文案", "body": "正文内容"}],
+            "music": [{"id": "m1", "path": "bgm.mp3"}],
+            "shared_music_pools": [{"id": "shared:1", "name": "共享电音", "items": [{"id": "sm1", "path": "edm.mp3"}]}],
+            "resource_pools": [
+                {"id": "rp_img", "name": "角标贴纸池", "kind": "image", "items": [{"id": "a1", "path": "sticker.png"}]},
+                {"id": "rp_v", "name": "解说人声池", "kind": "voice", "items": [{"id": "v1", "path": "voice1.wav"}]},
+            ],
+            "settings": {
+                "background_pool_id": "builtin:background",
+                "music_enabled": True,
+                "music_pool_id": "shared:1",
+                "use_voice": True,
+                "voice_pool_mode": "pool",
+                "voice_pool_id": "rp_v",
+                "layers": [
+                    {"id": "l1", "kind": "image", "source": "pool", "pool_id": "rp_img", "enabled": True},
+                ],
+            },
+        }
+        pools = {p["pool_key"]: p for p in list_inventory_pools(state)}
+        self.assertTrue(pools["builtin:background"]["equipped"])
+        self.assertEqual(len(pools["builtin:background"]["items"]), 2)
+        self.assertTrue(pools["shared_music:shared:1"]["equipped"])
+        self.assertFalse(pools["builtin:music"]["equipped"])
+        self.assertTrue(pools["custom:rp_img"]["equipped"])
+        self.assertEqual(pools["custom:rp_img"]["items"][0]["path"], "sticker.png")
+        self.assertTrue(pools["custom:rp_v"]["equipped"])

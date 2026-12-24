@@ -10,12 +10,15 @@ Visual layout:
 Pure visual & shortcut projection over ``owner.state`` and ``owner.layer_panel``:
 zero storage schema changes, 100% seamless live sync with ``工坊精调``.
 """
+import json
 import math
 from pathlib import Path
+import uuid
 
 from qt_compat import QtCore, QtGui, QtWidgets
-from .layers import IMAGE_SUFFIXES
+from .layers import IMAGE_SUFFIXES, normalize_layers
 from .engine import AUDIO_SUFFIXES, VIDEO_SUFFIXES
+from .inventory_ui import InventoryBagWidget, RPG_EQUIP_MIME, list_inventory_pools
 
 
 ACCESSORY_KINDS = ("image", "text", "watermark", "audio_visualizer", "node_effect")
@@ -283,6 +286,7 @@ class RpgSocketWidget(QtWidgets.QWidget):
     clicked = QtCore.pyqtSignal()
     rightClicked = QtCore.pyqtSignal()
     filesDropped = QtCore.pyqtSignal(list)
+    equipDropped = QtCore.pyqtSignal(dict)
     enchantClicked = QtCore.pyqtSignal()
     toggleClicked = QtCore.pyqtSignal()
     removeClicked = QtCore.pyqtSignal()
@@ -543,7 +547,8 @@ class RpgSocketWidget(QtWidgets.QWidget):
         super().mousePressEvent(event)
 
     def dragEnterEvent(self, event):
-        if event.mimeData().hasUrls():
+        md = event.mimeData()
+        if md.hasFormat(RPG_EQUIP_MIME) or md.hasUrls():
             self._drag_over = True
             self.update()
             event.acceptProposedAction()
@@ -556,7 +561,18 @@ class RpgSocketWidget(QtWidgets.QWidget):
     def dropEvent(self, event):
         self._drag_over = False
         self.update()
-        paths = [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
+        md = event.mimeData()
+        if md.hasFormat(RPG_EQUIP_MIME):
+            try:
+                raw = bytes(md.data(RPG_EQUIP_MIME)).decode("utf-8")
+                payload = json.loads(raw)
+            except Exception:
+                return
+            if isinstance(payload, dict):
+                self.equipDropped.emit(payload)
+                event.acceptProposedAction()
+            return
+        paths = [url.toLocalFile() for url in md.urls() if url.isLocalFile()]
         if paths:
             self.filesDropped.emit(paths)
             event.acceptProposedAction()
@@ -788,16 +804,20 @@ class LoadoutBoard(QtWidgets.QFrame):
         self.bg_slot.clicked.connect(self._open_bg_menu)
         self.bg_slot.rightClicked.connect(self._open_bg_menu)
         self.bg_slot.filesDropped.connect(self._drop_background)
+        self.bg_slot.equipDropped.connect(lambda p: self.equip_payload(p, "background"))
         self.copy_slot.clicked.connect(self._open_copy_menu)
         self.copy_slot.rightClicked.connect(self._open_copy_menu)
         self.copy_slot.filesDropped.connect(self._drop_copy)
+        self.copy_slot.equipDropped.connect(lambda p: self.equip_payload(p, "copy"))
         self.voice_slot.clicked.connect(self._open_voice_menu)
         self.voice_slot.rightClicked.connect(self._open_voice_menu)
         self.voice_slot.enchantClicked.connect(self._open_caption_enchant_menu)
         self.voice_slot.filesDropped.connect(self._drop_voice)
+        self.voice_slot.equipDropped.connect(lambda p: self.equip_payload(p, "voice"))
         self.music_slot.clicked.connect(self._open_music_menu)
         self.music_slot.rightClicked.connect(self._open_music_menu)
         self.music_slot.filesDropped.connect(self._drop_music)
+        self.music_slot.equipDropped.connect(lambda p: self.equip_payload(p, "music"))
         self.hero.clicked.connect(lambda: self.owner.set_workspace_mode("studio"))
         root.addWidget(self.arena)
 
@@ -813,6 +833,12 @@ class LoadoutBoard(QtWidgets.QFrame):
         self.acc_layout.setSpacing(4)
         belt_row.addWidget(self.acc_container, 1)
         root.addLayout(belt_row)
+
+        # RPG Inventory Bag (pools as openable chests, inner items as draggable gear)
+        self.inventory_bag = InventoryBagWidget(self)
+        self.inventory_bag.equipRequested.connect(self.equip_payload)
+        self.inventory_bag.managePoolRequested.connect(self._jump_pool_in_studio)
+        root.addWidget(self.inventory_bag)
 
     def set_busy(self, busy):
         self._busy = bool(busy)
@@ -863,6 +889,8 @@ class LoadoutBoard(QtWidgets.QFrame):
             acc_count=active_acc,
         )
         self._rebuild_accessories(acc)
+        if hasattr(self, "inventory_bag"):
+            self.inventory_bag.set_pools(list_inventory_pools(state, self._layers()))
         self.arena.update()
 
     def _rebuild_accessories(self, accessories):
@@ -900,15 +928,17 @@ class LoadoutBoard(QtWidgets.QFrame):
                 sock.toggleClicked.connect(lambda l=lid: self._toggle_layer(l))
                 sock.removeClicked.connect(lambda l=lid: self._remove_layer(l))
                 sock.filesDropped.connect(self._drop_accessory)
+                sock.equipDropped.connect(lambda p, l=lid: self.equip_payload(p, "accessory", replace_layer_id=l))
             else:
                 sock = RpgSocketWidget("empty", f"空槽#{index + 1}", accent="cyan", size=56, parent=self.acc_container)
                 sock.set_data(
                     state="empty", caption=f"空槽#{index + 1}",
-                    tooltip="空饰品槽：直接拖入图片、GIF 或视频装备；点击可添加文本框或水印。",
+                    tooltip="空饰品槽：可从下方背包拖入装备，或拖入本地图片、GIF、视频；点击可添加文本框或水印。",
                 )
                 sock.clicked.connect(self._open_empty_accessory_menu)
                 sock.rightClicked.connect(self._open_empty_accessory_menu)
                 sock.filesDropped.connect(self._drop_accessory)
+                sock.equipDropped.connect(lambda p: self.equip_payload(p, "accessory"))
             self.acc_layout.addWidget(sock)
         self.acc_layout.addStretch()
 
@@ -1148,6 +1178,217 @@ class LoadoutBoard(QtWidgets.QFrame):
         if hasattr(self.owner, "layer_panel"):
             self.owner.show_design()
             self.owner.layer_panel.select_layer_id(layer_id)
+
+    # --- RPG Inventory Bag Equip Controller (Pools & Single Assets) ---
+    def _active_job(self):
+        jobs = self.owner.state.get("jobs", [])
+        if not jobs:
+            return None
+        if hasattr(self.owner, "jobs"):
+            row = self.owner.jobs.currentRow()
+            if 0 <= row < len(jobs):
+                return jobs[row]
+        return jobs[0]
+
+    def _equip_visual_pool_accessory(self, pool_id, pool_name, replace_layer_id=None):
+        if not hasattr(self.owner, "layer_panel"):
+            return
+        lp = self.owner.layer_panel
+        if replace_layer_id:
+            target = next((l for l in lp._layers if l.get("id") == replace_layer_id and l.get("kind") == "image"), None)
+            if target is not None:
+                target.update(source="pool", pool_id=pool_id, name=pool_name, enabled=True, sequence_items=[], sequence_cursor=0)
+                lp.rebuild(replace_layer_id)
+                lp.changed.emit()
+                self.refresh()
+                self.owner.status.setText(f"已将饰品槽替换为【{pool_name}】（池轮换）。")
+                return
+        new_id = f"img_{uuid.uuid4().hex[:10]}"
+        first_text = next((i for i, l in enumerate(lp._layers) if l.get("kind") != "image"), len(lp._layers))
+        raw = {
+            "id": new_id, "kind": "image", "name": pool_name or "图片池饰品",
+            "enabled": True, "opacity": 100, "source": "pool", "pool_id": pool_id,
+            "x": 50, "y": 50, "width": 30, "height": 30, "path": "",
+        }
+        candidate = list(lp._layers)
+        candidate.insert(first_text, raw)
+        lp._layers = normalize_layers(candidate)
+        lp.rebuild(new_id)
+        lp.changed.emit()
+        self.refresh()
+        self.owner.status.setText(f"已装备【{pool_name}】到饰品栏（池轮换）。")
+
+    def equip_payload(self, payload, target_slot="auto", replace_layer_id=None):
+        if self._busy or not isinstance(payload, dict):
+            return
+        entry_type = payload.get("entry_type", "pool")
+        kind = str(payload.get("kind") or "")
+        name = str(payload.get("name") or "素材")
+        pool_id = str(payload.get("pool_id") or "")
+        path = str(payload.get("path") or "")
+
+        if entry_type == "pool":
+            if target_slot == "auto":
+                if kind == "background":
+                    target_slot = "background"
+                elif kind in {"image", "video", "visual"}:
+                    target_slot = "accessory"
+                elif kind == "music":
+                    target_slot = "music"
+                elif kind == "voice":
+                    target_slot = "voice"
+                elif kind == "subtitle":
+                    target_slot = "voice"
+                else:
+                    target_slot = "copy"
+
+            if target_slot == "background" and kind in {"background", "image", "video", "visual"}:
+                self._set_combo_control("background_pool_id", pool_id or "builtin:background")
+                self.owner.status.setText(f"已将【{name}】整池装备到背景槽（自动轮换）。")
+                return
+            if target_slot == "accessory" and kind in {"background", "image", "video", "visual"}:
+                if kind == "background":
+                    self._set_combo_control("background_pool_id", "builtin:background")
+                    self.owner.status.setText(f"已将【{name}】装备到背景槽。")
+                else:
+                    self._equip_visual_pool_accessory(pool_id, name, replace_layer_id=replace_layer_id)
+                return
+            if target_slot == "music" and kind == "music":
+                self._set_check_control("music_enabled", True)
+                self._set_combo_control("music_pool_id", pool_id)
+                self.owner.status.setText(f"已将【{name}】整池装备到音乐槽。")
+                return
+            if target_slot == "voice" and kind == "voice":
+                self._set_check_control("use_voice", True)
+                self._set_combo_control("voice_pool_mode", "pool")
+                self._set_combo_control("voice_pool_id", pool_id)
+                self.owner.status.setText(f"已将【{name}】整池装备到人声槽（池轮换）。")
+                return
+            if target_slot == "voice" and kind == "subtitle":
+                self._add_caption_enchant()
+                self.owner.status.setText(f"已开启字幕附魔，可在工坊绑定字幕池「{name}」。")
+                return
+            self.owner.status.setText(f"【{name}】与目标槽位类型不匹配，请拖到对应槽位或双击打开池内素材。")
+            return
+
+        # --- Single Asset from an opened Pool ---
+        if target_slot == "auto":
+            if kind in {"visual", "image", "video", "background"}:
+                target_slot = "background" if payload.get("pool_key") == "builtin:background" else "accessory"
+            elif kind == "music":
+                target_slot = "music"
+            elif kind == "voice":
+                target_slot = "voice"
+            elif kind == "copy":
+                target_slot = "copy"
+
+        if target_slot == "accessory" and kind in {"visual", "image", "video", "background"}:
+            if not path or not Path(path).is_file():
+                self.owner.status.setText(f"素材文件不存在：{name}")
+                return
+            if replace_layer_id and hasattr(self.owner, "layer_panel"):
+                lp = self.owner.layer_panel
+                target = next((l for l in lp._layers if l.get("id") == replace_layer_id and l.get("kind") == "image"), None)
+                if target is not None:
+                    target.update(source="file", path=path, name=Path(path).stem, enabled=True, pool_id="", sequence_items=[])
+                    if Path(path).suffix.casefold() in IMAGE_SUFFIXES:
+                        target["thumbnail"] = path
+                    lp.rebuild(replace_layer_id)
+                    lp.changed.emit()
+                    self.refresh()
+                    self.owner.status.setText(f"已将饰品槽替换为固定素材【{name}】。")
+                    return
+            if hasattr(self.owner, "layer_panel"):
+                self.owner.layer_panel.add_images([path])
+                self.owner.status.setText(f"已将【{name}】装备为固定视觉饰品。")
+            return
+
+        if target_slot == "background" and kind in {"visual", "image", "video", "background"}:
+            if not path or not Path(path).is_file():
+                self.owner.status.setText(f"背景文件不存在：{name}")
+                return
+            self._set_combo_control("background_pool_id", "")
+            job = self._active_job()
+            if job is not None:
+                job["path"] = path
+                self.owner.persist_editor(stage_queue=True, capture=False)
+                self.owner.refresh_queue_tables()
+                if hasattr(self.owner, "update_preview"):
+                    self.owner.update_preview()
+                self.owner.status.setText(f"已将【{name}】装备为当前任务背景，右侧已同步预览。")
+            else:
+                self.owner.add_files([path], background=True)
+                self.owner.status.setText(f"已将【{name}】加入背景池（队列暂无任务，搭配入队即可预览）。")
+            return
+
+        if target_slot == "music" and kind == "music":
+            self._set_check_control("music_enabled", True)
+            self._set_combo_control("music_pool_id", pool_id)
+            item_id = str(payload.get("id") or "")
+            if item_id:
+                if not pool_id:
+                    self.owner.state["next_music_id"] = item_id
+                else:
+                    for p in self.owner.state.get("shared_music_pools", []) + self.owner.state.get("resource_pools", []):
+                        if p.get("id") == pool_id:
+                            p["next_id"] = item_id
+                            break
+                self.owner.persist_editor(stage_queue=True, capture=False)
+            self.owner.status.setText(f"已装备背景音乐【{name}】并定位为当前起始曲目。")
+            return
+
+        if target_slot == "voice" and kind == "voice":
+            if not path or not Path(path).is_file():
+                self.owner.status.setText(f"人声文件不存在：{name}")
+                return
+            self._set_check_control("use_voice", True)
+            self._set_combo_control("voice_pool_mode", "task")
+            job = self._active_job()
+            if job is not None:
+                job["voice_path"] = path
+                self.owner.persist_editor(stage_queue=True, capture=False)
+                self.owner.refresh_queue_tables()
+                if hasattr(self.owner, "update_preview"):
+                    self.owner.update_preview()
+                self.owner.status.setText(f"已将【{name}】装备为当前任务人声。")
+            else:
+                self.owner.status.setText("人声轨道已开启（请先搭配生成队列任务再绑定单条人声）。")
+            return
+
+        if target_slot == "copy" and kind == "copy":
+            job = self._active_job()
+            if job is not None:
+                job["title"] = str(payload.get("copy_title") or "")
+                job["body"] = str(payload.get("copy_body") or "")
+                if path and Path(path).is_file():
+                    job["voice_path"] = path
+                self.owner.persist_editor(stage_queue=True, capture=False)
+                self.owner.refresh_queue_tables()
+                if hasattr(self.owner, "update_preview"):
+                    self.owner.update_preview()
+                self.owner.status.setText(f"已将文案【{name}】载入当前任务并刷新预览。")
+            else:
+                self.owner.status.setText("请先点「一键自动搭配入队」生成任务后再预览单条文案。")
+            return
+
+        self.owner.status.setText(f"【{name}】无法装备到该槽位，请拖到对应类型的槽位。")
+
+    def _jump_pool_in_studio(self, pool):
+        self.owner.set_workspace_mode("studio")
+        if hasattr(self.owner, "tabs") and hasattr(self.owner, "resources"):
+            self.owner.tabs.setCurrentWidget(self.owner.resources)
+            key_map = {
+                "builtin:background": "backgrounds",
+                "builtin:copy": "copy_pool",
+                "builtin:image": "image_pool",
+                "builtin:music": "music",
+            }
+            target_key = key_map.get(pool.get("pool_key"), pool.get("pool_id"))
+            if target_key and hasattr(self.owner, "pool_key_at"):
+                for idx in range(self.owner.resources.count()):
+                    if self.owner.pool_key_at(idx) == target_key:
+                        self.owner.resources.setCurrentIndex(idx)
+                        break
 
     def _jump_studio_tab(self, right_index):
         self.owner.set_workspace_mode("studio")
