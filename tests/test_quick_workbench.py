@@ -665,7 +665,7 @@ class WorkbenchQtTests(unittest.TestCase):
         self.assertFalse(self._begin(QtCore.QUrl("https://example.invalid/image.png")).isAccepted())
         self.assertTrue(self._begin(QtCore.QUrl.fromLocalFile(str(self.source))).isAccepted())
         self.assertTrue(window.dragging)
-        self.assertEqual(window.visible_actions, ("image_split", "face_split", "wrap_files"))
+        self.assertEqual(window.visible_actions, ("image_split", "face_split", "qr_scan", "wrap_files"))
         self.assertIsNone(window.active_action)
         anchor, native_geometry = QtCore.QPoint(window.anchor), window.geometry()
         self.assertIsNone(self.plugin.handle)
@@ -840,7 +840,7 @@ class WorkbenchQtTests(unittest.TestCase):
         geometry = window.geometry()
         self.assertTrue(self._send(QtGui.QDragMoveEvent, QtCore.QPointF(window.anchor)).isAccepted())
         self.assertIsNone(window._shortcut)
-        self.assertEqual(tuple(window._action_keys()), ("image_split", "face_split", "wrap_files"))
+        self.assertEqual(tuple(window._action_keys()), ("image_split", "face_split", "qr_scan", "wrap_files"))
         self._send(QtGui.QDragMoveEvent, window.orbit.actions["image_split"].center())
         self.assertEqual(window.geometry(), geometry)
         self.assertTrue(self._send(QtGui.QDropEvent, window.orbit.choices["image_split"][1].center()).isAccepted())
@@ -1363,3 +1363,43 @@ class WorkbenchQtTests(unittest.TestCase):
         self.assertTrue(first.exists() and second.exists())
         self.assertEqual(diff_result["completed"], 0)
         self.assertEqual(diff_result["brief"], "无重复文件")
+
+    def test_otpauth_totp_text_is_excluded_from_clipboard_satellites(self):
+        self.assertIsNone(make_clip("text", "otpauth://totp/Demo:alice?secret=JBSWY3DPEHPK3PXP"))
+        self.assertIsNotNone(make_clip("text", "https://example.com/normal"))
+
+    def test_qr_and_totp_settings_validate_and_save_in_program_settings(self):
+        page = QuickWorkbenchSettings()
+        self.addCleanup(page.close)
+        page.load_config({
+            CONFIG_KEY: {
+                "qr": {"error_correction": "H", "box_size": 12, "border": 2, "foreground": "#112233", "background": "#FFFFFF"},
+                "totp": {"algorithm": "SHA256", "digits": 8, "period": 60},
+            }
+        })
+        self.assertEqual(page.qr_ec.currentData(), "H")
+        self.assertEqual(page.qr_box_size.value(), 12)
+        self.assertEqual(page.qr_border.value(), 2)
+        self.assertEqual(page.totp_algorithm.currentData(), "SHA256")
+        self.assertEqual(page.totp_digits.currentData(), 8)
+        self.assertEqual(page.totp_period.value(), 60)
+        self.assertIsNone(page.validate())
+        page.qr_fg.setText("#FFFFFF")
+        self.assertIsNotNone(page.validate())
+        page.qr_fg.setText("#112233")
+        out = {}
+        page.update_config(out)
+        self.assertEqual(out[CONFIG_KEY]["qr"]["error_correction"], "H")
+        self.assertEqual(out[CONFIG_KEY]["qr"]["foreground"], "#112233")
+        self.assertEqual(out[CONFIG_KEY]["totp"], {"algorithm": "SHA256", "digits": 8, "period": 60})
+
+    def test_totp_popover_generates_code_and_hiding_ball_clears_secret(self):
+        self.plugin.set_visible(True)
+        self.plugin.show_totp_popover(secret_text="JBSWY3DPEHPK3PXP", auto_paste=False)
+        pop = self.plugin._totp_popover
+        self.assertIsNotNone(pop)
+        self.assertTrue(pop.isVisible())
+        self.assertIsNotNone(pop.session.current())
+        self.plugin.set_visible(False)
+        self.assertFalse(pop.isVisible())
+        self.assertIsNone(pop.session.current())

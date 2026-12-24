@@ -6,7 +6,7 @@ import time
 
 PRIMARY_LIMIT = 8
 HIGHLIGHT_LIMIT = 4
-BUILTIN_SHORTCUTS = ("quick_workbench.toggle_ball", "qr_tools.open")
+BUILTIN_SHORTCUTS = ("quick_workbench.toggle_ball", "quick_workbench.qr_panel")
 _HALF_LIFE = 21
 _KEEP = 512
 _LIMIT_BYTES = 256 * 1024

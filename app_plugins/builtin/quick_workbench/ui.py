@@ -618,6 +618,8 @@ class WorkbenchWindow(QtWidgets.QWidget):
             menu = QtWidgets.QMenu(self)
         key = item.key
         menu.addAction("放入剪贴板", lambda: self._copy_clip(key))
+        if item.kind == "text":
+            menu.addAction("生成二维码", lambda: self.plugin.show_qr_popover(item.value, self.satellites.get(key)))
         menu.addAction("解锁" if item.locked else "锁定", lambda: self.plugin.clipboard_action("lock", key))
         menu.addAction("删除（请先解锁）" if item.locked else "删除",
                        lambda: self.plugin.clipboard_action("delete", key)).setEnabled(not item.locked)
@@ -648,7 +650,12 @@ class WorkbenchWindow(QtWidgets.QWidget):
         menu.addAction("选择文件…", self._browse).setEnabled(not self.busy)
         if self.paths:
             menu.addAction("打开上次成品目录", self._open_output)
+        menu.addSeparator()
+        menu.addAction("二维码生成面板", self.plugin.open_qr_panel)
+        menu.addAction("剪贴板文字转二维码", self.plugin.show_clipboard_qr)
+        menu.addAction("临时 TOTP 验证码", lambda: self.plugin.show_totp_popover(auto_paste=True))
         menu.addAction("生成 UUID 并复制", self.plugin.copy_uuid)
+        menu.addSeparator()
         self._add_clip_overflow(menu)
         if any(not clip.locked for clip in self.plugin.clipboard_items()):
             menu.addAction("清空未锁定的剪贴板小球", lambda: self.plugin.clipboard_action("clear"))

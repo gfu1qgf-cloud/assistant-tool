@@ -13,6 +13,11 @@ from qt_compat import QtCore, QtGui, QtWidgets
 from PYUI.wrapped_hint import WrappedHint
 from .clipboard import ClipboardCollection, DEFAULT_LIMIT, MAX_LIMIT, copy_clip
 from .orbit import DEFAULT_BALL_SIZE, MAX_BALL_SIZE, MIN_BALL_SIZE
+from .qr_totp import (
+    ECC_CHOICES, MODE_CHOICES, TOTP_ALG_CHOICES, TOTP_DIGIT_CHOICES,
+    QuickQRPopover, QuickTotpPopover, normalize_qr_settings, normalize_totp_settings,
+    run_qr_scan, validate_qr_colors,
+)
 from .route_history import HISTORY_FILE, RouteHistory, file_kind
 
 
@@ -62,7 +67,9 @@ def _settings(config):
             "ball_size": size, "clipboard_capture": value.get("clipboard_capture") is not False,
             "clipboard_persist_unlocked": value.get("clipboard_persist_unlocked", legacy_all) is True,
             HOTKEY_KEY: value.get(HOTKEY_KEY, DEFAULT_QUICK_WORKBENCH_HOTKEY),
-            "clipboard_limit": limit}
+            "clipboard_limit": limit,
+            "qr": normalize_qr_settings(value.get("qr")),
+            "totp": normalize_totp_settings(value.get("totp"))}
 
 
 class QuickWorkbenchSettings:
@@ -110,6 +117,59 @@ class QuickWorkbenchSettings:
         note.setWordWrap(True)
         capture_form.addRow(note)
         layout.addWidget(capture_group)
+        qr_group = QtWidgets.QGroupBox("二维码生成默认参数", self.widget)
+        qr_form = QtWidgets.QFormLayout(qr_group)
+        self.qr_ecc = QtWidgets.QComboBox(qr_group)
+        for label, key in ECC_CHOICES:
+            self.qr_ecc.addItem(label, key)
+        self.qr_mode = QtWidgets.QComboBox(qr_group)
+        for label, key in MODE_CHOICES:
+            self.qr_mode.addItem(label, key)
+        qr_row1 = QtWidgets.QHBoxLayout()
+        qr_row1.addWidget(self.qr_ecc)
+        qr_row1.addWidget(self.qr_mode)
+        qr_form.addRow("纠错／编码：", qr_row1)
+        self.qr_version = QtWidgets.QSpinBox(qr_group)
+        self.qr_version.setRange(0, 40)
+        self.qr_version.setSpecialValueText("自动")
+        self.qr_scale = QtWidgets.QSpinBox(qr_group)
+        self.qr_scale.setRange(2, 24)
+        self.qr_scale.setSuffix(" px")
+        self.qr_border = QtWidgets.QSpinBox(qr_group)
+        self.qr_border.setRange(0, 16)
+        self.qr_border.setSuffix(" 格")
+        qr_row2 = QtWidgets.QHBoxLayout()
+        qr_row2.addWidget(self.qr_version)
+        qr_row2.addWidget(self.qr_scale)
+        qr_row2.addWidget(self.qr_border)
+        qr_form.addRow("版本／像素／留白：", qr_row2)
+        self.qr_foreground = QtWidgets.QLineEdit(qr_group)
+        self.qr_background = QtWidgets.QLineEdit(qr_group)
+        qr_row3 = QtWidgets.QHBoxLayout()
+        qr_row3.addWidget(self.qr_foreground)
+        qr_row3.addWidget(self.qr_background)
+        qr_form.addRow("前景／背景（#RRGGBB）：", qr_row3)
+        layout.addWidget(qr_group)
+        totp_group = QtWidgets.QGroupBox("临时 TOTP 默认参数", self.widget)
+        totp_form = QtWidgets.QFormLayout(totp_group)
+        self.totp_algorithm = QtWidgets.QComboBox(totp_group)
+        for label, key in TOTP_ALG_CHOICES:
+            self.totp_algorithm.addItem(label, key)
+        self.totp_digits = QtWidgets.QComboBox(totp_group)
+        for count in TOTP_DIGIT_CHOICES:
+            self.totp_digits.addItem(f"{count} 位", count)
+        self.totp_period = QtWidgets.QSpinBox(totp_group)
+        self.totp_period.setRange(1, 3600)
+        self.totp_period.setSuffix(" 秒")
+        totp_row = QtWidgets.QHBoxLayout()
+        totp_row.addWidget(self.totp_algorithm)
+        totp_row.addWidget(self.totp_digits)
+        totp_row.addWidget(self.totp_period)
+        totp_form.addRow("算法／位数／周期：", totp_row)
+        totp_note = WrappedHint("仅保存算法默认参数；TOTP 密钥始终只在内存临时计算，不落盘、不进剪贴板小球。", totp_group)
+        totp_note.setWordWrap(True)
+        totp_form.addRow(totp_note)
+        layout.addWidget(totp_group)
         layout.addStretch()
         self.load_config({})
 
@@ -124,6 +184,18 @@ class QuickWorkbenchSettings:
         self.clipboard_persist.setChecked(settings["clipboard_persist_unlocked"])
         self.clipboard_limit.setMinimum(max(1, self.locked_count()))
         self.clipboard_limit.setValue(settings["clipboard_limit"])
+        qr = settings["qr"]
+        self.qr_ecc.setCurrentIndex(self.qr_ecc.findData(qr["ecc"]))
+        self.qr_mode.setCurrentIndex(self.qr_mode.findData(qr["mode"]))
+        self.qr_version.setValue(qr["version"])
+        self.qr_scale.setValue(qr["scale"])
+        self.qr_border.setValue(qr["border"])
+        self.qr_foreground.setText(qr["foreground"])
+        self.qr_background.setText(qr["background"])
+        totp = settings["totp"]
+        self.totp_algorithm.setCurrentIndex(self.totp_algorithm.findData(totp["algorithm"]))
+        self.totp_digits.setCurrentIndex(self.totp_digits.findData(totp["digits"]))
+        self.totp_period.setValue(totp["period"])
         try:
             shortcut = normalize_hotkey_sequence(settings[HOTKEY_KEY])
         except ValueError:
@@ -138,8 +210,10 @@ class QuickWorkbenchSettings:
 
     def validate(self):
         self._normalized_hotkey()
+        validate_qr_colors(self.qr_foreground.text(), self.qr_background.text())
 
     def update_config(self, config):
+        fg, bg = validate_qr_colors(self.qr_foreground.text(), self.qr_background.text())
         config[CONFIG_KEY] = {"startup_mode": self.startup.currentData(), "show_at_start": self._legacy_show,
                               "animate": self.animation.isChecked(),
                               "learn_routes": self.learn_routes.isChecked(),
@@ -147,7 +221,21 @@ class QuickWorkbenchSettings:
                               "clipboard_capture": self.clipboard_capture.isChecked(),
                               "clipboard_persist_unlocked": self.clipboard_persist.isChecked(),
                               HOTKEY_KEY: self._normalized_hotkey(),
-                              "clipboard_limit": self.clipboard_limit.value()}
+                              "clipboard_limit": self.clipboard_limit.value(),
+                              "qr": {
+                                  "ecc": self.qr_ecc.currentData(),
+                                  "mode": self.qr_mode.currentData(),
+                                  "version": self.qr_version.value(),
+                                  "scale": self.qr_scale.value(),
+                                  "border": self.qr_border.value(),
+                                  "foreground": fg,
+                                  "background": bg,
+                              },
+                              "totp": {
+                                  "algorithm": self.totp_algorithm.currentData(),
+                                  "digits": self.totp_digits.currentData(),
+                                  "period": self.totp_period.value(),
+                              }}
 
 
 class QuickWorkbenchPlugin:
@@ -174,6 +262,11 @@ class QuickWorkbenchPlugin:
         self.settings = _settings({})
         self._floating = {}
         self._saved_floating = {}
+        self._qr_dialog = None
+        self._totp_dialog = None
+        self._qr_popover = None
+        self._totp_popover = None
+        self._otp_clipboard = None
         self.operations = {}
         self.register_operation(FileOperation(
             "image_split", "图片切割", "从中间切成两张 PNG，另存到原图目录，原图保留。",
@@ -187,6 +280,10 @@ class QuickWorkbenchPlugin:
             (("左右切", {"axis": "horizontal", "at_face": True}),
              ("上下切", {"axis": "vertical", "at_face": True})),
             glyph="face", animate_cut=True,
+        ))
+        self.register_operation(FileOperation(
+            "qr_scan", "识别二维码", "在本地识别图片中的二维码并复制原文；TOTP 二维码将直接打开临时验证码。",
+            IMAGE_EXTENSIONS, run_qr_scan, "识别二维码", glyph="image", kind="cpu",
         ))
         self.register_operation(FileOperation(
             "video_first_frame", "提取首帧", "将视频的第一帧另存为 PNG，原视频不变。",
@@ -226,6 +323,16 @@ class QuickWorkbenchPlugin:
             "copy_uuid", "生成 UUID 并复制", lambda _rows: self.copy_uuid(),
             frozenset({MAIN_MENU, TOOLS_MENU}), submenu="快捷工作台",
             tooltip="在本地生成一个新的 UUID v4 并放入系统剪贴板。", order=97,
+        ))
+        context.register_command(PluginCommand(
+            "qr_panel", "二维码生成面板…", lambda _rows: self.open_qr_panel(),
+            frozenset({MAIN_MENU, TOOLS_MENU}), submenu="快捷工作台",
+            tooltip="打开二维码识别与生成面板，默认沿用快捷工作台设置中的生成参数。", order=98,
+        ))
+        context.register_command(PluginCommand(
+            "totp_tool", "临时 TOTP 验证码…", lambda _rows: self.open_totp_dialog(),
+            frozenset({MAIN_MENU, TOOLS_MENU}), submenu="快捷工作台",
+            tooltip="打开临时 TOTP 验证码窗口（不保存密钥，关闭即清空）。", order=99,
         ))
         context.register_settings_page(PluginSettingsPage(
             "settings", "快捷工作台",
@@ -346,6 +453,10 @@ class QuickWorkbenchPlugin:
     def set_visible(self, visible, *, remember=True, locate=False):
         visible = bool(visible)
         if not visible:
+            if self._qr_popover is not None:
+                self._qr_popover.hide()
+            if self._totp_popover is not None:
+                self._totp_popover.close_and_clear()
             if self.window is not None:
                 self.window.hide()
         else:
@@ -379,6 +490,90 @@ class QuickWorkbenchPlugin:
             self.window.set_status(message, brief="UUID 已复制")
         else:
             self.context.log(message)
+
+    def _ensure_otp_clipboard(self):
+        if self._otp_clipboard is None:
+            from app_plugins.builtin.temporary_totp.clipboard import OtpClipboard
+            self._otp_clipboard = OtpClipboard()
+        return self._otp_clipboard
+
+    def _apply_qr_defaults_to_dialog(self, dialog):
+        qr = self.settings["qr"]
+        dialog.ecc.setCurrentIndex(dialog.ecc.findData(qr["ecc"]))
+        dialog.mode.setCurrentIndex(dialog.mode.findData(qr["mode"]))
+        dialog.version.setValue(qr["version"])
+        dialog.scale.setValue(qr["scale"])
+        dialog.border.setValue(qr["border"])
+        dialog.foreground.setText(qr["foreground"])
+        dialog.background.setText(qr["background"])
+
+    def open_qr_panel(self, initial_text=None, *, tab=1):
+        from app_plugins.builtin.qr_tools.ui import QRDialog
+        if self._qr_dialog is None:
+            self._qr_dialog = QRDialog(self.context, self.context.parent_widget)
+        self._apply_qr_defaults_to_dialog(self._qr_dialog)
+        self._qr_dialog.tabs.setCurrentIndex(tab)
+        if initial_text is not None:
+            self._qr_dialog.text.setPlainText(initial_text)
+            if initial_text.strip():
+                self._qr_dialog.make_code()
+        self._qr_dialog.show()
+        self._qr_dialog.raise_()
+        self._qr_dialog.activateWindow()
+        return self._qr_dialog
+
+    def open_totp_dialog(self):
+        from app_plugins.builtin.temporary_totp.ui import TemporaryTotpDialog
+        if self._totp_dialog is None:
+            self._totp_dialog = TemporaryTotpDialog(self._ensure_otp_clipboard(), self.context.parent_widget)
+        totp = self.settings["totp"]
+        if self._totp_dialog.settings is None:
+            self._totp_dialog.algorithm.setCurrentIndex(self._totp_dialog.algorithm.findData(totp["algorithm"]))
+            self._totp_dialog.digits.setCurrentIndex(self._totp_dialog.digits.findData(totp["digits"]))
+            self._totp_dialog.period.setValue(totp["period"])
+        self._totp_dialog.show()
+        self._totp_dialog.raise_()
+        self._totp_dialog.activateWindow()
+        return self._totp_dialog
+
+    def _anchor_rect_and_area(self, anchor_rect=None):
+        if anchor_rect is not None:
+            rect = anchor_rect
+        elif self.window is not None and self.window.orbit is not None:
+            rect = self.window.orbit.ball
+        else:
+            center = QtGui.QCursor.pos()
+            rect = QtCore.QRectF(center.x() - 36, center.y() - 36, 72, 72)
+        screen = QtGui.QGuiApplication.screenAt(rect.center().toPoint()) or QtGui.QGuiApplication.primaryScreen()
+        area = screen.availableGeometry() if screen else QtCore.QRect(0, 0, 1280, 720)
+        return rect, area
+
+    def show_qr_popover(self, text, anchor_rect=None):
+        if not text or not text.strip():
+            if self.window is not None:
+                self.window.set_status("没有可用于生成二维码的文字。", brief="无文字可编码")
+            return None
+        if self._qr_popover is None:
+            self._qr_popover = QuickQRPopover(lambda initial_text=None: self.open_qr_panel(initial_text, tab=1))
+        rect, area = self._anchor_rect_and_area(anchor_rect)
+        try:
+            self._qr_popover.show_for_text(text, self.settings["qr"], rect, area)
+        except ValueError as error:
+            if self.window is not None:
+                self.window.set_status(f"无法生成二维码：{error}", brief="生成失败")
+            return None
+        return self._qr_popover
+
+    def show_clipboard_qr(self):
+        clipboard = self.clips.clipboard if self.clips is not None else QtWidgets.QApplication.clipboard()
+        return self.show_qr_popover(clipboard.text())
+
+    def show_totp_popover(self, *, secret_text=None, auto_paste=True):
+        if self._totp_popover is None:
+            self._totp_popover = QuickTotpPopover(self._ensure_otp_clipboard(), self.open_totp_dialog)
+        rect, area = self._anchor_rect_and_area()
+        self._totp_popover.open_near(rect, area, self.settings["totp"], secret_text=secret_text, auto_paste=auto_paste)
+        return self._totp_popover
 
     def clipboard_action(self, operation, key=None):
         if self.clips is None:
@@ -431,6 +626,11 @@ class QuickWorkbenchPlugin:
     def _completed(self, result):
         self._result_seen = True
         self._learn_route(result)
+        if result.get("totp_uri"):
+            self.show_totp_popover(secret_text=result["totp_uri"], auto_paste=False)
+        elif result.get("values"):
+            clipboard = self.clips.clipboard if self.clips is not None else QtWidgets.QApplication.clipboard()
+            clipboard.setText("\n".join(result["values"]))
         if self.window is not None:
             self.window.show_result(result)
         if self.window is None or not self.window.isVisible():
@@ -455,6 +655,25 @@ class QuickWorkbenchPlugin:
             self.hotkey_manager.close()
             self.hotkey_manager.deleteLater()
             self.hotkey_manager = None
+        for widget_attr in ("_qr_popover", "_qr_dialog"):
+            widget = getattr(self, widget_attr, None)
+            if widget is not None:
+                widget.close()
+                widget.deleteLater()
+                setattr(self, widget_attr, None)
+        if self._totp_popover is not None:
+            self._totp_popover.close_and_clear()
+            self._totp_popover.deleteLater()
+            self._totp_popover = None
+        if self._totp_dialog is not None:
+            self._totp_dialog.clear_session()
+            self._totp_dialog.close()
+            self._totp_dialog.deleteLater()
+            self._totp_dialog = None
+        if self._otp_clipboard is not None:
+            self._otp_clipboard.clear_owned()
+            self._otp_clipboard.deleteLater()
+            self._otp_clipboard = None
         if self.window is not None:
             self.window.hide()
             self.window.deleteLater()

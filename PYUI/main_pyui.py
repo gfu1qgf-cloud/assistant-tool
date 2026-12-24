@@ -313,9 +313,10 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         )
         self.script_segmenter_plugin = self.plugin_host.install(ScriptSegmenterPlugin())
         self.document_formatter_plugin = self.plugin_host.install(DocumentFormatterPlugin())
-        self.temporary_totp_plugin = self.plugin_host.install(TemporaryTotpPlugin())
-        self.qr_tools_plugin = self.plugin_host.install(QRToolsPlugin())
         self.quick_workbench_plugin = self.plugin_host.install(QuickWorkbenchPlugin())
+        # QR tools and temporary TOTP now live inside Quick Workbench.
+        self.temporary_totp_plugin = self.quick_workbench_plugin
+        self.qr_tools_plugin = self.quick_workbench_plugin
         self.packet_video_plugin = self.plugin_host.install(PacketVideoPlugin())
         self.ai_agent_assistant_plugin = self.plugin_host.install(AIAgentAssistantPlugin())
         self.google_drive_browser_plugin = self.plugin_host.install(GoogleDriveBrowserPlugin())

@@ -35,7 +35,9 @@ def make_clip(kind, value, locked=False):
     if kind == "text":
         if not isinstance(value, str) or not value.strip() or len(value) > MAX_TEXT:
             return None
-        if redact_sensitive_text(value) != value or "-----BEGIN " in value and "PRIVATE KEY-----" in value:
+        if redact_sensitive_text(value) != value or ("-----BEGIN " in value and "PRIVATE KEY-----" in value):
+            return None
+        if value.strip().casefold().startswith("otpauth://totp/"):
             return None
         raw = value.encode("utf-8", errors="replace")
     elif kind == "files":
