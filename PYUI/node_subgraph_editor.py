@@ -3,6 +3,7 @@ import copy
 import json
 from uuid import uuid4
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 
 class SubgraphInspector(QtWidgets.QWidget):
@@ -18,7 +19,7 @@ class SubgraphInspector(QtWidgets.QWidget):
         button = QtWidgets.QPushButton('进入子图'); root.addWidget(button); button.clicked.connect(self.enter)
         preview = QtWidgets.QPushButton('预览子图输出'); root.addWidget(preview); preview.clicked.connect(self.preview)
         root.addWidget(QtWidgets.QLabel('公开参数（JSON值；内部节点仍负责类型检查）'))
-        self.error = QtWidgets.QLabel(); self.error.setWordWrap(True); self.error.setStyleSheet('color:#c33442')
+        self.error = WrappedHint(); self.error.setWordWrap(True); self.error.setStyleSheet('color:#c33442')
         form = QtWidgets.QFormLayout(); root.addLayout(form)
         for exposure in params.get('promoted', []):
             control = QtWidgets.QLineEdit(json.dumps(params.get('values', {}).get(exposure['id']), ensure_ascii=False))
@@ -66,7 +67,7 @@ class SubgraphInspector(QtWidgets.QWidget):
                 combo.setCurrentText(spec['type']); table.setCellWidget(row, 1, combo)
                 required = QtWidgets.QCheckBox(); required.setChecked(spec.get('required', True)); table.setCellWidget(row, 2, required)
             tables[direction] = table; layout.addWidget(table)
-        note = QtWidgets.QLabel('端口由封装边界生成。增删边界请展开／重新封装；修改类型会检查内外连接，不会静默清线。')
+        note = WrappedHint('端口由封装边界生成。增删边界请展开／重新封装；修改类型会检查内外连接，不会静默清线。')
         note.setWordWrap(True); layout.addWidget(note)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject); layout.addWidget(buttons)

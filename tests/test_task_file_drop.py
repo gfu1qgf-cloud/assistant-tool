@@ -43,6 +43,48 @@ class TaskFileDropTests(unittest.TestCase):
             self.assertEqual((root / "参考图 (2).png").read_bytes(), b"new")
             self.assertEqual(result["paths"], [str(root / "参考图 (2).png")])
 
+    def test_copy_is_independent_and_preserves_existing_target(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder).resolve() / "项目"
+            project.mkdir()
+            source = project.parent / "视频.mp4"
+            source.write_bytes(b"new")
+            stamp = source.stat().st_mtime_ns
+            args = {**payload(project, [source]), "copy_files": True}
+            root = Path(args["task_dir"])
+            root.mkdir(parents=True)
+            existing = root / source.name
+            existing.write_bytes(b"existing")
+            result = run_task_file_drop(args, self.context())
+            copied = root / "视频 (2).mp4"
+            self.assertEqual(result["paths"], [str(copied)])
+            self.assertIn("复制 1 项", result["summary"])
+            self.assertEqual(existing.read_bytes(), b"existing")
+            self.assertEqual(copied.read_bytes(), b"new")
+            self.assertEqual(copied.stat().st_mtime_ns, stamp)
+            copied.write_bytes(b"edited")
+            self.assertEqual(source.read_bytes(), b"new")
+
+    def test_copy_extracts_only_the_duplicate_archive_even_inside_the_task_folder(self):
+        for keep_folders in (False, True):
+            with self.subTest(keep_folders=keep_folders), tempfile.TemporaryDirectory() as folder:
+                project = Path(folder).resolve() / "项目"
+                project.mkdir()
+                root = task_drop_directory(project, "口播", "118")
+                root.mkdir(parents=True)
+                source = root / "素材.zip"
+                with ZipFile(source, "w") as archive:
+                    archive.writestr("nested/file.txt", b"content")
+                original = source.read_bytes()
+                args = {**payload(project, [source]), "copy_files": True,
+                        "keep_archive_folders": keep_folders}
+                result = run_task_file_drop(args, self.context())
+                extracted = root / ("素材 (2)/nested/file.txt" if keep_folders else "file.txt")
+                self.assertEqual(extracted.read_bytes(), b"content")
+                self.assertEqual(source.read_bytes(), original)
+                self.assertEqual(list(root.glob("*.zip")), [source])
+                self.assertIn("解压 1 包", result["summary"])
+
     def test_zip_and_seven_zip_flatten_by_default_and_damage_keeps_archive(self):
         from py7zr import SevenZipFile
 
@@ -215,17 +257,46 @@ class TaskRowDropQtTests(unittest.TestCase):
         self.table.deleteLater()
         self.app.processEvents()
 
-    def _event(self, event_type, row=None):
+    def _event(self, event_type, row=None, *, ctrl=False):
         viewport = self.table.viewport()
         y = viewport.height() - 4 if row is None else self.table.rowViewportPosition(row) + 8
         pos = QtCore.QPoint(10, y)
         actions = QtCore.Qt.DropAction.CopyAction | QtCore.Qt.DropAction.MoveAction
-        mouse, keys = QtCore.Qt.MouseButton.LeftButton, QtCore.Qt.KeyboardModifier.NoModifier
+        mouse = QtCore.Qt.MouseButton.LeftButton
+        keys = QtCore.Qt.KeyboardModifier.ControlModifier if ctrl else QtCore.Qt.KeyboardModifier.NoModifier
         if event_type is QtGui.QDropEvent:
             pos = QtCore.QPointF(pos)
         event = event_type(pos, actions, self.mime, mouse, keys)
         self.app.sendEvent(viewport, event)
         return event
+
+    def _wait_for_background(self):
+        deadline = QtCore.QDeadlineTimer(5000)
+        while not self.window.background_tasks.is_settled() and not deadline.hasExpired():
+            QtTest.QTest.qWait(10)
+        self.assertTrue(self.window.background_tasks.is_settled())
+
+    def test_ctrl_at_drop_copies_even_if_previous_hover_was_a_move(self):
+        self.assertTrue(self._event(QtGui.QDragEnterEvent, 0).isAccepted())
+        self.assertTrue(self._event(QtGui.QDragMoveEvent, 1, ctrl=True).isAccepted())
+        self.assertEqual(self.controller.overlay.label, "复制到任务 119")
+        self.assertTrue(self._event(QtGui.QDragMoveEvent, 1).isAccepted())
+        self.assertEqual(self.controller.overlay.label, "移入任务 119")
+        event = self._event(QtGui.QDropEvent, 1, ctrl=True)
+        self.assertTrue(event.isAccepted())
+        self.assertEqual(event.dropAction(), QtCore.Qt.DropAction.CopyAction)
+        self._wait_for_background()
+        self.assertEqual(self.source.read_bytes(), b"example")
+        self.assertEqual((self.project / "口播" / "119" / self.source.name).read_bytes(), b"example")
+        self.assertFalse((self.project / "口播" / "118").exists())
+
+    def test_releasing_ctrl_before_drop_moves_despite_copy_hover(self):
+        self.assertTrue(self._event(QtGui.QDragEnterEvent, 1, ctrl=True).isAccepted())
+        self.assertEqual(self.controller.overlay.label, "复制到任务 119")
+        self.assertTrue(self._event(QtGui.QDropEvent, 1).isAccepted())
+        self._wait_for_background()
+        self.assertFalse(self.source.exists())
+        self.assertTrue((self.project / "口播" / "119" / self.source.name).is_file())
 
     def test_hover_color_tracks_row_and_real_drop_uses_that_row_not_selection(self):
         self.assertTrue(self._event(QtGui.QDragEnterEvent, 0).isAccepted())

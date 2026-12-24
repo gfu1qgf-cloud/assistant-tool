@@ -1,6 +1,7 @@
 """Live subtitle effect inspector, shared by canvas and node properties."""
 import copy
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .component_ui import Combo
 from .color_ui import EffectColorEditor
 from .caption_styles import effects, ANIMATIONS, COLOR_KEYS, colors
@@ -76,7 +77,7 @@ class CaptionEffectEditor(QtWidgets.QWidget):
                 section.set_enable_control(self._create(switch, initial[switch]), disable_content=False)
             for key in fields:
                 form.addRow(EFFECT_LABELS[key], self._create(key, initial[key]))
-        self.error = QtWidgets.QLabel(); self.error.setWordWrap(True)
+        self.error = WrappedHint(); self.error.setWordWrap(True)
         self.error.setStyleSheet('color:#c33442;'); self.error.hide(); root.addWidget(self.error)
         self.set_layer(layer)
 

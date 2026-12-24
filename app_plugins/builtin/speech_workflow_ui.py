@@ -3,6 +3,7 @@ from functools import partial
 from pathlib import Path
 
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from PYUI.node_input_bindings import lock_wired_parameter
 from model.AudioSettings import normalize_audio_settings
 from .speech_workflow import CLASSIC, DEFAULTS, EDGE_VOICES, ID, MODELS, PARAMETERS, V4
@@ -30,46 +31,21 @@ class SpeechInspector(QtWidgets.QWidget):
         self.advanced.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.advanced.toggled.connect(self.refresh)
         voices = self.saved_voices(context)
-
+        self._advanced_parameters = []
+        self._advanced_rows = QtWidgets.QVBoxLayout()
+        advanced_parameter = False
         for parameter in PARAMETERS:
             key = parameter.key
             if key == 'language':
                 outer.addWidget(self.advanced)
-            row = QtWidgets.QWidget(self)
-            box = QtWidgets.QVBoxLayout(row)
-            box.setContentsMargins(0, 0, 0, 0)
-            box.setSpacing(3)
-            label = self.note(parameter.title, row)
-            control = self.make_control(parameter, voices, row)
-            label.setBuddy(control)
-            box.addWidget(label)
-            if parameter.kind == 'number':
-                slider = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal, row)
-                slider.setAccessibleName(parameter.title)
-                slider.setRange(round(parameter.minimum * 100), round(parameter.maximum * 100))
-                slider.setValue(round(control.value() * 100))
-                slider.valueChanged.connect(lambda value, spin=control: spin.setValue(value / 100))
-                control.valueChanged.connect(lambda value, slide=slider: slide.setValue(round(value * 100)))
-                bar = QtWidgets.QHBoxLayout()
-                bar.addWidget(slider, 1)
-                bar.addWidget(control)
-                box.addLayout(bar)
-            elif key == 'directory':
-                bar = QtWidgets.QHBoxLayout()
-                self.directory_button = QtWidgets.QPushButton('浏览…', row)
-                self.directory_button.clicked.connect(self.pick_directory)
-                bar.addWidget(control, 1)
-                bar.addWidget(self.directory_button)
-                box.addLayout(bar)
-                control.setPlaceholderText('留空用任务目录或插件数据目录' if not self.is_linked(key) else '由连线提供')
-            else:
-                box.addWidget(control)
-            controls = (control, self.directory_button) if key == 'directory' else (control,)
-            locked = lock_wired_parameter(self.parameter_sources, key, *controls)
-            if locked is not None:
-                box.addWidget(locked)
-            self.controls[key], self.rows[key] = control, row
-            outer.addWidget(row)
+                outer.addLayout(self._advanced_rows)
+                advanced_parameter = True
+            elif key == 'edge_voice':
+                advanced_parameter = False
+            if advanced_parameter:
+                self._advanced_parameters.append(parameter)
+                continue
+            self.add_parameter_row(outer, parameter, voices)
             if key == 'text':
                 outer.addWidget(self.tag_button, alignment=QtCore.Qt.AlignmentFlag.AlignLeft)
             if key == 'model':
@@ -77,11 +53,49 @@ class SpeechInspector(QtWidgets.QWidget):
         self.tag_button.setEnabled(not self.is_linked('text'))
         self.refresh()
 
+    def add_parameter_row(self, target, parameter, voices=()):
+        key = parameter.key
+        row = QtWidgets.QWidget(self)
+        box = QtWidgets.QVBoxLayout(row)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(3)
+        label = self.note(parameter.title, row)
+        control = self.make_control(parameter, voices, row)
+        label.setBuddy(control)
+        box.addWidget(label)
+        if parameter.kind == 'number':
+            slider = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal, row)
+            slider.setAccessibleName(parameter.title)
+            slider.setRange(round(parameter.minimum * 100), round(parameter.maximum * 100))
+            slider.setValue(round(control.value() * 100))
+            slider.valueChanged.connect(lambda value: control.setValue(value / 100))
+            control.valueChanged.connect(lambda value: slider.setValue(round(value * 100)))
+            bar = QtWidgets.QHBoxLayout()
+            bar.addWidget(slider, 1)
+            bar.addWidget(control)
+            box.addLayout(bar)
+        elif key == 'directory':
+            bar = QtWidgets.QHBoxLayout()
+            self.directory_button = QtWidgets.QPushButton('浏览…', row)
+            self.directory_button.clicked.connect(self.pick_directory)
+            bar.addWidget(control, 1)
+            bar.addWidget(self.directory_button)
+            box.addLayout(bar)
+            control.setPlaceholderText('留空用任务目录或插件数据目录' if not self.is_linked(key) else '由连线提供')
+        else:
+            box.addWidget(control)
+        controls = (control, self.directory_button) if key == 'directory' else (control,)
+        locked = lock_wired_parameter(self.parameter_sources, key, *controls)
+        if locked is not None:
+            box.addWidget(locked)
+        self.controls[key], self.rows[key] = control, row
+        target.addWidget(row)
+
     def is_linked(self, field):
         return field in self.parameter_sources
 
     def note(self, text, parent=None):
-        label = QtWidgets.QLabel(text, parent or self)
+        label = WrappedHint(text, parent or self)
         label.setWordWrap(True)
         label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         return label
@@ -181,6 +195,10 @@ class SpeechInspector(QtWidgets.QWidget):
         pro = self.values['provider'] == 'elevenlabs'
         override = pro and self.values['override'] == 'yes'
         advanced = pro and self.advanced.isChecked()
+        if advanced and self._advanced_parameters:
+            for parameter in self._advanced_parameters:
+                self.add_parameter_row(self._advanced_rows, parameter)
+            self._advanced_parameters.clear()
         shown = {'provider', 'text', 'directory', 'name'}
         if pro:
             shown.update(('model', 'voice_id', 'format', 'override'))

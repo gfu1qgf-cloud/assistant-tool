@@ -1,6 +1,7 @@
 """Oral duration result UI and its dedicated worker; no main-window dependency."""
 import traceback
 from qt_compat import QtWidgets, QtCore, QtGui, pyqtSignal, QMessageBox, QHeaderView
+from PYUI.wrapped_hint import WrappedHint
 from model.OralVideoDurationChecker import check_oral_video_durations
 
 
@@ -36,7 +37,7 @@ class OralDurationCheckResultDialog(QtWidgets.QDialog):
         self.resize(920, 560)
 
         layout = QtWidgets.QVBoxLayout(self)
-        summary = QtWidgets.QLabel(
+        summary = WrappedHint(
             '符合筛选条件：{candidate_count} 行；成功读取时长：{checked_count} 行；'
             '实际修改：{updated_count} 行；未能检测：{skipped_count} 行。'.format(
                 candidate_count=result.get('candidate_count', 0),

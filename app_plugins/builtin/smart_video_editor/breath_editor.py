@@ -6,6 +6,7 @@ import copy
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 from .engine import VIDEO_SUFFIXES
 from .timeline_review import SmartVideoTimelineReview
@@ -58,13 +59,12 @@ class BreathCutSourceDialog(QtWidgets.QDialog):
         self.setWindowTitle("剪辑气口：选择视频")
         self.resize(760, 480)
         layout = QtWidgets.QVBoxLayout(self)
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             "这里只分析气口，不依赖任务文案或智能排序；可按分贝、人声或"
             "组合策略判断。可拖入多个视频，"
             "分析后会进入带波形的时间线；原视频不会被覆盖。",
             self,
         )
-        note.setWordWrap(True)
         layout.addWidget(note)
         from .breath_preset_ui import BreathPresetPicker
         self.breath_preset_picker = BreathPresetPicker(self)
@@ -188,18 +188,18 @@ class BreathCutSourceDialog(QtWidgets.QDialog):
 
 
 class BreathCutReviewDialog(QtWidgets.QDialog):
-    def __init__(self, bundle, parent=None, save_breath_defaults=None):
+    def __init__(self, bundle, parent=None, save_breath_defaults=None, import_services=None):
         super().__init__(parent)
         self.bundle = copy.deepcopy(bundle)
         self.reviewed_bundle = None
         self.setWindowTitle("剪辑气口：时间线预览")
         self.resize(1280, 820)
         layout = QtWidgets.QVBoxLayout(self)
+        from .review_style import dialog_intro, style_dialog
         self.summary_label = QtWidgets.QLabel(self)
-        self.summary_label.setWordWrap(True)
-        layout.addWidget(self.summary_label)
+        dialog_intro(layout, "剪辑气口", self.summary_label)
         self.timeline_review = SmartVideoTimelineReview(
-            self.bundle, self, save_breath_defaults=save_breath_defaults
+            self.bundle, self, save_breath_defaults=save_breath_defaults, import_services=import_services
         )
         self.timeline_review.orderChanged.connect(self._update_summary)
         layout.addWidget(self.timeline_review, 1)
@@ -208,10 +208,12 @@ class BreathCutReviewDialog(QtWidgets.QDialog):
             self,
         )
         buttons.button(QtWidgets.QDialogButtonBox.Ok).setText("导出气口剪辑视频")
+        buttons.button(QtWidgets.QDialogButtonBox.Ok).setObjectName("editorPrimary")
         buttons.button(QtWidgets.QDialogButtonBox.Cancel).setText("取消")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        style_dialog(self, layout)
         self._update_summary()
 
     def _update_summary(self, *_args):
@@ -253,8 +255,8 @@ class BreathCutReviewDialog(QtWidgets.QDialog):
         super().closeEvent(event)
 
     @classmethod
-    def get_reviewed_bundle(cls, bundle, parent=None, save_breath_defaults=None):
-        dialog = cls(bundle, parent, save_breath_defaults=save_breath_defaults)
+    def get_reviewed_bundle(cls, bundle, parent=None, save_breath_defaults=None, import_services=None):
+        dialog = cls(bundle, parent, save_breath_defaults=save_breath_defaults, import_services=import_services)
         if dialog.exec() == QtWidgets.QDialog.Accepted:
             return dialog.reviewed_bundle
         return None

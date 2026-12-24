@@ -2,6 +2,7 @@ import uuid
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .store import IMAGE_SUFFIXES, RECORD_UNRESOLVED, submission_risk
 from .submission_ui import ManualSubmitPanel
 from .routing import DURATIONS, lane_key, automatic_lane
@@ -230,7 +231,7 @@ class FlowDialog(QtWidgets.QDialog):
         self.credit_scan_button.setToolTip('逐个检查当前与历史千分账号；支持离线配置，显示新积分及失败原因，不改变使用权限。')
         row.addStretch()
         layout.addLayout(row)
-        hint = QtWidgets.QLabel('默认自动安排时长：按队首任务将空闲的自动配置切到所需时长；固定分档仅接相匹配的任务。\n'
+        hint = WrappedHint('默认自动安排时长：按队首任务将空闲的自动配置切到所需时长；固定分档仅接相匹配的任务。\n'
             '严格按提交顺序派发；优先从已连接浏览器快照中按配置顺序取用。需要专用账号时，可手动选“固定 6／8／10 秒”。\n'
             '选中浏览器后右键“检测选中浏览器积分”，可直接检查账号和积分；积分栏显示检测时间或失败原因。\n'
             '点击表头排序，再次点击切换升序／降序；配置名称与 Chrome 启动器一致。')
@@ -259,7 +260,7 @@ class FlowDialog(QtWidgets.QDialog):
         self.lane_edits = {}
         self.pending_lanes = {}
         layout.addWidget(self.browsers)
-        legend = QtWidgets.QLabel('整行颜色：黄色＝积分耗尽　红色＝异常／需处理　绿色＝正常可用／执行中　蓝色＝高积分账号。右键“运行时操作”可测试激活与 F5；未连接时禁用。',page)
+        legend = WrappedHint('整行颜色：黄色＝积分耗尽　红色＝异常／需处理　绿色＝正常可用／执行中　蓝色＝高积分账号。右键“运行时操作”可测试激活与 F5；未连接时禁用。',page)
         legend.setWordWrap(True); layout.addWidget(legend)
         self.tabs.addTab(page, '浏览器与时长分档')
 
@@ -273,7 +274,7 @@ class FlowDialog(QtWidgets.QDialog):
         page = QtWidgets.QWidget(self)
         self.settings_page = page
         layout = QtWidgets.QVBoxLayout(page)
-        hint = QtWidgets.QLabel('先用下方连接向导设置各个 Chrome 配置，再选择允许自动启动的配置组。日常只需选任务编号、选图、写提示词并提交。\n'
+        hint = WrappedHint('先用下方连接向导设置各个 Chrome 配置，再选择允许自动启动的配置组。日常只需选任务编号、选图、写提示词并提交。\n'
             '每个配置的项目地址分别保存；没有地址会提示手动添加，不会从其他网页猜测。首次加载扩展仍由 Chrome 要求手动确认。')
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -305,7 +306,7 @@ class FlowDialog(QtWidgets.QDialog):
             widget.setToolTip('首次失败后最多自动重试的次数；等待间隔在“程序设置 → 插件设置 → Flow 视频助手 · 时间与重试”中设置。只重试传输，不重新生成。')
         form.addRow('图片上传自动重试', self.upload_retries)
         form.addRow('视频下载自动重试', self.download_retries)
-        timing_hint = QtWidgets.QLabel('积分有效期、冷却、超时和重试间隔：在主界面的“程序设置 → 插件设置 → Flow 视频助手 · 时间与重试”中统一修改。', page)
+        timing_hint = WrappedHint('积分有效期、冷却、超时和重试间隔：在主界面的“程序设置 → 插件设置 → Flow 视频助手 · 时间与重试”中统一修改。', page)
         timing_hint.setWordWrap(True); layout.addWidget(timing_hint)
         self.cleanup_downloads = QtWidgets.QCheckBox('归档校验成功且无质量异常后，自动清理浏览器下载副本（默认关闭）', page)
         form.addRow(self.cleanup_downloads)

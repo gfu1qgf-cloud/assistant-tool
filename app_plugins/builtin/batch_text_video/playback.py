@@ -10,6 +10,7 @@ import threading
 import traceback
 
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .engine import Cancelled, probe, render_static_text, resolve_tools
 from .audio_sources import resolve_voice
 
@@ -266,7 +267,7 @@ class PlaybackController:
         self.animation_timeline.timeChanged.connect(self._animation_preview_changed)
         layout.addWidget(self.animation_timeline)
         self.animation_timeline.setToolTip('拖动时间轴检查动画的中途或结尾。')
-        self.playback_status = QtWidgets.QLabel()
+        self.playback_status = WrappedHint()
         self.playback_status.setWordWrap(True)
         layout.addWidget(self.playback_status)
 

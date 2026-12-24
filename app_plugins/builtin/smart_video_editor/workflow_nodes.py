@@ -134,15 +134,14 @@ def build_edit(inputs, params, context):
            "task_dir": str(directory), "script": script,
            "language": str(inputs.get("language") or params.get("language") or ""),
            "sources": [source.path for source in sources]}
-    model = None
-    if engine.smart_video_jobs_require_model([job], settings):
-        from globalValue import globalValue
-        context.report("加载字幕模型 " + settings["whisper_model_size"], None)
-        model = globalValue.get_whisper_model(settings["whisper_model_size"])
     def progress(message):
         context.check_canceled()
         context.report(_warning_text(message), None)
         context.log(message)
+    model = None
+    if engine.smart_video_jobs_require_model([job], settings):
+        from .recognition import SmartVideoRecognizer
+        model = SmartVideoRecognizer(settings["whisper_model_size"], progress, context.is_canceled)
     try:
         bundle = engine.analyze_smart_video_jobs([job], model, settings, progress, context.is_canceled)
     except InterruptedError:

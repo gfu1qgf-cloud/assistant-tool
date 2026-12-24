@@ -1,6 +1,7 @@
 """Compact per-component motion/timing controls, no model work on GUI thread."""
 import copy
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .component_ui import Combo
 from .caption_styles import preset_choices, apply_style, description, effects
 from .color_ui import EffectColorEditor
@@ -149,7 +150,7 @@ class CaptionProperties(QtWidgets.QWidget):
         reset.clicked.connect(self.reset_style)
         action_row.addWidget(reset)
         form.addRow(self.preset_actions)
-        self.style_note = QtWidgets.QLabel()
+        self.style_note = WrappedHint()
         self.style_note.setWordWrap(True)
         self.style_note.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Preferred)
         form.addRow(self.style_note)
@@ -166,7 +167,7 @@ class CaptionProperties(QtWidgets.QWidget):
         self.file_button.clicked.connect(self.choose_subtitle)
         file_layout.addWidget(self.file_button)
         form.addRow('SRT 文件',self.file_row)
-        self.source_note = QtWidgets.QLabel('字幕池或固定文件在上方“来源”选择。')
+        self.source_note = WrappedHint('字幕池或固定文件在上方“来源”选择。')
         self.source_note.setWordWrap(True)
         form.addRow(self.source_note)
         self.source_note.hide()
@@ -279,7 +280,7 @@ class CaptionProperties(QtWidgets.QWidget):
             'caption_pop_ms','caption_cursor','caption_cursor_mode','caption_cursor_continuous','caption_cursor_move_ms','caption_cursor_color','caption_cursor_source')]+[self.cursor_pool_editor]+[self.controls[key] for key in ('caption_cursor_image',
             'caption_cursor_width','caption_cursor_height','caption_cursor_scale','caption_cursor_opacity',
             'caption_cursor_offset_x','caption_cursor_offset_y')])
-        self.display_note = QtWidgets.QLabel()
+        self.display_note = WrappedHint()
         self.display_note.setWordWrap(True)
         self.display_note.setStyleSheet('color: palette(mid);')
         base.insertRow(base.getWidgetPosition(self.controls['caption_display_mode'])[0]+1, self.display_note)

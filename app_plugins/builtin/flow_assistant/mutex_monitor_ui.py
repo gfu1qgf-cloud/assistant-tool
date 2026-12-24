@@ -2,6 +2,7 @@
 import time
 
 from qt_compat import QtCore,QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .status_ui import status_area
 from .mutex_monitor import summary,seconds
 
@@ -59,7 +60,7 @@ class MutexMonitor(QtWidgets.QWidget):
             self.details=QtWidgets.QDialog(self)
             self.details.setWindowTitle('UI锁实时监控');self.details.resize(860,350)
             layout=QtWidgets.QVBoxLayout(self.details)
-            self.details_note=QtWidgets.QLabel(self.details);self.details_note.setWordWrap(True)
+            self.details_note=WrappedHint(self.details);self.details_note.setWordWrap(True)
             self.details_note.setTextFormat(QtCore.Qt.TextFormat.PlainText)
             layout.addWidget(self.details_note)
             self.table=QtWidgets.QTableWidget(0,5,self.details)

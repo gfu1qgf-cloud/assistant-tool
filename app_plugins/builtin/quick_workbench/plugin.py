@@ -1,14 +1,16 @@
 """Built-in operation registry and host lifecycle for the quick workbench."""
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import uuid4
 
-from app_plugins.api import PluginCommand, PluginSettingsPage, TOOLS_MENU
+from app_plugins.api import MAIN_MENU, PluginCommand, PluginSettingsPage, TOOLS_MENU
 from model.BackgroundTasks import directory_resource
 from model.GlobalHotkey import (
     DEFAULT_QUICK_WORKBENCH_HOTKEY, QUICK_WORKBENCH_HOTKEY_ID,
     GlobalHotkeyManager, hotkey_setting_changed, normalize_hotkey_sequence,
 )
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .clipboard import ClipboardCollection, DEFAULT_LIMIT, MAX_LIMIT, copy_clip
 from .orbit import DEFAULT_BALL_SIZE, MAX_BALL_SIZE, MIN_BALL_SIZE
 from .route_history import HISTORY_FILE, RouteHistory, file_kind
@@ -25,15 +27,16 @@ class FileOperation:
     key: str
     title: str
     description: str
-    extensions: frozenset
+    extensions: frozenset | None
     runner: object
     run_label: str
     choices: tuple = ()
     glyph: str = ""
     animate_cut: bool = False
+    kind: str = "media"
 
     def matches(self, path):
-        return Path(path).suffix.casefold() in self.extensions
+        return self.extensions is None or Path(path).suffix.casefold() in self.extensions
 
 
 def _settings(config):
@@ -86,7 +89,7 @@ class QuickWorkbenchSettings:
         layout.addLayout(size_layout)
         layout.addWidget(self.animation)
         layout.addWidget(self.learn_routes)
-        text = QtWidgets.QLabel("拖动后会记住位置。也可从「工具 → 找回悬浮球」显示并置顶。", self.widget)
+        text = WrappedHint("拖动后会记住位置。也可从「工具 → 找回悬浮球」显示并置顶。", self.widget)
         text.setWordWrap(True)
         layout.addWidget(text)
         capture_group = QtWidgets.QGroupBox("剪贴板小球", self.widget)
@@ -98,7 +101,7 @@ class QuickWorkbenchSettings:
         capture_form.addRow(self.clipboard_capture)
         capture_form.addRow(self.clipboard_persist)
         capture_form.addRow("最多小球：", self.clipboard_limit)
-        note = QtWidgets.QLabel("锁定后自动在本机加密保存，解锁后默认不跨重启保留。数量不能低于锁定项数。", capture_group)
+        note = WrappedHint("锁定后自动在本机加密保存，解锁后默认不跨重启保留。数量不能低于锁定项数。", capture_group)
         note.setWordWrap(True)
         capture_form.addRow(note)
         layout.addWidget(capture_group)
@@ -149,7 +152,10 @@ class QuickWorkbenchPlugin:
     required_api_version = 1
 
     def __init__(self):
+        from .file_wrap import run_file_wrap
         from .images import IMAGE_EXTENSIONS, run_image_split
+        from .video_frames import VIDEO_EXTENSIONS, run_video_first_frames
+        from .video_mov import WEBM_EXTENSIONS, run_webm_to_mov
 
         self.window = None
         self.handle = None
@@ -176,6 +182,18 @@ class QuickWorkbenchPlugin:
              ("上下切", {"axis": "vertical", "at_face": True})),
             glyph="face", animate_cut=True,
         ))
+        self.register_operation(FileOperation(
+            "video_first_frame", "提取首帧", "将视频的第一帧另存为 PNG，原视频不变。",
+            VIDEO_EXTENSIONS, run_video_first_frames, "保存首帧", glyph="image",
+        ))
+        self.register_operation(FileOperation(
+            "webm_to_mov", "转换为 MOV", "为达芬奇另存无损 MOV，保留透明通道和音轨，原 WebM 不变。",
+            WEBM_EXTENSIONS, run_webm_to_mov, "转换为 MOV", glyph="image",
+        ))
+        self.register_operation(FileOperation(
+            "wrap_files", "封装文件", "在原位置为每个文件新建同名文件夹并移入；不覆盖已有文件夹。",
+            None, run_file_wrap, "封装到同名文件夹", kind="io",
+        ))
 
     def register_operation(self, operation):
         if not operation.key or operation.key in self.operations:
@@ -186,12 +204,18 @@ class QuickWorkbenchPlugin:
         self.context = context
         context.register_command(PluginCommand(
             "toggle_ball", "快捷工作台 · 悬浮球", lambda _rows, checked: self.set_visible(checked),
-            frozenset({TOOLS_MENU}), tooltip="拖入文件，选择对应的快捷功能", order=95,
+            frozenset({MAIN_MENU, TOOLS_MENU}), submenu="快捷工作台", tooltip="拖入文件，选择对应的快捷功能", order=95,
             checkable=True, checked=lambda: bool(self.window and self.window.isVisible()),
         ))
         context.register_command(PluginCommand(
             "locate_ball", "找回悬浮球", lambda _rows: self.locate_ball(),
-            frozenset({TOOLS_MENU}), tooltip="显示悬浮球并置顶；快捷键可在快捷工作台设置中修改。", order=96,
+            frozenset({MAIN_MENU, TOOLS_MENU}), submenu="快捷工作台",
+            tooltip="显示悬浮球并置顶；快捷键可在快捷工作台设置中修改。", order=96,
+        ))
+        context.register_command(PluginCommand(
+            "copy_uuid", "生成 UUID 并复制", lambda _rows: self.copy_uuid(),
+            frozenset({MAIN_MENU, TOOLS_MENU}), submenu="快捷工作台",
+            tooltip="在本地生成一个新的 UUID v4 并放入系统剪贴板。", order=97,
         ))
         context.register_settings_page(PluginSettingsPage(
             "settings", "快捷工作台",
@@ -335,6 +359,17 @@ class QuickWorkbenchPlugin:
     def clipboard_items(self):
         return self.clips.history.items if self.clips is not None else ()
 
+    def copy_uuid(self):
+        clipboard = self.clips.clipboard if self.clips is not None else QtWidgets.QApplication.clipboard()
+        mime = QtCore.QMimeData()
+        mime.setText(str(uuid4()))
+        clipboard.setMimeData(mime)
+        message = "已复制新的 UUID v4，可直接粘贴。"
+        if self.window is not None and self.window.isVisible():
+            self.window.set_status(message, brief="UUID 已复制")
+        else:
+            self.context.log(message)
+
     def clipboard_action(self, operation, key=None):
         if self.clips is None:
             return False
@@ -367,7 +402,7 @@ class QuickWorkbenchPlugin:
         try:
             self.handle = self.context.submit_background_task(
                 title=f"快捷工作台 · {operation.title} · {len(paths)} 个文件",
-                runner=operation.runner, payload={"files": paths, **selected}, kind="media",
+                runner=operation.runner, payload={"files": paths, **selected}, kind=operation.kind,
                 resources={directory_resource(parent) for parent in {Path(path).parent for path in paths}},
             )
         except (OSError, RuntimeError, ValueError) as error:

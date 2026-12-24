@@ -482,7 +482,7 @@ class PluginHostTests(unittest.TestCase):
         self.host.create_settings_pages(dialog, tabs)
 
         self.assertEqual(plugin_menu.actions()[2].text(), "库存与素材管理器")
-        self.assertEqual(task_actions[0].text(), "分配库存图片…")
+        self.assertEqual([action.text() for action in task_actions[:2]], ["分配库存资源…", "分配本地资源…"])
         self.assertIn("分配图片智能版…", [action.text() for action in task_actions])
         self.assertEqual(tabs.tabText(0), "库存插件")
         self.assertIn("图片智能分配", [tabs.tabText(i) for i in range(tabs.count())])

@@ -95,13 +95,36 @@ class SegmenterNodeTests(unittest.TestCase):
         self.assertEqual(self.params, params)
 
     def test_short_tail_absorbed_and_notice_is_separate_from_body(self):
-        source = ' '.join(['amen'] * 14) + '. ' + ' '.join(['amen'] * 22) + '. Amen.'
+        source = ' '.join(['amen'] * 14) + '. ' + ' '.join(['amen'] * 22) + '. Amen Amen.'
         result = self.build(source)
         self.assertEqual(result['count'], 2)
         self.assertTrue(result['segments'][-1].endswith('Amen.'))
-        self.assertIn('已并入上一段', result['warnings'])
+        self.assertIn('预计朗读加预留比10秒多', result['warnings'])
         self.assertFalse(result['over_limit'])
-        self.assertNotIn('已并入上一段', ''.join(result['segments']))
+        self.assertNotIn('预计朗读加预留', ''.join(result['segments']))
+
+    def test_node_rejects_excessive_merge_and_allows_short_viable_join(self):
+        source = ' '.join(['amen'] * 8) + '. ' + ' '.join(['amen'] * 4) + '.'
+        result = self.build(source, words_per_minute=60, pause_seconds=0, padding_seconds=1)
+        self.assertEqual(result['segments'], [' '.join(['amen'] * 8) + '.', 'amen amen amen amen.'])
+        self.assertEqual(result['count'], 2)
+        self.assertEqual(result['warnings'], '')
+        self.assertFalse(result['over_limit'])
+        phrase = ' '.join(['amen'] * 7) + '.'
+        result = self.build(phrase + ' ' + phrase, duration_mode='6',
+                            pause_seconds=0, padding_seconds=.8)
+        self.assertEqual(result['segments'], [phrase + ' ' + phrase])
+        self.assertIn('0.40秒', result['warnings'])
+
+    def test_node_completes_nearly_fitting_middle_phrase_without_polluting_list(self):
+        first = '26: „Nech ťa Pán požehná a nech ťa chráni!'
+        second = 'Nech Pán rozjasní svoju tvár nad tebou a nech ti je milostivý!'
+        source = ' '.join(['amen'] * 23) + '. ' + first + '\n' + second + '\n' + 'amen ' * 40
+        result = self.build(source)
+        self.assertIn(first + '\n' + second, result['segments'])
+        self.assertIs(type(result['segments']), list)
+        self.assertEqual(result['warnings'], '')
+        self.assertFalse(result['over_limit'])
 
     def test_total_180_seconds_guard_and_custom_limit_without_popup_or_padding_sum(self):
         with patch('qt_compat.QtWidgets.QMessageBox', side_effect=AssertionError('No workflow dialog')):

@@ -1,6 +1,7 @@
 from datetime import date
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from qt_compat import QMessageBox
 
 from model.ClipboardHelper import set_internal_clipboard_text
@@ -26,7 +27,7 @@ class DailyLinksDialog(QtWidgets.QDialog):
         self.resize(900, 680)
 
         layout = QtWidgets.QVBoxLayout(self)
-        hint = QtWidgets.QLabel(
+        hint = WrappedHint(
             "上传完成后的人员文件夹链接会按日期和批次保存在这里。"
             "双击链接可以直接打开。",
             self,

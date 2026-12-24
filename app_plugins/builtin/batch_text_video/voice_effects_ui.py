@@ -1,5 +1,6 @@
 """Compact narration space presets with optional fine controls and A/B audition."""
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .voice_effects import DEFAULTS, PRESETS
 
 
@@ -35,7 +36,7 @@ class VoiceEffectPanel(QtWidgets.QWidget):
         amount = QtWidgets.QDoubleSpinBox(); amount.setRange(0, 150); amount.setDecimals(0); amount.setSuffix(' %'); amount.setSingleStep(5)
         amount.setToolTip('100%为预设建议强度，0%保留原声；原声始终保留，增加的是空间尾音。')
         self.controls['voice_fx_amount'] = amount; form.addRow('效果强度', amount); parameter_layout.addLayout(form)
-        self.note = QtWidgets.QLabel(); self.note.setWordWrap(True)
+        self.note = WrappedHint(); self.note.setWordWrap(True)
         self.note.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred); preset_layout.addWidget(self.note)
         self.details = QtWidgets.QWidget(); details = QtWidgets.QFormLayout(self.details); details.setContentsMargins(0, 0, 0, 0)
         for key, label, low, high, step, suffix in (
@@ -63,7 +64,7 @@ class VoiceEffectPanel(QtWidgets.QWidget):
         self.position = QtWidgets.QDoubleSpinBox(); self.position.setRange(0, 86400); self.position.setDecimals(1); self.position.setSuffix(' 秒')
         self.position.setToolTip('试听当前条目人声，从这里开始取最多12秒，并补一小段尾音；不修改源文件或轮换进度。')
         seek = QtWidgets.QFormLayout(); seek.addRow('试听起点', self.position); root.addLayout(seek)
-        self.status = QtWidgets.QLabel('仅处理人声。成品时长不变，结尾空间尾音柔和淡出。'); self.status.setWordWrap(True)
+        self.status = WrappedHint('仅处理人声。成品时长不变，结尾空间尾音柔和淡出。'); self.status.setWordWrap(True)
         self.status.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred); root.addWidget(self.status)
         for key, control in self.controls.items():
             value = settings.get(key, DEFAULTS[key])

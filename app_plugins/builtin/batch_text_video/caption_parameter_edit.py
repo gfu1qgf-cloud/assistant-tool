@@ -1,6 +1,7 @@
 """Validated overview edits through the existing ID-bound inspector signal."""
 import copy
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .component_ui import Spin, Combo, FontCombo, WeightCombo
 from .color_ui import EffectColorEditor
 from .caption_parameter_values import VALUE_ROLE, describe
@@ -118,7 +119,7 @@ class ColorDialog(QtWidgets.QDialog):
         root=QtWidgets.QVBoxLayout(self)
         self.colors=EffectColorEditor(value,single=not multiple);root.addWidget(self.colors)
         self.was_list=isinstance(value,list)
-        self.error=QtWidgets.QLabel();self.error.setWordWrap(True);root.addWidget(self.error)
+        self.error=WrappedHint();self.error.setWordWrap(True);root.addWidget(self.error)
         buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept);buttons.rejected.connect(self.reject);root.addWidget(buttons)
 

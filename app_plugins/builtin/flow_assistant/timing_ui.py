@@ -1,5 +1,6 @@
 """Searchable timing settings, with units, purpose and reversible defaults."""
 from qt_compat import QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .timing import CONFIG_KEY, SPECS, value, normalize, validate
 
 
@@ -11,7 +12,7 @@ class TimingSettings(QtWidgets.QWidget):
         self.loading, self.dirty = False, False
         self.edits, self.rows, self.groups = {}, {}, {}
         layout = QtWidgets.QVBoxLayout(self)
-        hint = QtWidgets.QLabel('鼠标悬停在名称或输入框上查看说明；点击“确定”保存。', self)
+        hint = WrappedHint('鼠标悬停在名称或输入框上查看说明；点击“确定”保存。', self)
         hint.setToolTip('余额过期后空闲重检，检测失败保留上次余额；积分冷却和页面失联分别处理。已提交任务继续生成和下载。参数由主程序统一保存。')
         hint.setWordWrap(True); layout.addWidget(hint)
         self.search = QtWidgets.QLineEdit(self); self.search.setPlaceholderText('搜索时间设置，例如：积分、下载、配对、超时')
@@ -48,7 +49,7 @@ class TimingSettings(QtWidgets.QWidget):
         self.defaults_button = QtWidgets.QPushButton('恢复默认值（保存后生效）', self)
         self.defaults_button.clicked.connect(lambda: self.restore_defaults()); buttons.addWidget(self.defaults_button); buttons.addStretch()
         layout.addLayout(buttons)
-        self.status = QtWidgets.QLabel('通过程序设置窗口的“确定”统一保存；“取消”会放弃本次修改。', self)
+        self.status = WrappedHint('通过程序设置窗口的“确定”统一保存；“取消”会放弃本次修改。', self)
         self.status.setWordWrap(True); layout.addWidget(self.status)
         self.search.textChanged.connect(self.filter)
         self.load(self.legacy_preferences)

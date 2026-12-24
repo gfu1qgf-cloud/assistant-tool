@@ -1,6 +1,7 @@
 """The fixed bottom visual owns animation; the project owns its background pool."""
 import copy
 from qt_compat import QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .visual_animation import DEFAULTS, normalize_animation
 
 IDENTIFIER = '__bottom_background__'
@@ -53,7 +54,7 @@ def background_property_panel(services=None, *, mode='batch'):
     from .component_inspector import ComponentPropertyPanel
     from .visual_media import VisualProperties
     panel = ComponentPropertyPanel(mode=mode)
-    source = QtWidgets.QLabel('来源：项目设置 → 背景池（全项目共用）')
+    source = WrappedHint('来源：项目设置 → 背景池（全项目共用）')
     source.setWordWrap(True); panel.body.addWidget(source)
     visual = VisualProperties()
     visual.basic_form.parentWidget().hide()

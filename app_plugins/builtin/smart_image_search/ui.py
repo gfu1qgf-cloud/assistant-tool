@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 
 from model.image_retrieval.encoder import ChineseImageEncoder, MODEL_SPECS, combine_search_vectors
@@ -201,7 +202,7 @@ class SmartImageSearchDialog(QtWidgets.QDialog):
         self._model_notice_acknowledged = False
         layout = QtWidgets.QVBoxLayout(self)
 
-        intro = QtWidgets.QLabel(
+        intro = WrappedHint(
             "只搜索设置中手动添加的图片库；请手动点击更新索引。首次建库较慢，以后只处理新增或变化的图片。"
         )
         intro.setWordWrap(True)
@@ -304,7 +305,7 @@ class SmartImageSearchDialog(QtWidgets.QDialog):
         layout.addWidget(self.load_more_button)
 
         action_row = QtWidgets.QHBoxLayout()
-        self.status = QtWidgets.QLabel(
+        self.status = WrappedHint(
             "可直接拖到资源管理器：默认移动，Ctrl 复制；索引仅存储在本机。"
         )
         self.status.setWordWrap(True)

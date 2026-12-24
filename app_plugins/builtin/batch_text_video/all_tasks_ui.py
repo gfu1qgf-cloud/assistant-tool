@@ -2,6 +2,7 @@
 from pathlib import Path
 import time
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .project_database import queue_data
 from .row_progress import install_row_progress, set_row_progress
 from .render_selection import checked_in_plan, index_plan
@@ -54,7 +55,7 @@ class AllTasksPanel(QtWidgets.QWidget):
         for button in (self.check_all,self.clear_all,self.unfinished,self.uncheck,self.delete):row.addWidget(button)
         for button in (panel.start_button,self.uncheck,self.stop,self.delete,self.jump,self.retry,self.check_all,self.clear_all):button.setAutoDefault(False)
         row.addStretch();layout.addLayout(row)
-        self.summary = QtWidgets.QLabel()
+        self.summary = WrappedHint()
         self.summary.setProperty('workspaceLabel', 'strong')
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)

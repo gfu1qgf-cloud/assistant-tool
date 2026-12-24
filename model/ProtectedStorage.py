@@ -11,12 +11,12 @@ import threading
 import time
 from uuid import uuid4
 
-from .PrivateDataCatalog import catalog, enumerate_files, no_reparse, PRIVATE_DIRECTORIES, PRIVATE_KEYS
+from .PrivateDataCatalog import (BOOTSTRAP, STARTUP_METADATA, catalog, enumerate_files, no_reparse,
+                                 PRIVATE_DIRECTORIES, PRIVATE_KEYS)
 from .VeraCryptVolumes import VeraCryptVolumes, VolumeError
 
 APPLICATION = 'lzx.assistant-tool'
 MARKER = 'storage.identity.json'
-BOOTSTRAP = 'storage_bootstrap.json'
 MIN_FREE = 256 * 1024 * 1024
 WARN_FREE = 512 * 1024 * 1024
 
@@ -174,17 +174,23 @@ class VolumeSession:
                 self.provider.driver.close(self.lease); self.lease = None
 
 
+def valid_binding(value):
+    base = {'version', 'mode', 'storage_id', 'volume_id'}
+    return (isinstance(value, dict) and set(value) in (base, base | {'mounted_volume_id'})
+            and value['version'] == 1 and value['mode'] == 'veracrypt'
+            and valid_identity(value['storage_id'], 32)
+            and valid_identity(value['volume_id'], 64)
+            and valid_identity(active_volume_id(value), 64))
+
+
 def read_bootstrap(program_root):
     path = Path(program_root) / BOOTSTRAP
-    if not path.exists(): return None
+    if not os.path.lexists(path): return None
     try:
+        no_reparse(path, Path(program_root))
         if path.stat().st_size > 16384: raise ValueError()
         value = json.loads(path.read_text(encoding='utf8'))
-        base = {'version', 'mode', 'storage_id', 'volume_id'}
-        if (not isinstance(value, dict) or set(value) not in (base, base | {'mounted_volume_id'}) or value['version'] != 1
-                or value['mode'] != 'veracrypt' or not valid_identity(value.get('storage_id'), 32)
-                or not valid_identity(value.get('volume_id'), 64)
-                or not valid_identity(active_volume_id(value), 64)): raise ValueError()
+        if not valid_binding(value): raise ValueError()
     except (OSError, ValueError, TypeError, KeyError):
         raise StorageUnavailable('VC 启动绑定损坏，拒绝回退旧明文配置。请恢复 storage_bootstrap.json 或重新配置。') from None
     return value
@@ -347,16 +353,28 @@ def migrate(program_root, provider, volume, report=lambda *_: None, *, resume=No
         # deletion and no sensitive backup is made outside the encrypted volume.
 
 
-def initialize_fresh(program_root, provider, volume, initial_config, report=lambda *_: None):
+def initialize_fresh(program_root, provider, volume, initial_config, report=lambda *_: None, *, restoring=False):
     """Explicit first-use only; never substitute for missing existing VC data."""
     from .FirstRun import first_use_state
-    if first_use_state(program_root) != 'fresh':
-        raise StorageUnavailable('存在配置、启动绑定或旧私有数据，不能新建空白配置顶替；请恢复或迁移已有数据。')
+    allowed_states = {'fresh', 'recovery'} if restoring else {'fresh'}
+    def check_state():
+        if first_use_state(program_root) not in allowed_states:
+            raise StorageUnavailable('存在配置、启动绑定或旧私有数据，不能新建空白配置顶替；请恢复或迁移已有数据。')
+
+    check_state()
+    result = initialize_empty_volume(provider, volume, initial_config, report,
+        origin='config_backup' if restoring else 'first_use', before_publish=check_state)
+    report('配置已在密盘内创建，没有外部明文副本。', 100)
+    return result
+
+
+def initialize_empty_volume(provider, volume, initial_config, report, *, origin, before_publish, profile_name=None):
+    """Shared on-volume transaction; callers supply their own startup-state policy."""
     if not isinstance(initial_config, dict):
         raise ValueError('首次配置必须是对象。')
     seed = json.loads(json.dumps(initial_config, ensure_ascii=False, allow_nan=False))
     target = Path(volume.root) / 'AssistantToolData'
-    provider.verify(volume.root, identity=volume.volume_id, unique_id=volume.unique_id)
+    volume = provider.verify(volume.root, identity=volume.volume_id, unique_id=volume.unique_id)
     no_reparse(target, Path(volume.root))
     if target.exists():
         raise StorageUnavailable('加密卷已有数据目录，未覆盖；请选择“使用已有数据”。')
@@ -366,15 +384,17 @@ def initialize_fresh(program_root, provider, volume, initial_config, report=lamb
     stage.mkdir()
     session = VolumeSession(provider, volume, stage)
     try:
-        report('在已验证的加密卷内新建首次配置', 20)
+        report('在已验证的加密卷内写入配置', 20)
         session.check(stage / 'config.json', write=True)
         atomic_json(stage / 'config.json', seed)
         if json.loads((stage / 'config.json').read_text(encoding='utf-8')) != seed:
             raise StorageUnavailable('首次配置校验失败，未启用该目录。')
         marker = {'application': APPLICATION, 'version': 1, 'status': 'complete',
                   'storage_id': uuid4().hex, 'volume_id': volume.volume_id}
+        if profile_name is not None:
+            marker['profile_name'] = profile_name
         session.check(write=True)
-        atomic_json(stage / 'migration.manifest.json', {'version': 1, 'origin': 'first_use',
+        atomic_json(stage / 'migration.manifest.json', {'version': 1, 'origin': origin,
             'files': [{'relative': 'config.json', 'bytes': (stage / 'config.json').stat().st_size,
                        'sha256': hash_file(stage / 'config.json')}], 'redirects': []})
         atomic_json(stage / MARKER, marker)
@@ -382,19 +402,22 @@ def initialize_fresh(program_root, provider, volume, initial_config, report=lamb
         session.check(write=True)
         session.close()
         provider.verify(volume.root, identity=volume.volume_id, unique_id=volume.unique_id)
-        if first_use_state(program_root) != 'fresh' or target.exists():
+        before_publish()
+        no_reparse(target, Path(volume.root))
+        if target.exists():
             raise StorageUnavailable('初始化期间出现其他配置或目标数据，未覆盖；请重新选择。')
         stage.rename(target)
-        report('配置已在密盘内创建，没有外部明文副本。', 100)
         return target, marker
     finally:
         # Incomplete directories remain only inside the verified volume.
         session.close()
 
 
-def bind(program_root, provider, volume, root, expected=None, *, rebind_from=None):
+def bind(program_root, provider, volume, root, expected=None, *, rebind_from=None, save_rebind=None):
     from .AppDataStorage import ApplicationStorage, bind_application_storage
     import app_paths
+    if Path(root) != Path(volume.root) / 'AssistantToolData':
+        raise StorageUnavailable('请打开所选加密卷自己的数据目录。')
     marker = read_marker(root)
     matches = (marker['volume_id'] == volume.volume_id if expected is None else
                same_storage_marker(marker, expected) and active_volume_id(expected) == volume.volume_id)
@@ -431,7 +454,8 @@ def bind(program_root, provider, volume, root, expected=None, *, rebind_from=Non
         for name in PRIVATE_DIRECTORIES:
             redirects.append((Path(program_root)/name, Path(root)/name))
         for path in Path(program_root).glob('*.json'):
-            if path.name not in ('config.example.json', 'BUILD_INFO.json', BOOTSTRAP): redirects.append((path, Path(root)/path.name))
+            if path.name.casefold() not in {'config.example.json', 'build_info.json', *STARTUP_METADATA}:
+                redirects.append((path, Path(root)/path.name))
         storage = ApplicationStorage(root, guard=session, redirects=redirects)
         storage.directory_at(Path(root)/'Temp').ensure()
         if rebind_from is not None:
@@ -441,9 +465,12 @@ def bind(program_root, provider, volume, root, expected=None, *, rebind_from=Non
             if propose_rebind(provider, volume, root, rebind_from) != expected:
                 raise StorageUnavailable('启动绑定或所选卷已变化，请重新确认。')
             session.check(write=True)
-            if read_bootstrap(program_root) != rebind_from:
-                raise StorageUnavailable('启动绑定已被另一个实例更新，请重新启动。')
-            atomic_json(Path(program_root) / BOOTSTRAP, expected)
+            if save_rebind is not None:
+                save_rebind(rebind_from, expected)
+            else:
+                if read_bootstrap(program_root) != rebind_from:
+                    raise StorageUnavailable('启动绑定已被另一个实例更新，请重新启动。')
+                atomic_json(Path(program_root) / BOOTSTRAP, expected)
         app_paths.bind_data_root(root)
         bind_application_storage(storage)
         # Libraries honoring tempfile/environment now write into the volume.
@@ -456,7 +483,10 @@ def bind(program_root, provider, volume, root, expected=None, *, rebind_from=Non
         session.close(); raise
 
 
+def binding_from_marker(marker):
+    return {'version': 1, 'mode': 'veracrypt', 'storage_id': marker['storage_id'], 'volume_id': marker['volume_id']}
+
+
 def commit_bootstrap(program_root, marker):
     # Only nonsensitive policy/identity outside VC; no passwords/paths/tokens.
-    atomic_json(Path(program_root)/BOOTSTRAP, {'version': 1, 'mode': 'veracrypt',
-        'storage_id': marker['storage_id'], 'volume_id': marker['volume_id']})
+    atomic_json(Path(program_root)/BOOTSTRAP, binding_from_marker(marker))

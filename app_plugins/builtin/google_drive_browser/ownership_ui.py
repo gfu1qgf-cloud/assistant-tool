@@ -2,6 +2,7 @@
 from collections import Counter
 
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 from .ownership import (ITEM_STATUS, PURPOSE, RESOURCE, folder_id,
                         run_transfer, summarize)
@@ -133,7 +134,7 @@ class OwnershipDialog(QtWidgets.QDialog):
 
     @staticmethod
     def _label(text):
-        label = QtWidgets.QLabel(text)
+        label = WrappedHint(text)
         label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         label.setWordWrap(True)
         label.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)

@@ -4,8 +4,10 @@ import re
 from urllib.parse import urlsplit
 
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.TaskResultOrganizer import config_bool, config_str
 from model.ReviewSheetDrafts import review_sheet_auto_write
+from model.TaskIdentity import task_sheet_creator, review_sheet_creator
 
 
 FIELD_LABELS = {
@@ -31,14 +33,12 @@ def missing_delivery_fields(config):
     submission_marker = config_str(config, "task_submission_creator_marker", video_marker)
     if (routing and not video_marker) or (submission and not submission_marker):
         fields["creator_marker"] = video_marker or submission_marker
-    if submission and not config_str(
-        config, "task_submission_creator", config_str(config, "review_sheet_submitter")
-    ):
-        fields["task_submission_creator"] = config_str(config, "review_sheet_submitter")
+    if submission and not task_sheet_creator(config):
+        fields["task_submission_creator"] = ""
     if (review_sheet_auto_write(config)
             and config_str(config, "review_sheet_url")
-            and not config_str(config, "review_sheet_submitter")):
-        fields["review_sheet_submitter"] = config_str(config, "task_submission_creator")
+            and not review_sheet_creator(config)):
+        fields["review_sheet_submitter"] = ""
     return fields
 
 
@@ -83,7 +83,7 @@ class TaskDeliveryConfigDialog(QtWidgets.QDialog):
         self.setWindowTitle("补全整理 / 上传配置")
         self.setMinimumWidth(460)
         layout = QtWidgets.QVBoxLayout(self)
-        description = QtWidgets.QLabel(
+        description = WrappedHint(
             "本次操作还缺少以下配置。填写后保存并继续，以后无需重复填写。\n"
             "取消不会整理、上传或改动待上传记录。", self
         )
@@ -104,7 +104,7 @@ class TaskDeliveryConfigDialog(QtWidgets.QDialog):
             form.addRow(FIELD_LABELS[key] + "：", editor)
             self.editors[key] = editor
         layout.addLayout(form)
-        self.error_label = QtWidgets.QLabel(self)
+        self.error_label = WrappedHint(self)
         self.error_label.setWordWrap(True)
         self.error_label.setStyleSheet("color: #b42318;")
         self.error_label.hide()

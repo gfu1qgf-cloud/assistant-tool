@@ -366,7 +366,8 @@ class AIProviderClient:
                 history.append({"role": item["role"], "content": content if item.get("images") else item["text"]})
             payload = {"model": model, "messages": history, "max_tokens": maximum, "stream": streaming}
             if provider == "openrouter":
-                payload["provider"] = {"allow_fallbacks": False}
+                from model.OpenRouterCatalog import priced_route
+                payload["provider"] = {"allow_fallbacks": False, **priced_route(model, options.get('openrouter_offer'))}
             if provider == "cloudflare":
                 account = cloudflare_account(config)
                 url = f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1/chat/completions"

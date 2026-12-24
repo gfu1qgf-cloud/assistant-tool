@@ -2,6 +2,10 @@ import html
 
 from qt_compat import QtCore, QtGui, QtWidgets
 from PYUI.playback_controls import PlaybackControls
+from PYUI.wrapped_hint import WrappedHint
+from .preview_images import PreviewImages
+from .subtitle_choices import choices_for_clip
+from .subtitle_review_ui import SubtitleReviewPanel
 
 from .engine import (
     _combined_detection_error,
@@ -15,15 +19,19 @@ from .engine import (
     describe_breath_detection_mode,
     find_pause_removals,
     kept_ranges,
-    refine_trim_boundaries,
+    plan_speech_breath_boundaries,
+    replace_clip_for_review,
     select_duplicate_group_clip,
+    set_smart_video_clip_included,
     smart_video_export_blockers,
     smart_video_task_review_decision,
+    script_text_from_word_records,
     subtract_time_ranges,
 )
 from model.MediaPlayback import FfplayReviewSurface
 from model.FileLocations import open_file_location
 from .timeline_model import (
+    _normalized_text,
     build_issue_markers,
     build_subtitle_tracks,
     build_task_review_timeline,
@@ -35,6 +43,14 @@ from .waveform import (
     VoiceActivityBatchLoader,
     WaveformLoader,
 )
+
+
+class _TimelineZoomSpinBox(QtWidgets.QSpinBox):
+    def keyPressEvent(self, event):
+        super().keyPressEvent(event)
+        if event.key() in (QtCore.Qt.Key.Key_Enter, QtCore.Qt.Key.Key_Return):
+            # Committing a percentage must not activate the dialog's Export button.
+            event.accept()
 
 
 class SmartVideoTimelineReview(QtWidgets.QWidget):
@@ -55,6 +71,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         parent=None,
         save_subtitle_defaults=None,
         save_breath_defaults=None,
+        import_services=None,
     ):
         super().__init__(parent)
         self.bundle = bundle
@@ -68,6 +85,9 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self._task_missing_counts = {}
         self.recognized_subtitles = []
         self.aligned_subtitles = []
+        self._subtitle_block = None
+        self._subtitle_choice_target = None
+        self._subtitle_listen_end = None
         self.duration = 0.0
         self.output_position = 0.0
         self.current_segment = None
@@ -84,14 +104,31 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self._media_generation = 0
         self._review_suspended=False
         self._media_aspect_cache = {}
+        self._applied_preview_aspect = None
+
+        from .review_style import heading, surface
 
         root = QtWidgets.QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        toolbar = QtWidgets.QHBoxLayout()
+        root.setSpacing(6)
+        task_strip = surface(QtWidgets.QWidget(self), "editorToolbar")
+        toolbar = QtWidgets.QHBoxLayout(task_strip)
+        toolbar.setContentsMargins(7, 4, 7, 4)
+        toolbar.setSpacing(4)
         toolbar.addWidget(QtWidgets.QLabel("当前任务：", self))
         self.task_combo = QtWidgets.QComboBox(self)
         self.task_combo.currentIndexChanged.connect(self._load_task)
         toolbar.addWidget(self.task_combo, 1)
+        self.previous_task_button = QtWidgets.QToolButton(self)
+        self.next_task_button = QtWidgets.QToolButton(self)
+        for button, direction, arrow, name in (
+            (self.previous_task_button, -1, QtCore.Qt.ArrowType.LeftArrow, "上一任务（Alt+PageUp）"),
+            (self.next_task_button, 1, QtCore.Qt.ArrowType.RightArrow, "下一任务（Alt+PageDown）"),
+        ):
+            button.setArrowType(arrow)
+            button.setToolTip(name)
+            button.setAccessibleName(name)
+            button.clicked.connect(lambda _checked=False, step=direction: self._step_task(step))
         self.task_refresh_button = QtWidgets.QPushButton("刷新", self)
         self.task_refresh_button.setAutoDefault(False)
         self.task_refresh_button.setIcon(self.style().standardIcon(QtWidgets.QStyle.StandardPixmap.SP_BrowserReload))
@@ -127,7 +164,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         toolbar.addWidget(self.zoom_out_button)
         toolbar.addWidget(self.zoom_fit_button)
         toolbar.addWidget(self.zoom_in_button)
-        root.addLayout(toolbar)
+        root.addWidget(task_strip)
 
         self.task_filter_widget = QtWidgets.QWidget(self)
         task_filter_bar = QtWidgets.QHBoxLayout(self.task_filter_widget)
@@ -143,10 +180,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             "只在任务下拉框中保留符合条件的任务，不会改变导出决定"
         )
         task_filter_bar.addWidget(self.task_filter_combo)
-        self.missing_task_count_label = QtWidgets.QLabel("", self)
-        self.missing_task_count_label.setStyleSheet(
-            "color:#B3261E;font-weight:600;"
-        )
+        self.missing_task_count_label = WrappedHint(parent=self)
         task_filter_bar.addWidget(self.missing_task_count_label)
         self.previous_missing_task_button = QtWidgets.QPushButton(
             "◀ 上个缺段", self
@@ -187,8 +221,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self.breath_detection_mode_combo.setToolTip(
             "并集：任一检测认为是气口就删除；交集：两种检测都确认才删除。"
         )
-        self.breath_mode_hint = QtWidgets.QLabel(breath_panel)
-        self.breath_mode_hint.setWordWrap(True)
+        self.breath_mode_hint = WrappedHint(parent=breath_panel)
         self.breath_mode_hint.setStyleSheet("color:#616B7E;")
         self.silence_detection_checkbox = QtWidgets.QCheckBox(
             "启用分贝检测", breath_panel
@@ -285,7 +318,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self.restore_removed_button.setToolTip(
             "把播放头所在的灰色删除区恢复为保留区。"
         )
-        self.breath_status_label = QtWidgets.QLabel("", breath_panel)
+        self.breath_status_label = WrappedHint(parent=breath_panel)
         self.breath_status_label.setStyleSheet("color:#616B7E;")
         breath_layout.addWidget(QtWidgets.QLabel("判断方式", breath_panel), 0, 0)
         breath_layout.addWidget(self.breath_detection_mode_combo, 0, 1, 1, 2)
@@ -330,12 +363,15 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self._load_breath_controls()
 
         body = QtWidgets.QSplitter(QtCore.Qt.Horizontal, self)
+        body.setHandleWidth(7)
         self.body_splitter = body
-        preview_column = QtWidgets.QWidget(body)
+        preview_column = surface(QtWidgets.QWidget(body), "editorPanel")
         self.preview_column = preview_column
         preview_column.setMinimumWidth(230)
         preview_layout = QtWidgets.QVBoxLayout(preview_column)
-        preview_layout.setContentsMargins(0, 0, 5, 0)
+        preview_layout.setContentsMargins(6, 5, 6, 6)
+        preview_layout.setSpacing(4)
+        preview_layout.addWidget(heading("视频预览", preview_column))
         largest_task = max(
             (
                 len(task.get("clips", []) or [])
@@ -356,6 +392,12 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self.player.rangeFinished.connect(self._play_next_range)
         self.player.errorOccurred.connect(self._show_player_error)
         self.player.setMinimumSize(120, 90)
+        self.preview_images = PreviewImages(self.player, preview_column)
+        preview_layout.addWidget(self.preview_images)
+        self.import_status = WrappedHint(preview_column, tooltip_on_overflow=True)
+        preview_layout.addWidget(self.import_status)
+        from .preview_drop import PreviewDropTarget
+        self.preview_drop = PreviewDropTarget(self, import_services, self.import_status)
         preview_layout.addWidget(self.player, 1)
 
         self.playback_controls = PlaybackControls(preview_column)
@@ -364,17 +406,17 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             label.setSizePolicy(QtWidgets.QSizePolicy.Policy.Minimum,
                                 QtWidgets.QSizePolicy.Policy.Fixed)
         self.playback_controls.setMinimumWidth(self.playback_controls.sizeHint().width())
-        preview_column.setMinimumWidth(self.playback_controls.minimumWidth() + 5)
+        preview_column.setMinimumWidth(self.playback_controls.minimumWidth() + 12)
         # Preserve callers' access to the transport, without a second old bar.
         self.play_button = self.playback_controls.play_button
         self.seek_slider = self.playback_controls.seek_bar
         preview_layout.addWidget(self.playback_controls)
         playback_buttons = QtWidgets.QHBoxLayout()
         self.previous_issue_button = QtWidgets.QPushButton(
-            "◀ 上一问题", preview_column
+            "上一问题", preview_column
         )
         self.next_issue_button = QtWidgets.QPushButton(
-            "下一问题 ▶", preview_column
+            "下一问题", preview_column
         )
         self.remaining_duration_label = QtWidgets.QLabel(
             "裁剪后：00:00.00", preview_column
@@ -397,27 +439,49 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self.open_video_location_button.clicked.connect(self.open_current_video_location)
         preview_layout.addWidget(self.open_video_location_button)
 
-        timeline_column = QtWidgets.QWidget(body)
+        timeline_column = surface(QtWidgets.QWidget(body), "editorPanel")
         timeline_column.setMinimumWidth(480)
         timeline_layout = QtWidgets.QVBoxLayout(timeline_column)
-        timeline_layout.setContentsMargins(5, 0, 5, 0)
+        timeline_layout.setContentsMargins(6, 5, 6, 6)
+        timeline_layout.setSpacing(4)
 
-        legend = QtWidgets.QLabel(
-            "绿色＝通过　橙色＝需核对　粉色＝严重异常　"
-            "灰色＝删除　红色＝缺段",
-            timeline_column,
+        legend = WrappedHint(parent=timeline_column)
+        legend.setTextFormat(QtCore.Qt.TextFormat.RichText)
+        legend.setText(
+            "　".join(
+                f'<span style="color:{color}">●</span> {label}'
+                for color, label in (
+                    ("#268764", "通过"), ("#a96211", "需核对"), ("#ac3c6b", "严重异常"),
+                    ("#687b89", "删除"), ("#ba343a", "缺段"),
+                )
+            )
         )
         legend.setToolTip(
             "红色缺口＝原文没有对应视频。点击灰色区可试听，双击可取消该段删除；"
             "点击字幕块可查看差异。时间线片段右键可手动删除或恢复。"
         )
-        legend.setStyleSheet("color:#616B7E;")
-        legend.setWordWrap(True)
+        legend.setObjectName("editorMuted")
         legend.setSizePolicy(
             QtWidgets.QSizePolicy.Policy.Preferred,
             QtWidgets.QSizePolicy.Policy.Maximum,
         )
-        timeline_layout.addWidget(legend)
+        timeline_heading = QtWidgets.QHBoxLayout()
+        timeline_heading.addWidget(heading("时间线", timeline_column))
+        timeline_heading.addWidget(legend, 1)
+        self.timeline_zoom_percent = _TimelineZoomSpinBox(timeline_column)
+        self.timeline_zoom_percent.setRange(
+            round(SmartTimelineWidget.MIN_ZOOM * 100), round(SmartTimelineWidget.MAX_ZOOM * 100)
+        )
+        self.timeline_zoom_percent.setSingleStep(25)
+        self.timeline_zoom_percent.setSuffix("%")
+        self.timeline_zoom_percent.setKeyboardTracking(False)
+        self.timeline_zoom_percent.setAccessibleName("时间线缩放比例")
+        self.timeline_zoom_percent.setToolTip("100% 显示全长。输入百分比后回车，或用箭头调节；放大后可横向滚动。")
+        zoom_label = QtWidgets.QLabel("缩放", timeline_column)
+        zoom_label.setBuddy(self.timeline_zoom_percent)
+        timeline_heading.addWidget(zoom_label)
+        timeline_heading.addWidget(self.timeline_zoom_percent)
+        timeline_layout.addLayout(timeline_heading)
 
         self.subtitle_settings_panel = QtWidgets.QGroupBox(
             "字幕参数（即时预览 / 最终 SRT）", timeline_column
@@ -467,7 +531,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self.save_subtitle_defaults_button.setToolTip(
             "同步到主界面字幕参数和智能剪辑默认设置，以后新任务继续使用。"
         )
-        self.subtitle_settings_status = QtWidgets.QLabel(
+        self.subtitle_settings_status = WrappedHint(
             "修改后立即重排时间线字幕块；不保存则只影响本次。",
             self.subtitle_settings_panel,
         )
@@ -505,6 +569,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self._load_subtitle_controls()
 
         self.timeline_scroll = QtWidgets.QScrollArea(timeline_column)
+        self.timeline_scroll.setObjectName("editorCanvas")
         self.timeline_scroll.setWidgetResizable(False)
         self.timeline_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
         self.timeline_scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
@@ -518,6 +583,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self.timeline.clip_approval_enabled = not self.breath_only
         self.timeline.clipApprovalRequested.connect(
             lambda clip_index: self.acknowledgeRequested.emit(self.task_index, int(clip_index)))
+        self.timeline.clipReplacementRequested.connect(self._replace_current_clip)
         self.timeline.segmentDeletionRequested.connect(self._delete_visible_segment)
         self.timeline.segmentSplitRequested.connect(self._split_visible_segment)
         self.timeline.clipLocationRequested.connect(self.open_clip_location)
@@ -528,6 +594,25 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self.timeline.subtitleActivated.connect(self._subtitle_activated)
         self.timeline_scroll.setWidget(self.timeline)
         self.timeline_scroll.viewport().installEventFilter(self)
+        quick_cut = QtWidgets.QHBoxLayout()
+        for button, title, tip in (
+            (self.mark_delete_start_button, "记删除起点", "记住播放头所在位置（Alt+I）"),
+            (self.mark_delete_end_button, "删到播放头", "删除起点和播放头之间的区间（Alt+O）"),
+            (self.restore_removed_button, "恢复灰段", "恢复播放头所在灰色区间（Alt+R）"),
+        ):
+            button.setText(title)
+            button.setToolTip(tip)
+            button.setAutoDefault(False)
+            quick_cut.addWidget(button)
+        quick_cut.addStretch(1)
+        self.cut_position_label = QtWidgets.QLabel(timeline_column)
+        quick_cut.addWidget(self.cut_position_label)
+        self.zoom_fit_button.setAutoDefault(False)
+        quick_cut.addWidget(self.zoom_fit_button)
+        timeline_layout.addLayout(quick_cut)
+        self.cut_feedback = WrappedHint(parent=timeline_column)
+        self.cut_feedback.hide()
+        timeline_layout.addWidget(self.cut_feedback)
         timeline_layout.addWidget(self.timeline_scroll)
 
         comparison = QtWidgets.QGroupBox(
@@ -555,6 +640,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         )
         comparison_layout.addWidget(task_script_label, 2, 0, 1, 2)
         self.task_script_text = QtWidgets.QPlainTextEdit(comparison)
+        self.task_script_text.setObjectName("editorScriptText")
         self.task_script_text.setReadOnly(True)
         self.task_script_text.setMinimumHeight(110)
         self.task_script_text.setToolTip(
@@ -568,10 +654,10 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         right = QtWidgets.QWidget(body)
         self.issue_panel = right
         right_layout = QtWidgets.QVBoxLayout(right)
-        right_layout.setContentsMargins(5, 0, 0, 0)
+        right_layout.setContentsMargins(6, 5, 6, 6)
+        right_layout.setSpacing(5)
         issue_title_bar = QtWidgets.QHBoxLayout()
-        title = QtWidgets.QLabel("问题与字幕修改建议", right)
-        title.setStyleSheet("font-weight:600;")
+        title = heading("问题列表", right)
         issue_title_bar.addWidget(title)
         issue_title_bar.addStretch(1)
         issue_title_bar.addWidget(QtWidgets.QLabel("显示：", right))
@@ -601,9 +687,14 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self.issue_detail.setMinimumHeight(145)
         self.issue_detail.setMaximumHeight(210)
         right_layout.addWidget(self.issue_detail)
+        self.subtitle_review = SubtitleReviewPanel(self)
+        self.task_subtitle_button = self.subtitle_review.task_button
+        self.subtitle_choice_button = self.subtitle_review.model_button
+        self.subtitle_review_tab = None
         issue_actions = QtWidgets.QHBoxLayout()
         self.play_issue_button = QtWidgets.QPushButton("播放问题附近", right)
-        self.acknowledge_button = QtWidgets.QPushButton("✓ 当前片段没问题", right)
+        self.acknowledge_button = QtWidgets.QPushButton("当前片段没问题", right)
+        self.acknowledge_button.setObjectName("editorAction")
         issue_actions.addWidget(self.play_issue_button)
         issue_actions.addWidget(self.acknowledge_button)
         right_layout.addLayout(issue_actions)
@@ -617,11 +708,10 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             self.duplicate_group_panel
         )
         self.duplicate_group_layout.setContentsMargins(8, 5, 8, 5)
-        self.duplicate_group_hint = QtWidgets.QLabel(
+        self.duplicate_group_hint = WrappedHint(
             "请选择最终使用的一个版本：", self.duplicate_group_panel
         )
         self.duplicate_group_hint.setStyleSheet("color:#616B7E;")
-        self.duplicate_group_hint.setWordWrap(True)
         self.duplicate_group_hint.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.duplicate_group_layout.addWidget(self.duplicate_group_hint)
         self.duplicate_choices_widget = QtWidgets.QWidget(
@@ -645,8 +735,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         task_decision = QtWidgets.QGroupBox("当前任务生成决定", right)
         self.task_decision_panel = task_decision
         task_decision_layout = QtWidgets.QVBoxLayout(task_decision)
-        self.task_decision_status = QtWidgets.QLabel("", task_decision)
-        self.task_decision_status.setWordWrap(True)
+        self.task_decision_status = WrappedHint(parent=task_decision)
         task_decision_layout.addWidget(self.task_decision_status)
         decision_actions = QtWidgets.QHBoxLayout()
         self.approve_task_button = QtWidgets.QPushButton(
@@ -720,13 +809,17 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         )
         self.seek_slider.sliderPressed.connect(self._slider_pressed)
         self.seek_slider.scrubCancelled.connect(self._slider_cancelled)
+        self.timeline_zoom_percent.valueChanged.connect(self._set_timeline_zoom)
         self.zoom_out_button.clicked.connect(
-            lambda: self.timeline.set_zoom(self.timeline.zoom / 1.5)
+            lambda: self._set_timeline_zoom(round(self.timeline_zoom_percent.value() / 1.5))
         )
-        self.zoom_fit_button.clicked.connect(lambda: self.timeline.set_zoom(1.0))
+        self.zoom_fit_button.clicked.connect(
+            lambda: self._set_timeline_zoom(self.timeline_zoom_percent.minimum())
+        )
         self.zoom_in_button.clicked.connect(
-            lambda: self.timeline.set_zoom(self.timeline.zoom * 1.5)
+            lambda: self._set_timeline_zoom(round(self.timeline_zoom_percent.value() * 1.5))
         )
+        self.zoom_out_button.setEnabled(False)
         self.move_clip_left_button.clicked.connect(lambda: self._move_current_clip(-1))
         self.move_clip_right_button.clicked.connect(lambda: self._move_current_clip(1))
         self.apply_breath_button.clicked.connect(self._apply_breath_settings)
@@ -814,6 +907,26 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             body.setSizes([1, 0])
         from .review_layout import arrange_timeline
         arrange_timeline(self, toolbar, refresh_button)
+        self.zoom_fit_button.show()
+        for key, callback in (
+            ("Alt+PgUp", self.previous_task_button.click),
+            ("Alt+PgDown", self.next_task_button.click),
+            ("Alt+I", self.mark_delete_start_button.click),
+            ("Alt+O", self.mark_delete_end_button.click),
+            ("Alt+R", self.restore_removed_button.click),
+        ):
+            shortcut = QtGui.QShortcut(QtGui.QKeySequence(key), self)
+            shortcut.setContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(callback)
+        if not self.breath_only:
+            for key, callback in (
+                ("F9", lambda: self.jump_subtitle_difference(1)),
+                ("Shift+F9", lambda: self.jump_subtitle_difference(-1)),
+                ("F10", self.listen_to_subtitle),
+            ):
+                shortcut = QtGui.QShortcut(QtGui.QKeySequence(key), self)
+                shortcut.setContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
+                shortcut.activated.connect(callback)
         self._update_breath_control_state()
         self.refresh()
 
@@ -822,6 +935,25 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             self.timeline.set_viewport_width(event.size().width())
         return super().eventFilter(watched, event)
 
+    def _set_timeline_zoom(self, percent):
+        control = self.timeline_zoom_percent
+        percent = max(control.minimum(), min(control.maximum(), percent))
+        bar = self.timeline_scroll.horizontalScrollBar()
+        left = bar.value()
+        width = self.timeline_scroll.viewport().width()
+        playhead_x = self.timeline._x_for_time(self.output_position)
+        anchor_x = playhead_x if left <= playhead_x < left + width else left + width / 2
+        anchor_time = self.timeline._time_for_x(anchor_x)
+        self.timeline.set_zoom(percent / 100)
+        if percent == control.minimum():
+            bar.setValue(0)
+        else:
+            bar.setValue(round(self.timeline._x_for_time(anchor_time) - (anchor_x - left)))
+        with QtCore.QSignalBlocker(control):
+            control.setValue(percent)
+        self.zoom_out_button.setEnabled(percent > control.minimum())
+        self.zoom_in_button.setEnabled(percent < control.maximum())
+
     def set_task_refresh_available(self, available):
         self._task_refresh_available = bool(available) and not self.breath_only
         self.task_refresh_button.setVisible(self._task_refresh_available)
@@ -829,6 +961,9 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
 
     def set_task_refresh_state(self, running, *, canceling=False):
         self._task_refresh_running = bool(running)
+        if self._subtitle_block is not None:
+            self._show_subtitle_block(self._subtitle_block)
+        self._update_subtitle_navigation()
         self._task_refresh_canceling = bool(canceling) and bool(running)
         self.task_refresh_button.setText("正在取消…" if self._task_refresh_canceling else
                                         "取消刷新" if running else "刷新")
@@ -918,6 +1053,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             self.aligned_subtitles,
         )
         self.timeline.set_playhead(self.output_position)
+        self._update_subtitle_navigation()
         if values["whisper_model_size"] != previous_model:
             self.subtitle_settings_status.setText(
                 f"已选择 {values['whisper_model_size']}；请保存并重启后再分析或导出。"
@@ -1040,6 +1176,9 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         )
         self.task_combo.setEnabled(not busy)
         self.task_filter_combo.setEnabled(not busy)
+        current_task = self.task_combo.currentIndex()
+        self.previous_task_button.setEnabled(not busy and current_task > 0)
+        self.next_task_button.setEnabled(not busy and 0 <= current_task < self.task_combo.count() - 1)
         self.previous_missing_task_button.setEnabled(
             not busy
             and bool(self._missing_task_indexes())
@@ -1057,7 +1196,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             has_segment and not busy
         )
         self.mark_delete_end_button.setEnabled(
-            self._manual_delete_anchor is not None
+            has_segment and self._manual_delete_anchor is not None
             and not busy
         )
         self.restore_removed_button.setEnabled(
@@ -1365,21 +1504,19 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
                 timeline = list(clip.get("word_timeline", []) or [])
                 boundary_decisions = []
                 boundary_warnings = []
-                if timeline:
+                if timeline or clip.get("words"):
                     trim_start, trim_end, boundary_decisions, boundary_warnings = (
-                        refine_trim_boundaries(
-                            min(float(item.get("start") or 0.0) for item in timeline),
-                            max(float(item.get("end") or 0.0) for item in timeline),
+                        plan_speech_breath_boundaries(
+                            clip.get("words", []),
+                            timeline,
                             duration,
                             breath_gap_ranges,
                             settings,
                             detection_error,
+                            voice_absence_ranges=voice_absence_ranges,
+                            voice_detection_error=voice_error,
                         )
                     )
-                    if not timeline[0].get("anchor", False):
-                        trim_start = 0.0
-                    if not timeline[-1].get("anchor", False):
-                        trim_end = duration
                 else:
                     trim_start = float(
                         clip.get("automatic_trim_start", clip.get("trim_start"))
@@ -1519,7 +1656,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self._manual_delete_anchor = (
             self.task_index, clip_index, source_time
         )
-        self.breath_status_label.setText(
+        self._show_cut_feedback(
             f"已记删除起点 {format_time(source_time)}；移动播放头后记终点。"
         )
         self._update_breath_control_state()
@@ -1531,11 +1668,11 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             return
         segment, clip, clip_index, source_time = current
         if anchor[0] != self.task_index or anchor[1] != clip_index:
-            self.breath_status_label.setText("起点和终点必须位于同一个视频片段。")
+            self._show_cut_feedback("起点和终点必须位于同一个视频片段。")
             return
         left, right = sorted((float(anchor[2]), source_time))
         if right - left < 0.08:
-            self.breath_status_label.setText("删除区间至少需要 0.08 秒。")
+            self._show_cut_feedback("删除区间至少需要 0.08 秒。")
             return
         self._manual_delete_anchor = None
         self._delete_source_range(clip_index, left, right)
@@ -1550,8 +1687,10 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         if not float(segment["source_start"]) + 0.08 < source_time < float(segment["source_end"]) - 0.08:
             return
         clip = self.bundle["tasks"][self.task_index]["clips"][int(segment["clip_index"])]
+        self.player.pause()
         self._remember_split_points(clip, source_time)
         self.orderChanged.emit(self.task_index)
+        self.output_position = float(segment["timeline_start"]) + source_time - float(segment["source_start"])
         self.refresh(preserve_time=True)
 
     def _delete_visible_segment(self, segment):
@@ -1590,7 +1729,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self._manual_delete_anchor = None
         self.orderChanged.emit(self.task_index)
         self.refresh(preserve_time=True)
-        self.breath_status_label.setText(
+        self._show_cut_feedback(
             f"已手工添加删除区间 {format_time(left)} - {format_time(right)}。"
         )
 
@@ -1600,7 +1739,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             return
         segment, _clip, _clip_index, _source_time = current
         if not segment.get("is_removed"):
-            self.breath_status_label.setText("当前播放头不在灰色删除区。")
+            self._show_cut_feedback("当前播放头不在灰色删除区。")
             return
         self._restore_removed_segment(segment)
 
@@ -1752,6 +1891,9 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self.missing_task_count_label.setText(
             f"缺段任务 {missing_count}（未处理 {unresolved_count}）"
         )
+        self.missing_task_count_label.setStyleSheet(
+            "color:#9f2627;font-weight:600;" if unresolved_count else "color:#465e72;"
+        )
         can_jump = bool(missing_count) and not self._breath_reanalysis_running
         self.previous_missing_task_button.setEnabled(can_jump)
         self.next_missing_task_button.setEnabled(can_jump)
@@ -1772,6 +1914,17 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             self.task_combo.setCurrentIndex(selected if selected >= 0 else 0)
         self.task_combo.blockSignals(False)
         self._load_task(self.task_combo.currentIndex(), target_time=previous_time)
+
+    def _step_task(self, direction):
+        if not self.task_combo.isEnabled():
+            return
+        index = self.task_combo.currentIndex() + direction
+        if 0 <= index < self.task_combo.count():
+            self.task_combo.setCurrentIndex(index)
+
+    def _show_cut_feedback(self, text):
+        self.cut_feedback.setText(text)
+        self.cut_feedback.show()
 
     def _detect_source_preview_aspect(self, source):
         source = str(source or "")
@@ -1802,11 +1955,15 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         mode = str(self.preview_aspect_combo.currentData() or "auto")
         if mode == "auto":
             mode = self._detected_preview_aspect
+        if mode == self._applied_preview_aspect:
+            return
+        self._applied_preview_aspect = mode
+        transport_width = self.playback_controls.minimumSizeHint().width() + 12
         if mode == "landscape":
-            self.preview_column.setMinimumWidth(max(390, self.playback_controls.minimumWidth() + 5))
+            self.preview_column.setMinimumWidth(max(390, transport_width))
             self.body_splitter.setSizes([480, 650, 360])
         else:
-            self.preview_column.setMinimumWidth(max(230, self.playback_controls.minimumWidth() + 5))
+            self.preview_column.setMinimumWidth(max(230, transport_width))
             self.body_splitter.setSizes([310, 740, 390])
 
     def _update_duration_summary(self, task):
@@ -1910,7 +2067,11 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self.task_script_text.ensureCursorVisible()
 
     def _load_task(self, index, target_time=0.0):
+        self._clear_subtitle_choice_target()
         self._manual_delete_anchor = None
+        self.cut_feedback.hide()
+        self.cut_position_label.clear()
+        self.preview_images.set_source(None)
         self._resume_after_seek = False
         self.seek_slider.cancel_scrub()
         task_index = self.task_combo.itemData(index) if index >= 0 else None
@@ -1944,6 +2105,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             self.skip_task_button.setEnabled(False)
             self.clear_task_decision_button.setEnabled(False)
             self._update_breath_control_state()
+            self._update_subtitle_navigation()
             return
         self.player.pause()
         self.current_segment = None
@@ -2027,6 +2189,8 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             ),
         )
         self.playback_controls.set_media(int(round(self.duration * 1000)))
+        self._update_breath_control_state()
+        self._update_subtitle_navigation()
         self.duplicate_group_panel.hide()
         self._fill_issue_tree()
         self._update_task_decision_controls(task)
@@ -2109,29 +2273,217 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self._select_marker_item(marker)
 
     def _subtitle_activated(self, block):
+        if self.player.is_playing():
+            self.pause_for_review()
         self._select_clip(int(block.get("clip_index", 0)))
         self._select_task_script_range(block)
         if block.get("is_missing"):
-            title = "⛔ 缺失的任务原文"
-        else:
-            title = (
-                "模型识别字幕" if block.get("kind") == "recognized"
-                else "任务文本对齐字幕"
+            self.inspector_tabs.setCurrentIndex(0)
+            self.issue_detail.setPlainText(
+                f"缺失的任务原文 · {format_time(block['timeline_start'])}\n"
+                f"{block.get('missing_text') or block['text']}\n\n{block.get('suggestion') or ''}"
             )
-        severity = {
-            "green": "基本一致",
-            "orange": "需要核对",
-            "pink": "严重不一致",
-        }.get(block.get("severity"), "需要核对")
-        self.issue_detail.setHtml(
-            f"<b>{html.escape(title)} · {html.escape(severity)}</b><br>"
-            f"{format_time(block.get('timeline_start', 0.0))} - "
-            f"{format_time(block.get('timeline_end', 0.0))}<hr>"
-            f"<b>本轨内容：</b>{html.escape(str(block.get('missing_text') or block.get('text') or '（空）'))}<br>"
-            f"<b>另一轨对应：</b>{html.escape(str(block.get('comparison_text') or '（未找到）'))}<br>"
-            f"<b>对齐相似度：</b>{float(block.get('similarity', 0.0)) * 100:.1f}%<br><br>"
-            f"<b>建议：</b>{html.escape(str(block.get('suggestion') or '请试听核对。'))}"
-        )
+            return
+        if self.subtitle_review_tab is not None:
+            self.inspector_tabs.setCurrentIndex(self.subtitle_review_tab)
+            self._show_subtitle_block(block)
+
+    def _clear_subtitle_choice_target(self):
+        self._subtitle_block = None
+        if self._subtitle_listen_end is not None:
+            self.pause_for_review()
+        self._subtitle_choice_target = None
+        self.subtitle_review.clear()
+        self.timeline.set_selected_subtitle(None)
+
+    def _subtitle_task_text(self, block):
+        task = self.bundle["tasks"][self.task_index]
+        clip = task["clips"][int(block["clip_index"])]
+        first, last = block.get("choice_first"), block.get("choice_last")
+        words = task.get("script_words", [])
+        lines = task.get("script_lines")
+        if (type(first) is not int or type(last) is not int
+                or first < int(clip.get("script_word_start", -1))
+                or last > int(clip.get("script_word_end", -1))
+                or not 0 <= first <= last < len(words) or not lines):
+            return ""
+        return script_text_from_word_records(words[first:last + 1], lines)
+
+    def _show_subtitle_block(self, block):
+        self._subtitle_block = block
+        self.timeline.set_selected_subtitle(block)
+        self._subtitle_choice_target = None
+        panel = self.subtitle_review
+        task = self.bundle["tasks"][self.task_index]
+        clip = task["clips"][int(block["clip_index"])]
+        task_text = self._subtitle_task_text(block)
+        from_model = block["kind"] == "recognized"
+        model_text = str((block.get("text") if from_model else block.get("comparison_text")) or "").strip()
+        original = task_text or (block.get("comparison_text") if from_model else block.get("text"))
+        panel.set_comparison(original, model_text,
+                             f"{format_time(block['timeline_start'])} · {clip.get('file_name', '')}")
+        self.task_subtitle_button.setEnabled(False)
+        self.subtitle_choice_button.setEnabled(False)
+        panel.result.setText("成品字幕使用任务原文。")
+        if not task_text or clip.get("manual_text_override"):
+            panel.result.setText("此处没有可替换的对应范围。" if not clip.get("manual_text_override")
+                                 else "此片段使用在表格精调中填写的字幕。")
+            return
+        first, last = block["choice_first"], block["choice_last"]
+        stored = [item for item in choices_for_clip(clip)
+                  if first <= item["last"] and last >= item["first"]]
+        if any(item["first"] < first or item["last"] > last for item in stored):
+            panel.result.setText("点击带 ✓ 的字幕块，可修改已采用的整段。")
+            return
+        other_choices = any(first <= item["last"] and last >= item["first"]
+                            for other in task["clips"] if other is not clip
+                            for item in choices_for_clip(other))
+        exact = next((item for item in stored if (item["first"], item["last"]) == (first, last)), None)
+        selection = exact
+        if selection is None and model_text and not other_choices and block["source_end"] > block["source_start"]:
+            selection = dict(first=first, last=last, start=block["source_start"],
+                             end=block["source_end"], text=model_text)
+        self._subtitle_choice_target = (clip, selection, stored, block)
+        self.task_subtitle_button.setText("用任务原文")
+        self.task_subtitle_button.setToolTip(task_text)
+        self.task_subtitle_button.setEnabled(not self._task_refresh_running)
+        self.subtitle_choice_button.setToolTip(selection["text"] if selection else "")
+        self.subtitle_choice_button.setEnabled(selection is not None and not self._task_refresh_running)
+        if exact:
+            panel.model_text.setText(exact["text"])
+            panel.result.setText("成品字幕已采用模型识别文字。")
+        elif self._subtitle_difference_reviewed(clip, block):
+            panel.result.setText("已确认使用任务原文。")
+
+    def _change_subtitle_choice(self, *, use_task=False):
+        if self._subtitle_choice_target is None or self._task_refresh_running:
+            return
+        clip, choice, stored, block = self._subtitle_choice_target
+        if not use_task and choice is None:
+            return
+        remaining = [item for item in clip.get("subtitle_choices", []) if item not in stored]
+        if not use_task:
+            remaining.append(choice)
+        if remaining:
+            clip["subtitle_choices"] = remaining
+        else:
+            clip.pop("subtitle_choices", None)
+        first, last = block["choice_first"], block["choice_last"]
+        confirmations = [pair for pair in self._confirmed_subtitle_ranges(clip)
+                         if pair[1] < first or pair[0] > last]
+        if use_task:
+            confirmations.append([first, last])
+        if confirmations:
+            clip["subtitle_confirmed_ranges"] = confirmations
+        else:
+            clip.pop("subtitle_confirmed_ranges", None)
+        self._apply_subtitle_controls()
+        self._show_subtitle_block(block)
+
+    @staticmethod
+    def _confirmed_subtitle_ranges(clip):
+        return [pair for pair in clip.get("subtitle_confirmed_ranges", []) or []
+                if isinstance(pair, (list, tuple)) and len(pair) == 2
+                and type(pair[0]) is int and type(pair[1]) is int and 0 <= pair[0] <= pair[1]]
+
+    @classmethod
+    def _subtitle_difference_reviewed(cls, clip, block):
+        first, last = block.get("choice_first"), block.get("choice_last")
+        if first is None or last is None:
+            return False
+        ranges = cls._confirmed_subtitle_ranges(clip)
+        ranges.extend((item["first"], item["last"]) for item in choices_for_clip(clip))
+        cursor = first
+        for left, right in sorted(ranges, key=lambda pair: pair[0]):
+            if left > cursor:
+                break
+            cursor = max(cursor, right + 1)
+            if cursor > last:
+                return True
+        return False
+
+    def _subtitle_differences(self):
+        if self.breath_only or not self.segments or self.task_combo.currentIndex() < 0:
+            return []
+        clips = self.bundle["tasks"][self.task_index]["clips"]
+        retained = {}
+        for segment in self.segments:
+            if segment.get("included", True) and not segment["is_removed"]:
+                retained.setdefault(segment["clip_index"], []).append(
+                    (segment["source_start"], segment["source_end"]))
+        differences = []
+        occupied = {}
+        for blocks in (self.recognized_subtitles, self.aligned_subtitles):
+            for block in blocks:
+                if block.get("is_missing") or block.get("subtitle_choice"):
+                    continue
+                index = block["clip_index"]
+                clip = clips[index]
+                if not clip.get("included", True) or clip.get("manual_text_override"):
+                    continue
+                task_text = _normalized_text(self._subtitle_task_text(block))
+                heard = _normalized_text(block["text"] if block["kind"] == "recognized" else block["comparison_text"])
+                if not task_text or not heard or task_text == heard:
+                    continue
+                start, end = block["source_start"], block["source_end"]
+                if not any(min(right, end) > max(left, start) for left, right in retained.get(index, ())):
+                    continue
+                first, last = block["choice_first"], block["choice_last"]
+                words = occupied.setdefault(index, set())
+                indices = set(range(first, last + 1))
+                if words.intersection(indices):
+                    continue
+                words.update(indices)
+                differences.append((block, self._subtitle_difference_reviewed(clip, block)))
+        return sorted(differences, key=lambda entry: entry[0]["timeline_start"])
+
+    def _update_subtitle_navigation(self, *_args):
+        differences = self._subtitle_differences()
+        pending = sum(not reviewed for _, reviewed in differences)
+        enabled = bool(pending if self.subtitle_review.pending.isChecked() else differences)
+        panel = self.subtitle_review
+        panel.count.setText(f"{len(differences)} 处字幕差异 · {pending} 处待核对")
+        panel.previous.setEnabled(enabled and not self._task_refresh_running)
+        panel.following.setEnabled(enabled and not self._task_refresh_running)
+
+    def jump_subtitle_difference(self, direction):
+        if self.subtitle_review_tab is None or self._task_refresh_running:
+            return
+        self.inspector_tabs.setCurrentIndex(self.subtitle_review_tab)
+        candidates = [block for block, reviewed in self._subtitle_differences()
+                      if not self.subtitle_review.pending.isChecked() or not reviewed]
+        if not candidates:
+            return
+        anchor = self._subtitle_block
+        position = anchor["timeline_start"] if anchor else self.output_position
+        if direction > 0:
+            threshold = position + .001 if anchor else position - .001
+            target = next((block for block in candidates if block["timeline_start"] > threshold), candidates[0])
+        else:
+            target = next((block for block in reversed(candidates)
+                           if block["timeline_start"] < position - .001), candidates[-1])
+        self.pause_for_review()
+        self._seek_output(target["timeline_start"])
+        self._subtitle_activated(target)
+
+    def listen_to_subtitle(self):
+        block = self._subtitle_block
+        if block is None or self._task_refresh_running:
+            return
+        start, end = block["source_start"], block["source_end"]
+        pieces = [segment for segment in self.segments if segment["clip_index"] == block["clip_index"]
+                  and not segment["is_removed"] and min(end, segment["source_end"]) > max(start, segment["source_start"])]
+        if not pieces:
+            return
+        first, last = pieces[0], pieces[-1]
+        position = first["timeline_start"] + max(0, start - first["source_start"] - .45)
+        finish = last["timeline_start"] + min(last["source_end"], end + .55) - last["source_start"]
+        self.pause_for_review()
+        self._seek_output(position)
+        self._show_subtitle_block(block)
+        self._subtitle_listen_end = finish
+        self._review_suspended = False
+        self.player.play()
 
     def _select_marker_item(self, marker):
         for index in range(self.issue_tree.topLevelItemCount()):
@@ -2151,6 +2503,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         local_position = source_time - segment["source_start"]
         same_segment = self.current_segment is segment
         self.current_segment = segment
+        self.preview_images.set_source(segment["source"])
         self.player.prepare(
             segment["source"],
             segment["source_start"],
@@ -2164,6 +2517,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             self._queue_following_range(segment)
 
     def _select_clip(self, clip_index, emit=True):
+        self._clear_subtitle_choice_target()
         task = self.bundle.get("tasks", [])[self.task_index]
         clips = task.get("clips", [])
         if clip_index < 0 or clip_index >= len(clips):
@@ -2183,8 +2537,8 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
                             for block in self._export_blockers)
         self.acknowledge_button.setEnabled(extra_blocked or not bool(clip.get("review_acknowledged")))
         self.acknowledge_button.setText(
-            "✓ 确认保留（解除多余判定）" if extra_blocked else
-            "✓ 已人工核对" if clip.get("review_acknowledged") else "✓ 当前片段没问题"
+            "确认保留（解除多余判定）" if extra_blocked else
+            "已人工核对" if clip.get("review_acknowledged") else "当前片段没问题"
         )
         self._update_duplicate_group_controls(clip_index)
         ordered = sorted(
@@ -2247,6 +2601,8 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             self.duplicate_group_panel.hide()
             return
         self.duplicate_group_panel.show()
+        manual = bool(clips[clip_index].get("manual_replacement_group"))
+        self.duplicate_group_panel.setTitle("补录片段（单选保留）" if manual else "重复片段（单选保留）")
         selected_name = next(
             (
                 str(candidate.get("file_name") or "")
@@ -2256,7 +2612,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             "",
         )
         self.duplicate_group_hint.setText(
-            f"检测到 {len(candidates)} 个重复版本；当前保留："
+            f"{len(candidates)} 个候选版本；当前保留："
             f"{selected_name or '未确定'}"
         )
         for index, candidate in candidates:
@@ -2310,6 +2666,46 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         self.refresh(preserve_time=False)
         self.select_clip(self.task_index, clip_index)
 
+    def _replace_current_clip(self, original_index):
+        tasks = self.bundle.get("tasks", [])
+        if self.breath_only or self._task_refresh_running or not 0 <= self.task_index < len(tasks):
+            return
+        task = tasks[self.task_index]
+        clips = task.get("clips", [])
+        if not 0 <= original_index < len(clips):
+            return
+        original = clips[original_index]
+        group_id = original.get("duplicate_group_id") or ""
+        candidates = [
+            (index, f"{index + 1}　{clip.get('file_name') or '未命名片段'}")
+            for index, clip in enumerate(clips)
+            if index != original_index and (clip.get("duplicate_group_id") or "") == group_id
+        ]
+        if not candidates:
+            QtWidgets.QMessageBox.information(self, "替换片段", "当前任务没有可选的补录片段。")
+            return
+        self.pause_for_review()
+        names = [name for _index, name in candidates]
+        name, accepted = QtWidgets.QInputDialog.getItem(
+            self, "替换整个片段",
+            f"为 {original.get('file_name') or '当前片段'} 选择补录素材。保留原导出位置和两个源文件。",
+            names, 0, False,
+        )
+        if not accepted:
+            return
+        replacement = candidates[names.index(name)][0]
+        if group_id:
+            self._choose_duplicate_clip(replacement)
+            return
+        try:
+            replace_clip_for_review(task, original_index, replacement, self.bundle.get("settings", {}))
+        except (TypeError, ValueError) as error:
+            QtWidgets.QMessageBox.warning(self, "替换片段", str(error))
+            return
+        self.orderChanged.emit(self.task_index)
+        self.refresh()
+        self.select_clip(self.task_index, replacement)
+
     def _set_clip_included(self, clip_index, included):
         """Exclude/restore one whole clip without touching its source file."""
         task = self.bundle.get("tasks", [])[self.task_index]
@@ -2333,7 +2729,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
                 QtWidgets.QMessageBox.warning(self, "恢复片段失败", str(error))
                 return
         else:
-            clip["included"] = bool(included)
+            set_smart_video_clip_included(task, clip_index, included)
             clip["manual_excluded"] = not bool(included)
         task["missing_blocks"] = _task_missing_findings(task)
         self.orderChanged.emit(self.task_index)
@@ -2348,6 +2744,8 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             self.current_segment["timeline_start"] + float(local_position or 0.0),
         )
         self._update_position_ui()
+        if self._subtitle_listen_end is not None and self.output_position >= self._subtitle_listen_end:
+            self.pause_for_review()
 
     def _player_state_changed(self, playing):
         self.playback_controls.set_playing(playing)
@@ -2358,6 +2756,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
 
     def _update_position_ui(self):
         self.playback_controls.set_position(int(round(self.output_position * 1000)))
+        self.cut_position_label.setText(format_time(self.output_position))
         self.timeline.set_playhead(self.output_position)
         playhead_x = self.timeline._x_for_time(self.output_position)
         bar = self.timeline_scroll.horizontalScrollBar()
@@ -2366,6 +2765,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             bar.setValue(max(0, int(playhead_x - viewport * 0.45)))
 
     def toggle_playback(self):
+        self._subtitle_listen_end = None
         if self.player.is_playing():
             self.player.pause()
             return
@@ -2392,6 +2792,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             self.output_position = segment["timeline_start"]
         self._preview_removed_once = bool(segment.get("is_removed"))
         self.current_segment = segment
+        self.preview_images.set_source(segment["source"])
         self.player.prepare(
             segment["source"],
             segment["source_start"],
@@ -2411,6 +2812,12 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         except ValueError:
             return
         next_index = self._next_playable_index(index + 1)
+        listening = self._subtitle_listen_end is not None
+        if listening and (next_index is None
+                          or self.segments[next_index]["timeline_start"] >= self._subtitle_listen_end
+                          or self.segments[next_index]["clip_index"] != self.current_segment["clip_index"]):
+            self.pause_for_review()
+            return
         if next_index is None:
             self.output_position = self.duration
             self._update_position_ui()
@@ -2418,16 +2825,19 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
         next_segment = self.segments[next_index]
         self.output_position = next_segment["timeline_start"]
         self.current_segment = next_segment
+        self.preview_images.set_source(next_segment["source"])
         self.player.prepare(
             next_segment["source"],
             next_segment["source_start"],
             next_segment["source_end"],
             0.0,
         )
-        self._select_clip(next_segment["clip_index"])
+        if not listening:
+            self._select_clip(next_segment["clip_index"])
         self._update_position_ui()
         self.player.play()
-        self._queue_following_range(next_segment)
+        if not listening:
+            self._queue_following_range(next_segment)
 
     def _queue_following_range(self, segment):
         """Warm the next decoder so a clip boundary does not restart cold."""
@@ -2513,6 +2923,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
 
     def pause_for_review(self):
         """Modal review must not race queued seeks or automatic range changes."""
+        self._subtitle_listen_end = None
         self._review_suspended=True
         self._media_generation+=1
         self._resume_after_seek = False
@@ -2566,6 +2977,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
             self.player.play()
 
     def _issue_selection_changed(self, current, _previous):
+        self._clear_subtitle_choice_target()
         marker = current.data(0, QtCore.Qt.UserRole) if current else None
         if not isinstance(marker, dict):
             self.issue_detail.clear()
@@ -2666,6 +3078,7 @@ class SmartVideoTimelineReview(QtWidgets.QWidget):
                 return
 
     def close_player(self):
+        self.preview_images.clear()
         # singleShot callbacks retain Python references after widget deletion;
         # invalidate them before releasing the Qt controls they would access.
         self._media_generation += 1

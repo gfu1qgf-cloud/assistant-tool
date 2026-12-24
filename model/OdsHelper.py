@@ -16,6 +16,7 @@ from model.TaskTableSchema import (
     normalize_task_table_schema,
     render_field_default,
 )
+from model.TableRuleLex import CURRENT_RULE, ODS_HEADER_LIMIT, active_code, task_layout
 
 
 MAX_TABLE_COLUMNS = 512
@@ -280,7 +281,7 @@ class TaskData:
         return re.sub(r'[\\/:*?"<>|]', replacement, str(name or "")).strip()
 
 def ReadTaskOds2(doc_path, schema=None, return_report=False, *, source_bytes=None, cancelled=None,
-                 preserve_copy_text=False):
+                 preserve_copy_text=False, layout_rule=CURRENT_RULE):
     effective_schema = (
         load_task_table_schema() if schema is None else normalize_task_table_schema(schema)
     )
@@ -289,8 +290,22 @@ def ReadTaskOds2(doc_path, schema=None, return_report=False, *, source_bytes=Non
     doc = _load_task_document(doc_path, source_bytes)
     sheet, sheet_name = _select_sheet(doc, effective_schema)
     rows = sheet.getElementsByType(TableRow)
-    header_index, headers, header_score = _find_header(rows, effective_schema)
-    columns, matched_headers = _field_columns(headers, effective_schema)
+    code = active_code("task_read") if layout_rule is CURRENT_RULE else layout_rule
+    if code is None:
+        header_index, headers, header_score = _find_header(rows, effective_schema)
+        columns, matched_headers = _field_columns(headers, effective_schema)
+    else:
+        def check():
+            if cancelled is not None and cancelled():
+                raise InterruptedError("任务读取已取消")
+        preview = []
+        for row in rows[:max(ODS_HEADER_LIMIT, effective_schema["header_row"])]:
+            check()
+            preview.append(_trim_headers(_row_records(row)))
+        header_row, mapping = task_layout(code, preview, effective_schema, "ods", check=check)
+        header_index, headers, header_score = header_row - 1, preview[header_row - 1], len(mapping)
+        columns = {key: [index - 1 for index in mapping.get(key, [])] for key in FIELD_ORDER}
+        matched_headers = {key: [headers[i] for i in indices] for key, indices in columns.items()}
 
     tasks = []
     copy_text = {}

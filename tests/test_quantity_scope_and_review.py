@@ -3,11 +3,12 @@ import copy
 import json
 from pathlib import Path
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from qt_compat import QtCore, QtWidgets
+from qt_compat import QtCore, QtTest, QtWidgets
 from model import DailyQuantityStats as stats
 from app_plugins.builtin.task_delivery_daily_quantity import DailyQuantityDialog, DailyQuantityThread
 from tests.test_daily_quantity_progress import fake_sheet, key
@@ -145,6 +146,87 @@ class QuantityDateScopeTests(unittest.TestCase):
                 self.assertTrue(plugin.refresh_daily_quantity(manual=True))
             self.assertEqual(plugin.daily_quantity_thread.only_dates, ('2026-10-28',))
             parent.deleteLater(); self.app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+
+    def test_save_refresh_and_approval_keep_gui_responsive_while_database_write_waits(self):
+        from app_plugins.builtin.task_delivery import TaskDeliveryPlugin
+        day = "2026-10-28"
+        for action in ("refresh", "review", "save_failure", "refresh_failure"):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as root:
+                parent = QtWidgets.QWidget()
+                parent.task_path_edit = QtWidgets.QLineEdit(root, parent)
+                plugin = TaskDeliveryPlugin()
+                config = {"daily_quantity_sheet_url": "synthetic-id", "task_submission_creator": "test"}
+                plugin.context = SimpleNamespace(parent_widget=parent, load_config=lambda: config,
+                                                 log=Mock(), notify=Mock())
+                dialog = plugin.daily_quantity_dialog = DailyQuantityDialog(parent)
+                dialog.folder_day.setDate(QtCore.QDate.fromString(day, "yyyy-MM-dd"))
+                dialog.show_external_records([{"id": "a", "drive_file_id": "a", "file_name": "a.mp4",
+                    "batch_date": day, "batch_slot": "01", "included": True}], day=day)
+                dialog.external_table.item(0, 0).setCheckState(QtCore.Qt.Unchecked)
+                entered, release = threading.Event(), threading.Event()
+                threads, beats = [], []
+
+                def save(_config, _root, edits):
+                    threads.append(QtCore.QThread.currentThread())
+                    entered.set()
+                    if not release.wait(2):
+                        raise TimeoutError("test release did not arrive")
+                    if action == "save_failure":
+                        raise OSError("synthetic write failure")
+                    self.assertEqual(len(edits), 1)
+                    self.assertEqual(edits[0]["included"], False)
+                    return 1
+
+                try:
+                    module = "app_plugins.builtin.task_delivery_daily_quantity."
+                    with patch(module + "update_external_video_records", side_effect=save) as write, \
+                            patch(module + "reconcile_daily_quantity",
+                                  return_value={"write_mode": "local", "offline": True}) as refresh, \
+                            patch(module + "set_daily_quantity_manual_review",
+                                  return_value={"write_mode": "offline_review", "review_ids": ["a"],
+                                                "review_status": "passed", "review_statuses": {},
+                                                "preview_days": {}, "daily_counts": [], "warnings": []}) as review:
+                        if action == "refresh_failure":
+                            refresh.side_effect = OSError("synthetic refresh failure")
+                        QtCore.QTimer.singleShot(0, lambda: beats.append("responsive"))
+                        started = (plugin.set_daily_quantity_manual_review(["a"], "passed") if action == "review"
+                                   else plugin.refresh_daily_quantity(manual=True))
+                        self.assertTrue(started)
+                        for _ in range(100):
+                            if entered.is_set() and beats:
+                                break
+                            QtTest.QTest.qWait(5)
+                        self.assertTrue(entered.is_set())
+                        self.assertEqual(beats, ["responsive"])
+                        self.assertIsNot(threads[0], self.app.thread())
+                        self.assertFalse(dialog.refresh_button.isEnabled())
+                        self.assertFalse(dialog.external_table.isEnabled())
+                        release.set()
+                        for _ in range(200):
+                            if plugin.daily_quantity_thread is None:
+                                break
+                            QtTest.QTest.qWait(5)
+                        self.assertIsNone(plugin.daily_quantity_thread)
+                        write.assert_called_once()
+                        self.assertTrue(dialog.refresh_button.isEnabled())
+                        self.assertTrue(dialog.external_table.isEnabled())
+                        if action == "save_failure":
+                            refresh.assert_not_called()
+                            review.assert_not_called()
+                            self.assertEqual(len(dialog.changed_external_edits()), 1)
+                            self.assertIn("修改仍保留", dialog.status.text())
+                        else:
+                            (review if action == "review" else refresh).assert_called_once()
+                            self.assertFalse(dialog.changed_external_edits())
+                            if action == "refresh_failure":
+                                self.assertIn("视频分类已保存", dialog.status.text())
+                finally:
+                    release.set()
+                    thread = plugin.daily_quantity_thread
+                    if thread is not None:
+                        thread.wait(3000)
+                    parent.deleteLater()
+                    self.app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
     def test_scoped_heading_separates_delivery_date_from_operation_time(self):
         dialog = DailyQuantityDialog()
         dialog.show_sync_progress({'manual_refresh': {'latest_date': '2026-10-28', 'requested_dates': ['2026-10-28'],

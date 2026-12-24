@@ -8,7 +8,7 @@ from qt_compat import QtWidgets
 from model.AIProviderKeys import (KEYS_CONFIG_KEY,read_provider_key,credential_entry,key_pool,
     provider_key_identity,pin_provider_config,protect_key,cloudflare_account)
 from tests.test_ai_model_client import UITests
-from app_plugins.builtin.ai_model_client.settings import ClientSettingsPage
+from PYUI.ai_service_keys_pyui import AIServiceKeysPage
 from app_plugins.builtin.ai_model_client.key_list import ProviderKeysEditor
 
 
@@ -64,6 +64,11 @@ class KeyPoolTests(unittest.TestCase):
 
 class KeyListUITests(unittest.TestCase):
     setUpClass=UITests.__dict__['setUpClass'];setUp=UITests.setUp;tearDown=UITests.tearDown;wait=UITests.wait
+    def settings_page(self):
+        page = AIServiceKeysPage()
+        page.load_config(self.context.load_config())
+        self.addCleanup(page.deleteLater)
+        return page
     def editor(self):
         editor=ProviderKeysEditor('openai');editor.load(None)
         self.addCleanup(editor.deleteLater)
@@ -97,7 +102,7 @@ class KeyListUITests(unittest.TestCase):
     def test_existing_legacy_key_is_displayed_and_untouched_settings_do_not_rewrite_it(self):
         encrypted=protect_key('synthetic-legacy-key')
         self.context.config[KEYS_CONFIG_KEY]={'openai':encrypted}
-        page=ClientSettingsPage(self.context);self.addCleanup(page.widget.deleteLater)
+        page=self.settings_page()
         self.assertEqual(page.editors['openai'].table.rowCount(),1)
         config=self.context.load_config();page.update_config(config)
         self.assertEqual(config[KEYS_CONFIG_KEY]['openai'],encrypted)
@@ -105,7 +110,7 @@ class KeyListUITests(unittest.TestCase):
         self.assertEqual(len(config[KEYS_CONFIG_KEY]['openai']['items']),2)
         self.assertEqual(config[KEYS_CONFIG_KEY]['openai']['items'][0]['encrypted'],encrypted)
     def test_external_key_edits_are_not_overwritten_by_stale_settings_page(self):
-        page=ClientSettingsPage(self.context);self.addCleanup(page.widget.deleteLater)
+        page=self.settings_page()
         page.editors['openai'].add_key('synthetic-openai-new','我的新Key')
         config=self.context.load_config()
         encrypted=protect_key('synthetic-concurrent-change')
@@ -113,15 +118,15 @@ class KeyListUITests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'其他窗口修改'):page.update_config(config)
         self.assertEqual(config[KEYS_CONFIG_KEY]['openai'],encrypted)
     def test_settings_total_and_provider_count_follow_add_remove(self):
-        page=ClientSettingsPage(self.context);self.addCleanup(page.widget.deleteLater)
+        page=self.settings_page()
         one=page.editors['openai'].add_key('synthetic-one-1111','一')
         page.editors['groq'].add_key('synthetic-groq-2222','二')
-        self.assertIn('共保存 2 个',page.total_keys.text())
+        self.assertIn('共保存 2 个',page.count.text())
         self.assertIn('1 个 Key',page.service.itemText(page.service.findData('openai')))
         page.editors['openai'].remove_keys([one])
-        self.assertIn('共保存 1 个',page.total_keys.text())
+        self.assertIn('共保存 1 个',page.count.text())
     def test_apply_then_continue_editing_same_window_is_not_mistaken_for_external_change(self):
-        page=ClientSettingsPage(self.context);self.addCleanup(page.widget.deleteLater)
+        page=self.settings_page()
         editor=page.editors['openai'];editor.add_key('synthetic-first-1111','一')
         config=self.context.load_config();page.update_config(config)
         editor.add_key('synthetic-second-2222','二');page.update_config(config)

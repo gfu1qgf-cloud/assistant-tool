@@ -7,6 +7,7 @@ from typing import Callable, Dict, Optional
 
 from model.GoogleDriveDownloader import DownloadError, parse_drive_link
 from model.GoogleDriveHelper import load_drive_service
+from model.TaskIdentity import DEFAULT_CREATOR_LOCATION, task_sheet_creator
 from model.GoogleSheetsHelper import (
     config_str,
     extract_link_text,
@@ -168,13 +169,9 @@ def check_oral_video_durations(
     if not spreadsheet_id:
         raise ValueError("未配置有效的任务提交表格链接")
 
-    creator = config_str(
-        config,
-        "task_submission_creator",
-        config_str(config, "review_sheet_submitter"),
-    )
+    creator = task_sheet_creator(config)
     if not creator:
-        raise ValueError("未配置任务制作人，请先在程序设置中填写")
+        raise ValueError(f"未设置任务制作人，请填写「{DEFAULT_CREATOR_LOCATION}」或任务表专用制作人。")
 
     sheets_factory = sheets_service_factory or load_sheets_service
     drive_factory = drive_service_factory or load_drive_service

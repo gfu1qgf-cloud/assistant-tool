@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .download import DownloadCanceled, download_facebook_video
 from .engine import AnalysisCanceled, add_overview_frames, detect_cuts, render_contact_sheets
-from .task_cache import cache_directory, cached_sheets, reference_key, remember_sheets
+from .task_cache import cache_directory, cached_sheets, extract_reference_links, reference_key, reference_file_prefix, remember_sheets
 from model.BackgroundTasks import BackgroundTaskCanceled
 
 
@@ -28,13 +28,11 @@ class BatchJob:
 
 
 def unique_jobs(targets):
-    """Include every Facebook link of every selected task, without duplicate work."""
-    from .task_cache import extract_facebook_references
-
+    """Include every supported reference link without duplicate work."""
     jobs = []
     seen = set()
     for target in targets:
-        for url in extract_facebook_references(getattr(target["task"], "task_reference_link", "")):
+        for url in extract_reference_links(getattr(target["task"], "task_reference_link", "")):
             key = (str(Path(target["target_dir"]).resolve()).casefold(), reference_key(url))
             if key not in seen:
                 seen.add(key)
@@ -69,7 +67,7 @@ def run_reference_job(payload, context):
             context.report("生成大图中", 75)
             sheets = render_contact_sheets(
                 video, duration, cuts, job.folder, title=f"{title}_{identifier}",
-                separate=separate,filename_prefix='FB_'+reference_key(job.url),
+                separate=separate,filename_prefix=reference_file_prefix(job.url),
                 progress=lambda percent: context.report("生成大图中", 75 + int(percent * .24)),
                 canceled=context.is_canceled,
             )
@@ -101,7 +99,7 @@ def run_batch(jobs, *, browser="", profile="", sensitivity=5, min_scene_seconds=
         except (BackgroundTaskCanceled, DownloadCanceled, AnalysisCanceled):
             break
         except Exception as exc:
-            logger.exception('任务 %s 的 Facebook 参考大图生成失败', job.label)
+            logger.exception('任务 %s 的参考大图生成失败', job.label)
             status = f'失败：{type(exc).__name__}: {exc}'
         outcomes.append(status)
         progress(index, status)

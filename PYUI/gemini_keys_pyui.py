@@ -1,6 +1,7 @@
 """Main application's shared Gemini credential editor."""
 import time
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.GeminiKeyManager import GeminiKeyManager, KEYS_CONFIG_KEY, STATUSES_CONFIG_KEY, key_id, normalize_keys
 from model.GeminiKeyRecovery import read_backup_keys
 from app_paths import APP_ROOT
@@ -11,7 +12,7 @@ class GeminiKeysEditor(QtWidgets.QWidget):
         super().__init__(parent)
         self.manager = GeminiKeyManager(config or {}, self)
         layout = QtWidgets.QVBoxLayout(self)
-        note = QtWidgets.QLabel("主程序统一管理，所有插件共用。调用结果自动记录；冷却期间跳过失败 Key。")
+        note = WrappedHint("主程序统一管理，所有插件共用。调用结果自动记录；冷却期间跳过失败 Key。")
         note.setWordWrap(True)
         layout.addWidget(note)
         row = QtWidgets.QHBoxLayout()
@@ -25,7 +26,7 @@ class GeminiKeysEditor(QtWidgets.QWidget):
         self.key_list = QtWidgets.QListWidget(self)
         self.key_list.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
         layout.addWidget(self.key_list, 1)
-        self.status_label = QtWidgets.QLabel(self)
+        self.status_label = WrappedHint(self)
         self.status_label.setWordWrap(True)
         self.status_label.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.status_label)

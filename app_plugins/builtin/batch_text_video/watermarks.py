@@ -2,6 +2,7 @@
 import copy
 import math
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .components import new_text_component
 
 
@@ -209,7 +210,7 @@ class WatermarkProperties(QtWidgets.QWidget):
             spin.valueChanged.connect(lambda _value, field=key: self._position_changed(field))
             position.addRow(label, spin)
             self.insets[key] = spin
-        self.canvas_label = QtWidgets.QLabel()
+        self.canvas_label = WrappedHint()
         self.canvas_label.setWordWrap(True)
         self.canvas_label.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         position.addRow(self.canvas_label)
@@ -220,7 +221,7 @@ class WatermarkProperties(QtWidgets.QWidget):
         self.apply_positions_button = QtWidgets.QPushButton("将贴边与内缩设置应用到四角")
         self.apply_positions_button.clicked.connect(self._apply_positions)
         position_layout.addWidget(self.apply_positions_button)
-        hint = QtWidgets.QLabel("0 = 可见水印贴边；底色、描边和阴影也计入边界。")
+        hint = WrappedHint("0 = 可见水印贴边；底色、描边和阴影也计入边界。")
         hint.setWordWrap(True)
         hint.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         position_layout.addWidget(hint)

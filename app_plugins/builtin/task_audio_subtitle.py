@@ -13,6 +13,7 @@ from model.BackgroundTasks import BackgroundTaskResultError, directory_resource
 from model.ConfigTransactions import read_api_statuses
 
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 from app_plugins.api import (
     TASK_CONTEXT_MENU,
@@ -27,6 +28,7 @@ from model.ApiKeyHelper import (
     select_api_keys_for_attempt,
 )
 from model.AudioHelper import CreateAudio, CreateAudio3, CreateAudioLatest, CreateTTSAudio
+from model.SensitiveData import redact_sensitive_text
 from model.AudioSettings import audio_profile_voice_count, normalize_audio_settings
 from model.SpokenDateCheck import date_context_snapshot, normalize_language, review_task_dates
 from PYUI.main_setting_pyui import AudioProfileDialog
@@ -194,7 +196,7 @@ class TaskAudioSubtitleSettingsPage:
         subtitle_form.addRow("字幕块间隔：", self.gap_spinbox)
         subtitle_form.addRow("已有字幕：", self.overwrite_checkbox)
         defaults_layout.addWidget(subtitle_group)
-        hint = QtWidgets.QLabel(
+        hint = WrappedHint(
             "主界面的字幕控件仍可用于快速调整；“临时配置”只影响本次右键操作，"
             "不会修改这里的全局默认值。",
             defaults_tab,
@@ -231,7 +233,7 @@ class TaskAudioSubtitleSettingsPage:
         self.check_language.setChecked(True)
         self.check_dates.setChecked(True)
         self._load_languages([BASELINE_AUDIO_LANGUAGE])
-        check_hint = QtWidgets.QLabel(
+        check_hint = WrappedHint(
             "日期按明确的计划发布日期核对，没填则用当天。只做本地检查，不调用 AI，"
             "不把历史日期当成过期，也不擅自改动截止日期或任务表原文。", check_tab,
         )
@@ -263,7 +265,7 @@ class TaskAudioSubtitleSettingsPage:
             buttons.addWidget(button)
         buttons.addStretch(1)
         profiles_layout.addLayout(buttons)
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             "配置名称必须与任务表格中的语音参数一致。双击一项可以编辑。",
             profiles_tab,
         )
@@ -1013,7 +1015,7 @@ class TaskAudioSubtitlePlugin:
             config = self.context.load_config()
             serialized = [{**job, "target_dir": str(job["target_dir"]), "task": {
                 **{key: str(getattr(job["task"], key, "") or "") for key in
-                   ("task_name", "task_audio_text", "task_audio_type", "task_audio_voice_id")},
+                   ("task_id", "task_name", "task_audio_text", "task_audio_type", "task_audio_voice_id")},
                 **(date_context_snapshot(job["task"]) if options.get("check_script_dates") else {}),
             }}
                 for job in jobs]
@@ -1161,7 +1163,12 @@ class TaskAudioSubtitlePlugin:
 
     def _create_audio(self, task, result_file, progress):
         session = getattr(self.context, 'elevenlabs_binding', None)
-        session_args = {'api_session':session} if session else {}
+        session_args = {
+            'is_canceled': getattr(self, '_interrupted', lambda: False),
+            'raise_transport_failure': True,
+        }
+        if session:
+            session_args['api_session'] = session
         voice_id = str(getattr(task, "task_audio_voice_id", "") or "").strip()
         if voice_id:
             created = CreateAudioLatest(
@@ -1352,7 +1359,9 @@ class TaskAudioSubtitlePlugin:
                     stats["cancelled"] = total - index + 1
                     break
                 stats["failed"] += 1
-                failures.append(f"{label}：{type(error).__name__}: {error}")
+                task_id = str(getattr(task, "task_id", "") or index)[:48]
+                reason = " ".join(redact_sensitive_text(str(error)).split())
+                failures.append(f"任务 {task_id}：{reason or type(error).__name__}")
                 progress(failures[-1], logging.ERROR)
             finally:
                 if item_progress is not None:
@@ -1368,6 +1377,9 @@ class TaskAudioSubtitlePlugin:
             summary += f"、取消 {stats['cancelled']}"
         if stats["skipped_date_review"]:
             summary += f"；待核对日期 {stats['skipped_date_review']}（未生成）"
+        if failures:
+            first = failures[0]
+            summary += f"\n首个失败：{first[:180]}{'…' if len(first) > 180 else ''}"
         return {"summary": summary, "failures": failures, "date_warnings": date_warnings, "paths": paths, **stats}
 
 

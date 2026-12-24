@@ -39,6 +39,7 @@ class TaskFileDropController(QtCore.QObject):
         self.overlay = _RowDropHighlight(self.viewport)
         self.row = -1
         self.sources = ()
+        self.copy_requested = False
         self.project = self.tasks = self.position = None
         self.scroll = QtCore.QTimer(self)
         self.scroll.setInterval(90)
@@ -51,12 +52,14 @@ class TaskFileDropController(QtCore.QObject):
         table.model().layoutChanged.connect(self._refresh_position)
         table.verticalScrollBar().valueChanged.connect(self._refresh_position)
         table.verticalHeader().sectionResized.connect(self._refresh_position)
-        hint = "把本地文件拖到任务行：绿色高亮表示目标；松手后移入该任务目录。压缩包默认只解出文件，可在程序设置中保留文件夹结构。"
+        hint = ("把本地文件拖到任务行：默认移动，按住 Ctrl 松手则复制。"
+                "绿色高亮显示目标和操作。压缩包默认只解出文件，可在程序设置中保留文件夹结构。")
         table.setToolTip(hint)
         self.viewport.setToolTip(hint)
 
     def clear(self, *_args):
         self.sources = ()
+        self.copy_requested = False
         self.project = self.tasks = self.position = None
         if not is_qobject_deleted(self.scroll):
             self.scroll.stop()
@@ -96,7 +99,8 @@ class TaskFileDropController(QtCore.QObject):
         if visible.isEmpty():
             self.overlay.hide()
             return
-        self.overlay.label = f"移入任务 {self.tasks[row].task_id}"
+        action = "复制到" if self.copy_requested else "移入"
+        self.overlay.label = f"{action}任务 {self.tasks[row].task_id}"
         self.overlay.setGeometry(visible)
         self.overlay.show()
         self.overlay.raise_()
@@ -118,7 +122,7 @@ class TaskFileDropController(QtCore.QObject):
     @staticmethod
     def _accept(event):
         # Explorer must not delete the original itself. Only our background
-        # job moves it, after confirming the destination was safely written.
+        # job decides whether to move it, independent of this protocol action.
         event.setDropAction(QtCore.Qt.DropAction.CopyAction)
         event.accept()
 
@@ -141,13 +145,14 @@ class TaskFileDropController(QtCore.QObject):
             self.clear()
             event.ignore()
             return True
+        self.copy_requested = bool(event.modifiers() & QtCore.Qt.KeyboardModifier.ControlModifier)
         self.position = event.position().toPoint()
         self._refresh_position()
         if kind == QtCore.QEvent.Type.Drop:
             row = self.row
-            sources, project = self.sources, self.project
+            sources, project, copy_files = self.sources, self.project, self.copy_requested
             self.clear()
-            if row >= 0 and self._submit(row, project, sources):
+            if row >= 0 and self._submit(row, project, sources, copy_files=copy_files):
                 self._accept(event)
             else:
                 event.ignore()
@@ -159,29 +164,31 @@ class TaskFileDropController(QtCore.QObject):
             event.ignore()
         return True
 
-    def _submit(self, row, project, sources):
+    def _submit(self, row, project, sources, *, copy_files=False):
         task = self.window.task_list[row]
+        action = "复制" if copy_files else "移入"
         try:
             root = Path(project).resolve()
             target = task_drop_directory(root, task.task_type, task.task_id)
             keep_folders = self.window.load_config().get(KEEP_ARCHIVE_FOLDERS_KEY) is True
             parents = {Path(source).parent for source in sources}
             resources = {directory_tree_resource(target), *(directory_resource(parent) for parent in parents)}
-            signature = hashlib.sha256(json.dumps([str(target), sorted(sources)], ensure_ascii=False).encode()).hexdigest()
+            signature = hashlib.sha256(json.dumps(
+                [str(target), sorted(sources), copy_files], ensure_ascii=False).encode()).hexdigest()
             handle = self.window.background_tasks.submit(
-                owner="task_file_drop", title=f"移入文件 · 任务 {task.task_id}",
+                owner="task_file_drop", title=f"{action}文件 · 任务 {task.task_id}",
                 runner=run_task_file_drop,
                 payload={"project_root": str(root), "task_dir": str(target), "task_id": str(task.task_id),
                          "task_type": str(task.task_type), "sources": list(sources),
-                         "keep_archive_folders": keep_folders},
+                         "keep_archive_folders": keep_folders, "copy_files": copy_files},
                 kind="io", resources=resources, dedup_key=signature,
             )
         except (OSError, ValueError, RuntimeError) as error:
-            text = f"任务 {task.task_id}：未接收拖入文件，原件未移动。{error}"
+            text = f"任务 {task.task_id}：未接收拖入文件，原件未改动。{error}"
             self.window.appendLog(text)
-            self.window.showDesktopNotification("无法移入任务文件", text, critical=True)
+            self.window.showDesktopNotification(f"无法{action}任务文件", text, critical=True)
             return False
-        self.window.appendLog(f"准备移入 {len(sources)} 项 → 任务 {task.task_id}：{target}。进度见后台任务。")
+        self.window.appendLog(f"准备{action} {len(sources)} 项 → 任务 {task.task_id}：{target}。进度见后台任务。")
         if not handle.property("task_drop_result_connected"):
             handle.setProperty("task_drop_result_connected", True)
             handle.completed.connect(lambda result: self._completed(handle, project, result))

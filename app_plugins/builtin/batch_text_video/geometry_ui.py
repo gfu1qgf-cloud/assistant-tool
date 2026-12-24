@@ -1,6 +1,7 @@
 """Shared, ID-bound position editor; geometry remains in normalized percentages."""
 import copy
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .geometry_anchors import anchor, center, distance, distance_range
 from .layers import MAX_VISUAL_SIZE_PERCENT, normalize_layers
 from .property_pairs import FieldPair
@@ -29,14 +30,14 @@ class GeometryEditor(QtWidgets.QWidget):
         self.units.addItem('百分比 %', 'percent'); self.units.addItem('像素 px', 'pixels')
         self.units.setCurrentIndex(max(0, self.units.findData(unit)))
         self.units.currentIndexChanged.connect(self._unit_changed)
-        self.canvas_label = QtWidgets.QLabel()
+        self.canvas_label = WrappedHint()
         self.canvas_label.setWordWrap(True)
         self.canvas_label.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         unit_row = QtWidgets.QWidget(); unit_layout = QtWidgets.QHBoxLayout(unit_row)
         unit_layout.setContentsMargins(0,0,0,0)
         unit_layout.addWidget(self.units); unit_layout.addWidget(self.canvas_label,1)
         form.addRow('单位', unit_row)
-        self.face_status = QtWidgets.QLabel(); self.face_status.setWordWrap(True)
+        self.face_status = WrappedHint(); self.face_status.setWordWrap(True)
         self.face_status.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         self.face_status.hide(); form.addRow(self.face_status)
         self.units.setToolTip('人脸定位：首帧人脸中心作为位置基准；X/Y是相对画布中心的偏移，0居中，宽高仍为百分比。')

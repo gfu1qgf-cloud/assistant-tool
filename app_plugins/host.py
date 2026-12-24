@@ -15,11 +15,25 @@ from app_plugins.api import (
     PluginSettingsPage,
     PluginTabPage,
 )
+from app_plugins.menu_usage import PluginMenuUsage, arrange_menu
 
 
 PLUGIN_MAIN_WIDGET_ORDER_CONFIG_KEY = "plugin_main_widget_order"
 PLUGIN_MAIN_WIDGET_MIME = "application/x-lzx-plugin-main-widget"
 PLUGIN_ENABLED_CONFIG_KEY = "plugin_enabled"
+
+
+def _menu_heat_icon(rank):
+    colors = ("#eb6538", "#d69b24", "#218e78", "#517cd7")
+    pixmap = QtGui.QPixmap(16, 16)
+    pixmap.fill(QtCore.Qt.GlobalColor.transparent)
+    painter = QtGui.QPainter(pixmap)
+    painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+    painter.setPen(QtGui.QPen(QtGui.QColor(colors[rank - 1]).darker(135), 1))
+    painter.setBrush(QtGui.QColor(colors[rank - 1]))
+    painter.drawEllipse(QtCore.QRectF(3.5, 3.5, 9, 9))
+    painter.end()
+    return QtGui.QIcon(pixmap)
 
 
 def developer_reload_available():
@@ -329,6 +343,11 @@ class PluginContext:
     def load_config(self):
         return self._host.main_window.load_config()
 
+    def request_ai_provider_config(self, provider=None):
+        """Read a snapshot of the shared AI credential configuration for a worker."""
+        from model.AIProviderKeys import provider_config_snapshot
+        return provider_config_snapshot(self.load_config(), provider)
+
     @property
     def storage(self):
         """Relative-name data namespace; host creates files and connections."""
@@ -359,6 +378,17 @@ class PluginContext:
     def open_gemini_key_manager(self):
         return self._host.main_window.openGeminiKeyManager()
 
+    def open_ai_service_keys(self, provider, *, parent=None):
+        """Focus the host key page without opening a second editor inside settings."""
+        widget = parent
+        while widget is not None:
+            focus = getattr(widget, "focus_ai_service_keys", None)
+            if callable(focus):
+                focus(provider)
+                return
+            widget = widget.parentWidget()
+        return self._host.main_window.openSettings(focus_ai_provider=provider)
+
     def open_google_account_manager(self, *, purpose_id=None):
         """Host-owned core account UI; plugins never own or copy Google tokens."""
         from PYUI.google_accounts_pyui import open_google_accounts
@@ -370,6 +400,29 @@ class PluginContext:
         from PYUI.google_accounts_pyui import open_google_authorization
         return open_google_authorization(parent, self.background_tasks, manager=self._google_account_manager(),
                                          authorization_id=self.plugin_id+'.'+purpose_id, account_id=account_id)
+
+    def open_google_account_selection(self, purpose_id, *, parent):
+        """Reuse the plugin's account picker for one purpose, without starting OAuth."""
+        from PYUI.google_plugin_accounts_pyui import GooglePluginAccountsPage
+
+        manager = self._google_account_manager()
+        key = self.plugin_id + '.' + purpose_id
+        entry = manager.registry.resolve(key)
+        if entry is None or entry.key != key or entry.owner != self.plugin_id or entry.definition.select_in_plugin:
+            raise ValueError('该用途没有可用的 Google 账号分配。')
+        dialog = QtWidgets.QDialog(parent)
+        dialog.setWindowTitle(entry.definition.title)
+        dialog.resize(615, 200)
+        layout = QtWidgets.QVBoxLayout(dialog)
+        layout.addWidget(GooglePluginAccountsPage(
+            dialog, manager=manager, tasks=self.background_tasks, entries=(entry,)))
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Close, dialog)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
 
     @property
     def ai_client(self):
@@ -541,6 +594,10 @@ class PluginHost:
         self._main_widget_order = []
         self._main_widget_layout = None
         self._main_actions = {}
+        self._main_menu_layout = []
+        self._main_menu_needs_ranking = False
+        self._main_menu_day = None
+        self._heat_icons = {}
         self._tool_actions = {}
         self._tools_separator = None
         self.menu = None
@@ -552,6 +609,12 @@ class PluginHost:
         from model.AppDataStorage import application_storage
         from model.ExternalResources import application_resources
         self.data_storage = application_storage()
+        self._menu_usage = PluginMenuUsage(self.data_storage.for_plugin("plugin_menu").file("usage.json"))
+        self._menu_usage_timer = QtCore.QTimer(main_window)
+        self._menu_usage_timer.setSingleShot(True)
+        self._menu_usage_timer.setInterval(750)
+        self._menu_usage_timer.timeout.connect(self._flush_menu_usage)
+        self._menu_usage_save_warned = False
         self.resource_storage = application_resources()
         from model.GoogleAuthorizationRegistry import GoogleAuthorizationRegistry
         self.google_authorizations = GoogleAuthorizationRegistry(
@@ -865,6 +928,7 @@ class PluginHost:
         if self.menu is None:
             self.menu = menu_bar.addMenu("插件")
             self.menu.setObjectName("plugins_menu")
+            self.menu.aboutToShow.connect(self._prepare_main_menu)
         self._rebuild_main_menu()
         return self.menu
 
@@ -986,39 +1050,98 @@ class PluginHost:
     def _rebuild_main_menu(self):
         if self.menu is None:
             return
-        self.menu.clear()
-        self._main_actions.clear()
+        # Reuse the registered QActions so check state, updates and development
+        # reload continue to address the same command regardless of position.
+        for action in self.menu.actions():
+            self.menu.removeAction(action)
+        for obj in reversed(self._main_menu_layout):
+            obj.deleteLater()
+        self._main_menu_layout.clear()
+        entries = self._sorted_commands(MAIN_MENU)
+        valid = {full_id for full_id, _, _ in entries}
+        for full_id in self._main_actions.keys() - valid:
+            self._main_actions.pop(full_id).deleteLater()
         manager = self.menu.addAction("插件管理…")
+        self._main_menu_layout.append(manager)
         manager.setObjectName("plugin_manager_action")
         manager.setToolTip("选择插件启用状态；保存后重启生效，保留原有配置和数据")
         manager.triggered.connect(lambda _checked=False: self.open_manager())
-        self.menu.addSeparator()
-        submenus = {}
-        for full_id, plugin_id, command in self._sorted_commands(MAIN_MENU):
+        self._main_menu_layout.append(self.menu.addSeparator())
+        groups = {}
+        for full_id, _, command in entries:
             submenu_title = str(command.submenu or "").strip()
-            target_menu = self.menu
-            if submenu_title:
-                target_menu = submenus.get(submenu_title)
-                if target_menu is None:
-                    target_menu = self.menu.addMenu(submenu_title)
-                    target_menu.setObjectName(
-                        "plugin_main_submenu_" + "_".join(submenu_title.split())
-                    )
-                    submenus[submenu_title] = target_menu
-            action = target_menu.addAction(command.title)
-            action.setObjectName(full_id.replace(".", "_"))
-            action.setToolTip(command.tooltip)
-            action.setCheckable(bool(command.checkable))
-            if command.checkable:
-                checked = command.checked() if callable(command.checked) else command.checked
-                action.setChecked(bool(checked))
-            action.triggered.connect(
-                lambda checked=False, fid=full_id: self.invoke(fid, (), checked)
-            )
-            self._main_actions[full_id] = action
-        if not self._main_actions:
+            group = ("submenu", submenu_title) if submenu_title else ("command", full_id)
+            groups.setdefault(group, []).append(full_id)
+            action = self._main_actions.get(full_id)
+            if action is None:
+                action = QtGui.QAction(command.title, self.menu)
+                action.setObjectName(full_id.replace(".", "_"))
+                action.setToolTip(command.tooltip)
+                action.setCheckable(bool(command.checkable))
+                if command.checkable:
+                    checked = command.checked() if callable(command.checked) else command.checked
+                    action.setChecked(bool(checked))
+                action.setIconVisibleInMenu(True)
+                action.triggered.connect(
+                    lambda checked=False, fid=full_id: self.invoke(fid, (), checked, menu_use=True)
+                )
+                self._main_actions[full_id] = action
+            action.setIcon(QtGui.QIcon())
+        if not groups:
             empty = self.menu.addAction("暂无可用插件")
+            self._main_menu_layout.append(empty)
             empty.setEnabled(False)
+        else:
+            primary, secondary, hot = arrange_menu(groups, self._menu_usage)
+            self._add_main_menu_groups(self.menu, groups, primary, hot)
+            if secondary:
+                self._main_menu_layout.append(self.menu.addSeparator())
+                more = self.menu.addMenu("更多插件")
+                more.setObjectName("plugin_more_commands")
+                self._main_menu_layout.append(more)
+                self._add_main_menu_groups(more, groups, secondary)
+                all_plugins = self.menu.addMenu("全部插件")
+                all_plugins.setObjectName("plugin_all_commands")
+                self._main_menu_layout.append(all_plugins)
+                self._add_main_menu_groups(all_plugins, groups, groups)
+        self._main_menu_needs_ranking = False
+        self._main_menu_day = self._menu_usage.day()
+
+    def _add_main_menu_groups(self, target, groups, ordered, hot=None):
+        for group in ordered:
+            kind, name = group
+            display = target
+            if kind == "submenu":
+                display = target.addMenu(name)
+                display.setObjectName("plugin_main_submenu_" + "_".join(name.split()))
+                self._main_menu_layout.append(display)
+                marker = display.menuAction()
+            else:
+                marker = self._main_actions[name]
+            if hot and group in hot:
+                rank = hot[group]
+                if rank not in self._heat_icons:
+                    self._heat_icons[rank] = _menu_heat_icon(rank)
+                marker.setIcon(self._heat_icons[rank])
+            for full_id in groups[group]:
+                display.addAction(self._main_actions[full_id])
+
+    def _prepare_main_menu(self):
+        if self._main_menu_needs_ranking or self._main_menu_day != self._menu_usage.day():
+            self._rebuild_main_menu()
+
+    def _record_menu_usage(self, full_id):
+        if self._menu_usage.record(full_id):
+            self._main_menu_needs_ranking = True
+            self._menu_usage_timer.start()
+
+    def _flush_menu_usage(self):
+        try:
+            self._menu_usage.flush()
+        except (OSError, RuntimeError, ValueError):
+            if not self._menu_usage_save_warned:
+                self._menu_usage_save_warned = True
+                self.main_window.appendLog("[插件菜单] 本次使用排行未能保存；插件仍可使用。", end="")
 
     def _rebuild_tools_menu(self):
         if self.tools_menu is None:
@@ -1046,9 +1169,27 @@ class PluginHost:
                 checked = command.checked() if callable(command.checked) else command.checked
                 action.setChecked(bool(checked))
             action.triggered.connect(
-                lambda checked=False, fid=full_id: self.invoke(fid, (), checked)
+                lambda checked=False, fid=full_id: self.invoke(fid, (), checked, menu_use=True)
             )
             self._tool_actions[full_id] = action
+
+    def feature_search_actions(self):
+        """Expose the live menu actions so search respects their enabled state."""
+        self._menu_usage.load()
+        today = self._menu_usage.day()
+        seen = set()
+        for location, menu_name, actions in (
+            (MAIN_MENU, "插件", self._main_actions),
+            (TOOLS_MENU, "工具", self._tool_actions),
+        ):
+            for full_id, plugin_id, command in self._sorted_commands(location):
+                action = actions.get(full_id)
+                if full_id in seen or action is None or not action.isVisible():
+                    continue
+                seen.add(full_id)
+                plugin_name = getattr(self._plugins[plugin_id], "display_name", plugin_id)
+                group = command.submenu or plugin_name
+                yield full_id, action, f"{menu_name} › {group}", self._menu_usage.score(full_id, today)
 
     def populate_task_context_menu(self, menu, rows):
         actions = []
@@ -1083,6 +1224,7 @@ class PluginHost:
                 submenus[submenu_key] = target_menu
             action = target_menu.addAction(command.title)
             action.setObjectName(full_id.replace(".", "_"))
+            action.setProperty("plugin_command_id", full_id)
             action.setToolTip(command.tooltip)
             if command.enabled is not None:
                 try:
@@ -1104,7 +1246,7 @@ class PluginHost:
             actions.append(action)
         return actions
 
-    def invoke(self, full_id, rows=(), checked=None):
+    def invoke(self, full_id, rows=(), checked=None, *, menu_use=False):
         entry = self._commands.get(full_id)
         if entry is None:
             return None
@@ -1114,8 +1256,9 @@ class PluginHost:
             return None
         try:
             if command.checkable:
-                return command.callback(tuple(rows or ()), bool(checked))
-            return command.callback(tuple(rows or ()))
+                result = command.callback(tuple(rows or ()), bool(checked))
+            else:
+                result = command.callback(tuple(rows or ()))
         except Exception as error:
             self._report_error(plugin_id, command.title, error)
             QtWidgets.QMessageBox.critical(
@@ -1124,6 +1267,9 @@ class PluginHost:
                 f"{command.title} 执行失败：{error}\n\n详细信息已写入程序日志。",
             )
             return None
+        if menu_use and result is not False and MAIN_MENU in command.locations:
+            self._record_menu_usage(full_id)
+        return result
 
     def update_command(
         self,
@@ -1135,19 +1281,19 @@ class PluginHost:
         checked=None,
     ):
         full_id = f"{plugin_id}.{command_id}"
-        action = self._main_actions.get(full_id) or self._tool_actions.get(full_id)
-        if action is None:
-            return
-        if title is not None:
-            action.setText(str(title))
-        if tooltip is not None:
-            action.setToolTip(str(tooltip))
-        if enabled is not None:
-            action.setEnabled(bool(enabled))
-        if checked is not None and action.isCheckable():
-            action.blockSignals(True)
-            action.setChecked(bool(checked))
-            action.blockSignals(False)
+        for action in (self._main_actions.get(full_id), self._tool_actions.get(full_id)):
+            if action is None:
+                continue
+            if title is not None:
+                action.setText(str(title))
+            if tooltip is not None:
+                action.setToolTip(str(tooltip))
+            if enabled is not None:
+                action.setEnabled(bool(enabled))
+            if checked is not None and action.isCheckable():
+                blocker = QtCore.QSignalBlocker(action)
+                action.setChecked(bool(checked))
+                del blocker
 
     def create_settings_pages(self, dialog, tab_widget):
         controllers = []
@@ -1307,6 +1453,8 @@ class PluginHost:
             except Exception as error:
                 self._report_error(plugin_id, "停止", error)
                 return False
+        self._menu_usage_timer.stop()
+        self._flush_menu_usage()
         if self._background_tasks is not None:
             return self._background_tasks.shutdown()
         return True

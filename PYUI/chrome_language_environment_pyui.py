@@ -1,5 +1,6 @@
 """Language configuration generator attached to the existing Chrome launcher."""
 from qt_compat import QtCore, QtGui, QtWidgets, Qt
+from PYUI.wrapped_hint import WrappedHint
 from model.ChromeLanguageEnvironment import ChromeLanguageEnvironmentStore, LANGUAGE_PRESETS
 
 
@@ -13,7 +14,7 @@ class ChromeLanguageEnvironmentPanel(QtWidgets.QWidget):
         title = QtWidgets.QLabel("独立的外语浏览环境", self)
         title.setStyleSheet("font-size:16px;font-weight:600;")
         layout.addWidget(title)
-        hint = QtWidgets.QLabel(
+        hint = WrappedHint(
             "默认使用英文界面、英文网页偏好与英文拼写检查；不继承原浏览器的中文配置、"
             "扩展或登录状态。新环境中的登录状态会保留，之后可直接继续使用。", self)
         hint.setWordWrap(True)
@@ -24,7 +25,7 @@ class ChromeLanguageEnvironmentPanel(QtWidgets.QWidget):
         self.list_widget.customContextMenuRequested.connect(self.context_menu)
         self.list_widget.itemDoubleClicked.connect(lambda _item: self.open_selected())
         layout.addWidget(self.list_widget, 1)
-        self.details = QtWidgets.QLabel(self)
+        self.details = WrappedHint(self)
         self.details.setWordWrap(True)
         self.details.setTextInteractionFlags(Qt.TextSelectableByMouse)
         layout.addWidget(self.details)
@@ -46,10 +47,10 @@ class ChromeLanguageEnvironmentPanel(QtWidgets.QWidget):
         actions.addWidget(self.more_button)
         actions.addWidget(self.open_button)
         layout.addLayout(actions)
-        self.status = QtWidgets.QLabel(self)
+        self.status = WrappedHint(self)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             "此环境不启用 Chrome 配置同步，防止账号同步带回中文设置。网站账号自身的语言"
             "设置和组织策略仍可能优先生效；不改变系统键盘、地区、时区或 IP。"
             "生成器只初始化新环境，不会覆盖已使用环境的 Cookie 或浏览器设置。", self)
@@ -116,12 +117,12 @@ class ChromeLanguageEnvironmentPanel(QtWidgets.QWidget):
         form.addRow("环境名称：", name)
         form.addRow("浏览器 / 网页语言：", language)
         layout.addLayout(form)
-        explanation = QtWidgets.QLabel(
+        explanation = WrappedHint(
             "配置由程序保存，无需手动选文件。只创建语言环境，不自动申请账号，"
             "也不复制其他浏览器的密码、Cookie 或中文设置。", dialog)
         explanation.setWordWrap(True)
         layout.addWidget(explanation)
-        error_label = QtWidgets.QLabel(dialog)
+        error_label = WrappedHint(dialog)
         error_label.setWordWrap(True)
         error_label.setStyleSheet("color:#b23a3a;")
         layout.addWidget(error_label)

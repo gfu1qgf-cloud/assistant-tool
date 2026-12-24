@@ -2,6 +2,7 @@
 from pathlib import Path
 from uuid import uuid4
 from qt_compat import QtCore,QtGui,QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.BackgroundTasks import BackgroundTaskManager,directory_resource
 from model import FirefoxContainers as service
 
@@ -18,7 +19,7 @@ class FirefoxContainersPanel(QtWidgets.QWidget):
         self._profiles=[];self._state=None;self._next_inspect=None;self._job='';self._receipt=None
         self._key=uuid4().hex
         layout=QtWidgets.QVBoxLayout(self)
-        note=QtWidgets.QLabel('无扩展批量创建 · 先选中一个Firefox Profile。只修改它的容器定义，不改登录数据。写入时目标Profile必须退出，其他Profile可以继续使用。',self)
+        note=WrappedHint('无扩展批量创建 · 先选中一个Firefox Profile。只修改它的容器定义，不改登录数据。写入时目标Profile必须退出，其他Profile可以继续使用。',self)
         note.setWordWrap(True);layout.addWidget(note)
         toolbar=QtWidgets.QHBoxLayout()
         self.refresh_button=QtWidgets.QPushButton('刷新Profile列表',self)
@@ -67,9 +68,9 @@ class FirefoxContainersPanel(QtWidgets.QWidget):
         self.preview.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.preview.horizontalHeader().setSectionResizeMode(1,QtWidgets.QHeaderView.ResizeMode.Stretch)
         layout.addWidget(self.preview,3)
-        self.status=QtWidgets.QLabel('打开此页后读取Profile列表；不会自动创建容器。',self);self.status.setWordWrap(True)
+        self.status=WrappedHint('打开此页后读取Profile列表；不会自动创建容器。',self);self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        self.result=QtWidgets.QLabel(self);self.result.setWordWrap(True);layout.addWidget(self.result)
+        self.result=WrappedHint(self);self.result.setWordWrap(True);layout.addWidget(self.result)
         self.create_button.clicked.connect(self.create)
         for widget,signal in ((self.mode,'currentIndexChanged'),(self.prefix,'textChanged'),(self.start,'valueChanged'),
                               (self.count,'valueChanged'),(self.digits,'valueChanged'),(self.names,'textChanged'),

@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from difflib import SequenceMatcher
+from .subtitle_choices import choices_for_clip, word_sections
 
 
 def _number(value, default=0.0):
@@ -245,7 +246,7 @@ def _aligned_text(clip, start, end):
     ).strip()
 
 
-def _script_word_range(clip, start, end):
+def _script_word_range(clip, start, end, *, exact=False):
     indices = []
     for word in clip.get("word_timeline", []) or []:
         if (
@@ -258,7 +259,11 @@ def _script_word_range(clip, start, end):
             except (TypeError, ValueError):
                 continue
     if indices:
+        if exact and sorted(set(indices)) != list(range(min(indices), max(indices) + 1)):
+            return None, None
         return min(indices), max(indices)
+    if exact:
+        return None, None
     try:
         clip_start = int(clip.get("script_word_start", -1))
         clip_end = int(clip.get("script_word_end", -1))
@@ -297,6 +302,7 @@ def _subtitle_block(clip, clip_index, segments, kind, start, end, text):
     script_word_start, script_word_end = _script_word_range(
         clip, start, end
     )
+    choice_first, choice_last = _script_word_range(clip, start, end, exact=True)
     return {
         "kind": kind,
         "clip_index": clip_index,
@@ -312,6 +318,8 @@ def _subtitle_block(clip, clip_index, segments, kind, start, end, text):
         "suggestion": suggestion,
         "script_word_start": script_word_start,
         "script_word_end": script_word_end,
+        "choice_first": choice_first,
+        "choice_last": choice_last,
     }
 
 
@@ -415,13 +423,20 @@ def build_subtitle_tracks(
                 recognized_blocks.append(block)
 
         aligned_words = list(clip.get("word_timeline", []) or [])
-        aligned_groups = _group_subtitle_words(
-            aligned_words,
-            "raw",
-            max_words=max_words,
-            max_chars=max_chars,
-            split_on_line=True,
-        )
+        choices = choices_for_clip(clip)
+        aligned_groups = []
+        for unchanged, choice in word_sections(aligned_words, choices, "script_word_index"):
+            if choice is not None:
+                block = _subtitle_block(clip, clip_index, segments, "aligned",
+                                        choice["start"], choice["end"], choice["text"])
+                if block:
+                    block.update(choice_first=choice["first"], choice_last=choice["last"],
+                                 subtitle_choice=True, display_text="✓ " + choice["text"],
+                                 suggestion="这段成品字幕已采用识别文字，可在右侧恢复任务原文。")
+                    aligned_blocks.append(block)
+            else:
+                aligned_groups.extend(_group_subtitle_words(
+                    unchanged, "raw", max_words=max_words, max_chars=max_chars, split_on_line=True))
         for group in aligned_groups:
             start = _number(group[0].get("start"))
             end = max(start + 0.04, _number(group[-1].get("end"), start))
@@ -438,8 +453,14 @@ def build_subtitle_tracks(
                 text,
             )
             if block:
+                indices = [item.get("script_word_index") for item in group]
+                mapped = [index for index in indices if type(index) is int]
+                if mapped and len(mapped) == len(indices) and mapped == list(range(mapped[0], mapped[-1] + 1)):
+                    block.update(choice_first=mapped[0], choice_last=mapped[-1])
+                else:
+                    block.update(choice_first=None, choice_last=None)
                 aligned_blocks.append(block)
-        if not aligned_groups:
+        if not aligned_groups and not choices:
             cues = clip.get("cues", []) or []
             if not cues and str(clip.get("expected_text") or "").strip():
                 cues = [{
@@ -520,6 +541,7 @@ def build_subtitle_tracks(
     # The model track is recognition evidence, not an export preview. A user
     # caption-gap setting (especially 0 = contiguous captions) must not extend
     # its measured word times across seconds of silence or another source.
+    aligned_blocks.sort(key=lambda block: block["timeline_start"])
     _apply_track_gap(aligned_blocks, block_gap_ms)
     return recognized_blocks, aligned_blocks
 

@@ -1,6 +1,7 @@
 """Modeless, cancellable inventory; balances are fresh observations only."""
 import time
 from qt_compat import QtCore,QtGui,QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 
 class CreditScanDialog(QtWidgets.QDialog):
@@ -14,7 +15,7 @@ class CreditScanDialog(QtWidgets.QDialog):
         self.stop.clicked.connect(lambda:owner.send('stop_credit_scan'));bar.addWidget(self.stop)
         self.funded=QtWidgets.QCheckBox('只看有积分（≥10分）',self);self.funded.toggled.connect(self.render);bar.addWidget(self.funded)
         bar.addStretch();layout.addLayout(bar)
-        self.note=QtWidgets.QLabel(self);self.note.setWordWrap(True);layout.addWidget(self.note)
+        self.note=WrappedHint(self);self.note.setWordWrap(True);layout.addWidget(self.note)
         self.table=QtWidgets.QTableWidget(0,5,self)
         self.table.setHorizontalHeaderLabels(['浏览器配置','账号','最新积分','状态','说明'])
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)

@@ -4,6 +4,7 @@ from time import monotonic
 from uuid import uuid4
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.DriveCloudFiles import NativeCloud
 from model.DriveSyncWorker import launch, read, settings, worker_running
 from model.DriveVideoSync import DEFAULT_SUFFIXES, PURPOSE, parse_folder, root_stamp, suffixes
@@ -77,7 +78,7 @@ class CloudSyncDialog(QtWidgets.QDialog):
 
     @staticmethod
     def label(text):
-        label = QtWidgets.QLabel(text)
+        label = WrappedHint(text)
         label.setWordWrap(True)
         label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         return label
@@ -146,7 +147,7 @@ class CloudSyncDialog(QtWidgets.QDialog):
                     and Path(self.saved.get('root', '')) == root)
             running = worker_running()
             if (not same or not self.saved.get('enabled')) and running:
-                raise ValueError('请先点击停止后台，等它退出后再修改同步位置或重新启动。')
+                raise ValueError('同步后台已经运行。若由另一套配置启动，请切回那套配置停止后台，再修改同步位置或重新启动。')
             native = NativeCloud()
             stamp = root_stamp(root, empty=not same)
             native.validate_volume(root)
@@ -158,7 +159,9 @@ class CloudSyncDialog(QtWidgets.QDialog):
             settings(value, self.store.storage)
             self.write(value)
             if not running:
-                self.child = launch(self.store.storage.root)
+                storage = self.store.storage
+                marker = getattr(storage.guard, 'marker', None)
+                self.child = launch(storage.root, marker['storage_id'] if marker else None)
                 self.start_deadline = monotonic()+8
             self.messages.clear()
             self.refresh_status()

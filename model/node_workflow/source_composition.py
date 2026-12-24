@@ -123,7 +123,7 @@ class SourceBuilder:
         return SourceStage(prefix+'v', audio, {**copy.deepcopy(stage.info), 'duration': duration, 'audio': bool(audio)})
 
 
-def composition_command(video, ffmpeg, ffprobe, chain, target, context, encoding=None, *, include_audio=True):
+def composition_command(video, ffmpeg, ffprobe, chain, target, context, encoding=None, *, include_audio=True, nvenc=False):
     builder = SourceBuilder(context, Path(target).parent, ffprobe)
     stage = builder.build(video, need_audio=include_audio)
     command = [ffmpeg, '-n', '-nostdin', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1'] + builder.command
@@ -133,7 +133,7 @@ def composition_command(video, ffmpeg, ffprobe, chain, target, context, encoding
     script = Path(target).parent / 'filters.txt'
     data_file(script).write_text_direct(';\n'.join(builder.filters), encoding='utf-8')
     command += ['-filter_complex_threads', '2', '-/filter_complex', str(script), '-map', '[final]', '-threads', '2']
-    video_args = video_encoder_args(encoding)
+    video_args = video_encoder_args(encoding, nvenc=nvenc)
     spec = stage.info['video']
     if spec['width'] % 2 or spec['height'] % 2:
         video_args[video_args.index('-pix_fmt')+1] = 'yuv444p'

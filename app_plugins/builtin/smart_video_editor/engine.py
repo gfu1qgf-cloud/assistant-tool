@@ -17,11 +17,14 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import traceback
 import unicodedata
 from collections import Counter
+from contextlib import ExitStack, redirect_stderr
+from io import StringIO
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -35,7 +38,7 @@ SMART_VIDEO_PENDING_CONFIG_KEY = "smart_video_pending_reviews"
 SMART_VIDEO_EDITOR_REPORT_NAME = "智能剪辑审核.json"
 SMART_VIDEO_EDITOR_TEXT_REPORT_NAME = "智能剪辑问题报告.txt"
 BREATH_CUT_OUTPUT_FOLDER_NAME = "气口剪辑结果"
-SMART_VIDEO_ANALYSIS_CACHE_VERSION = 13
+SMART_VIDEO_ANALYSIS_CACHE_VERSION = 15
 VOICE_ACTIVITY_CACHE_VERSION = 1
 VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm", ".mts"}
 BREATH_DETECTION_MODES = (
@@ -285,11 +288,18 @@ def normalize_smart_video_editor_settings(value=None):
         source.get("auto_export_clean", True)
     )
     mode = source.get("export_mode")
-    result["export_mode"] = mode if mode in ("segments", "srt_only", "video_only") else "joined"
+    result["export_mode"] = mode if mode in ("segments", "srt_only", "video_only", "resolve") else "joined"
+    if "default_export_destination" in source:
+        result["default_export_destination"] = preferred_editor_export_mode(source)
     result["postprocess_enabled"] = bool(source.get("postprocess_enabled", False))
     result["postprocess_workflow"] = str(source.get("postprocess_workflow") or "").strip()
     result.update(normalize_seam_cover(source))
     return result
+
+
+def preferred_editor_export_mode(settings):
+    value = (settings or {}).get("default_export_destination")
+    return value if value in ("joined", "segments", "srt_only", "video_only", "resolve") else "resolve"
 
 
 def _safe_child_name(name, fallback):
@@ -600,18 +610,34 @@ def _edit_similarity(left, right):
         return 0.0
     if left == right:
         return 1.0
-    previous = list(range(len(right) + 1))
-    for left_index, left_character in enumerate(left, 1):
-        current = [left_index]
-        for right_index, right_character in enumerate(right, 1):
-            current.append(min(
-                previous[right_index] + 1,
-                current[right_index - 1] + 1,
-                previous[right_index - 1]
-                + (0 if left_character == right_character else 1),
-            ))
-        previous = current
-    return 1.0 - previous[-1] / max(len(left), len(right), 1)
+    pattern, text = (left, right) if len(left) <= len(right) else (right, left)
+
+    # Myers bit-vector edit distance. Each bit represents one position in
+    # the shorter string. The masks carry the changes in a column of the
+    # Levenshtein matrix without a nested Python loop over both strings.
+    character_masks = {}
+    bit = 1
+    for character in pattern:
+        character_masks[character] = character_masks.get(character, 0) | bit
+        bit <<= 1
+    pattern_mask = bit - 1
+    last_bit = bit >> 1
+    positive, negative = pattern_mask, 0
+    distance = len(pattern)
+    for character in text:
+        matches = character_masks.get(character, 0)
+        vertical = matches | negative
+        horizontal = (((matches & positive) + positive) ^ positive) | matches
+        increase = negative | ~(horizontal | positive)
+        decrease = positive & horizontal
+        distance += bool(increase & last_bit) - bool(decrease & last_bit)
+        # The low bit includes the cost of inserting at the start of the
+        # whole string. This is global distance, including both ends.
+        increase = (increase << 1) | 1
+        decrease <<= 1
+        positive = (decrease | ~(vertical | increase)) & pattern_mask
+        negative = vertical & increase & pattern_mask
+    return 1.0 - distance / len(text)
 
 
 def _diacritic_fold(value):
@@ -699,12 +725,29 @@ def _token_lcs_pairs(left, right):
     return pairs
 
 
-def _sequence_score(expected, observed):
+def _token_lcs_length(expected, observed, match_masks):
+    # Each set bit marks a column where the LCS row increases. Keep only
+    # those changes when the caller needs a score instead of the word pairs.
+    row = 0
+    for token in observed:
+        matches = match_masks.get(token)
+        if matches is None:
+            matches = 0
+            for index, expected_token in enumerate(expected):
+                if _token_equivalent(expected_token, token):
+                    matches |= 1 << index
+            match_masks[token] = matches
+        available = row | matches
+        row = available & ~(available - ((row << 1) | 1))
+    return row.bit_count()
+
+
+def _sequence_score(expected, observed, *, match_masks=None):
     """VideoKit-style tolerant word score with a compact-text fallback."""
     if not expected or not observed:
         return 0.0
-    pairs = _token_lcs_pairs(expected, observed)
-    matched = len(pairs)
+    # Neighboring windows share the same expected words and most observed tokens.
+    matched = _token_lcs_length(expected, observed, {} if match_masks is None else match_masks)
     precision = matched / max(1, len(observed))
     recall = matched / max(1, len(expected))
     word_f1 = (
@@ -728,10 +771,11 @@ def best_unit_window(expected_units, observed_units):
     if minimum > maximum:
         minimum = maximum
     best = {"start": 0, "end": min(len(observed), target), "score": -1.0}
+    match_masks = {}
     for length in range(minimum, maximum + 1):
         for start in range(0, len(observed) - length + 1):
             end = start + length
-            score = _sequence_score(expected, observed[start:end])
+            score = _sequence_score(expected, observed[start:end], match_masks=match_masks)
             length_penalty = abs(length - target) / max(target, length)
             score -= min(0.08, length_penalty * 0.08)
             if score > best["score"]:
@@ -887,13 +931,14 @@ def _record_window_candidates(records, target_text, limit=12):
             if minimum <= length <= maximum
         )
 
+    match_masks = {}
     for start in candidate_starts:
         for length in candidate_lengths:
             end = start + length
             if end > len(source):
                 continue
             candidate = source[start:end]
-            similarity = _sequence_score(target, candidate)
+            similarity = _sequence_score(target, candidate, match_masks=match_masks)
             length_ratio = min(len(candidate), target_length) / max(
                 len(candidate), target_length, 1
             )
@@ -1083,6 +1128,48 @@ def _content_order_is_complete(evidence):
     return bool(evidence) and not _content_order_review_indexes(evidence)
 
 
+def _resolve_repeated_order_evidence(evidence, assignments):
+    """Use surrounding speech to distinguish two strong matches of a repeated line."""
+    reliable_ranges = [
+        (item["start"], item["end"]) for item in evidence if item.get("reliable")
+    ]
+    starts = {start for start, _ in reliable_ranges}
+    ends = {end for _, end in reliable_ranges}
+    resolved = list(evidence)
+    for index, (item, assignment) in enumerate(zip(evidence, assignments)):
+        if item.get("reliable") or item.get("score", 0.0) < 0.90 or not assignment:
+            continue
+        start, end = assignment["start"], assignment["end"]
+        score = float(assignment["adjusted_score"])
+        if (
+            score < 0.90
+            or item["score"] - score > 0.035
+            or start - 1 not in ends
+            or end + 1 not in starts
+            or _overlap_size(start, end, reliable_ranges)
+        ):
+            continue
+        # The independent match points into an already located reading of the
+        # line. The alternative fits exactly between two independently located
+        # takes, including a selected replacement take if one is present.
+        original_length = item["end"] - item["start"] + 1
+        if not any(
+            _overlap_size(item["start"], item["end"], [(left, right)])
+            >= 0.65 * min(original_length, right - left + 1)
+            for left, right in reliable_ranges
+        ):
+            continue
+        resolved[index] = {
+            **item,
+            "reliable": True,
+            "start": start,
+            "end": end,
+            "score": round(score, 4),
+            "similarity": round(float(assignment["similarity"]), 4),
+        }
+    return resolved
+
+
 def _range_overlap_ratio(left, right):
     if not left.get("reliable") or not right.get("reliable"):
         return 0.0
@@ -1186,10 +1273,11 @@ def _restore_duplicate_candidate_state(clip):
 
 
 def _exclude_duplicate_candidate(clip, selected):
-    reason = (
-        f"与 {selected.get('file_name', '已选片段')} 属于同一组重复素材，"
-        "当前未选中，不会参与生成。"
-    )
+    name = selected.get("file_name", "已选片段")
+    if clip.get("manual_replacement_group"):
+        reason = f"已与 {name} 配为补录候选。当前保留另一版本。"
+    else:
+        reason = f"与 {name} 属于同一组重复素材，当前未选中，不会参与生成。"
     clip.update({
         "included": False,
         "duplicate_selected": False,
@@ -1202,7 +1290,7 @@ def _exclude_duplicate_candidate(clip, selected):
             "kind": "duplicate_clip_auto_excluded",
             "start": 0.0,
             "end": float(clip.get("original_duration") or 0.0),
-            "title": "重复片段候选（当前未选）",
+            "title": "补录候选（当前未选）" if clip.get("manual_replacement_group") else "重复片段候选（当前未选）",
             "detail": reason,
             "expected": selected.get("expected_text", ""),
             "recognized": clip.get("recognized_text", ""),
@@ -1210,7 +1298,26 @@ def _exclude_duplicate_candidate(clip, selected):
     })
 
 
-def _mark_duplicate_clips(clips, transcriptions, order_evidence):
+def _extended_duplicate_take(left, right, units, evidence):
+    """Identify a take that repeats the complete opening and fills a short tail."""
+    shorter, longer = sorted((left, right), key=lambda index: evidence[index]["end"])
+    head, full = evidence[shorter], evidence[longer]
+    extra = full["end"] - head["end"]
+    shared_length = head["end"] - head["start"] + 1
+    short_words, long_words = units[shorter], units[longer]
+    if (
+        head["start"] != full["start"]
+        or min(head.get("score", 0.0), full.get("score", 0.0)) < 0.88
+        or not 2 <= extra <= min(6, shared_length // 3)
+        or len(short_words) < 8
+        or not len(short_words) < len(long_words) <= len(short_words) + extra + 5
+        or _sequence_score(short_words, long_words[:len(short_words)]) < 0.90
+    ):
+        return None
+    return longer
+
+
+def _mark_duplicate_clips(clips, transcriptions, order_evidence, *, use_extended_match=None):
     """Exclude repeated takes only when file/audio/location evidence agrees."""
     count = len(clips)
     if count < 2:
@@ -1230,6 +1337,8 @@ def _mark_duplicate_clips(clips, transcriptions, order_evidence):
 
     stable_fingerprints = []
     normalized_paths = []
+    units = [text_units(item.get("text", "")) for item in transcriptions]
+    extended = set()
     for clip in clips:
         source = Path(clip.get("source") or "")
         normalized_paths.append(os.path.normcase(os.path.abspath(str(source))))
@@ -1239,13 +1348,13 @@ def _mark_duplicate_clips(clips, transcriptions, order_evidence):
             stable_fingerprints.append(None)
 
     for left in range(count):
-        left_units = text_units(transcriptions[left].get("text", ""))
+        left_units = units[left]
         left_duration = max(
             0.01, float(transcriptions[left].get("duration") or 0.0)
         )
         for right in range(left + 1, count):
             same_path = normalized_paths[left] == normalized_paths[right]
-            right_units = text_units(transcriptions[right].get("text", ""))
+            right_units = units[right]
             sequence_similarity = _sequence_score(left_units, right_units)
             transcript_similarity = max(
                 sequence_similarity,
@@ -1287,6 +1396,11 @@ def _mark_duplicate_clips(clips, transcriptions, order_evidence):
                 and transcript_similarity >= 0.90
                 and duration_ratio >= 0.90
             )
+            if same_script_location and duration_ratio >= 0.86:
+                longer = _extended_duplicate_take(left, right, units, order_evidence)
+                if longer is not None:
+                    extended.add(longer)
+                    union(left, right)
             if same_path or copied_file or spoken_duplicate or near_duplicate_take:
                 union(left, right)
 
@@ -1297,7 +1411,13 @@ def _mark_duplicate_clips(clips, transcriptions, order_evidence):
     for indexes in groups.values():
         if len(indexes) < 2:
             continue
-        winner_index = max(indexes, key=lambda index: _duplicate_clip_quality(clips[index]))
+        tail_variants = any(index in extended for index in indexes)
+        winner_index = max(indexes, key=lambda index: (
+            order_evidence[index]["end"] if index in extended else -1,
+            _duplicate_clip_quality(clips[index]),
+        ))
+        if winner_index in extended and use_extended_match is not None:
+            use_extended_match(winner_index)
         winner = clips[winner_index]
         group_seed = "|".join(sorted(normalized_paths[index] for index in indexes))
         group_id = hashlib.sha1(
@@ -1309,6 +1429,7 @@ def _mark_duplicate_clips(clips, transcriptions, order_evidence):
                 "duplicate_group_id": group_id,
                 "duplicate_group_size": len(indexes),
                 "duplicate_selected": index == winner_index,
+                "duplicate_tail_variants": tail_variants,
                 "duplicate_candidate_state": _capture_duplicate_candidate_state(
                     candidate
                 ),
@@ -1372,6 +1493,22 @@ def select_duplicate_group_clip(task, selected_clip_index, settings=None):
     # The current winner may have been moved manually after an earlier switch.
     # Its live export order is therefore the authoritative group slot.
     role_order = int(current.get("export_order", current_index + 1))
+    if (
+        selected.get("duplicate_tail_variants")
+        and selected.get("content_order_reliable")
+        and selected.get("content_order_start") == role_start
+    ):
+        following_starts = [
+            int(clip.get("script_word_start", -1))
+            for index, clip in enumerate(clips)
+            if index not in group_indexes and clip.get("included", True)
+            and int(clip.get("export_order", index + 1)) > role_order
+            and int(clip.get("script_word_start", -1)) > role_start
+        ]
+        role_end = min(
+            int(selected["content_order_end"]),
+            min(following_starts, default=len(task.get("script_words") or [])) - 1,
+        )
     selected_previous_order = int(
         selected.get("export_order", selected_clip_index + 1)
     )
@@ -1403,40 +1540,54 @@ def select_duplicate_group_clip(task, selected_clip_index, settings=None):
             int(selected.get("script_word_start", -1)),
             int(selected.get("script_word_end", -1)),
         )
-        selected["script_word_start"] = role_start
-        selected["script_word_end"] = role_end
-        _refresh_clip_after_script_range(
-            selected,
-            script_words,
-            script_lines,
-            normalize_smart_video_editor_settings(settings),
-            previous_script_range=previous_range,
+        expected = script_text_from_word_records(
+            script_words[role_start:role_end + 1], script_lines
         )
         score = _sequence_score(
-            text_units(selected.get("expected_text", "")),
+            text_units(expected),
             text_units(selected.get("recognized_text", "")),
         )
-        selected["similarity"] = round(score, 4)
-        status, reason = _classify(
-            score,
-            selected.get("expected_text", ""),
-            selected.get("recognized_text", ""),
-            normalize_smart_video_editor_settings(settings),
-        )
-        serious = [
-            issue for issue in selected.get("issues", [])
-            if issue.get("severity") in {"pink", "orange"}
-        ]
-        if any(issue.get("severity") == "pink" for issue in serious):
-            status = "pink"
-            reason = _issue_summary(next(
-                issue for issue in serious if issue.get("severity") == "pink"
-            ))
-        elif serious and status == "green":
-            status = "orange"
-            reason = _issue_summary(serious[0])
-        selected["status"] = status
-        selected["issue_reason"] = reason
+        if selected.get("manual_replacement_group") and score < 0.48:
+            # The user chose the export slot. Unrelated speech still provides
+            # no script coverage, even if interpolation can populate a track.
+            reason = "补录语音与此位置的文案无法可靠匹配，请试听核对。"
+            selected.update(
+                script_word_start=-1, script_word_end=-1, script_start_line=-1, script_end_line=-1,
+                expected_text="", matched_text="", similarity=round(score, 4),
+                word_timeline=[], cues=[], alignment_issues=[], boundary_warnings=[],
+                review_acknowledged=False, extra_clip_approved=False,
+                status="pink", issue_reason=reason,
+                issues=[{"kind": "script_position_unmatched", "severity": "pink",
+                         "title": "补录文案未定位", "detail": reason, "expected": expected,
+                         "recognized": selected.get("recognized_text", ""),
+                         "start": 0.0, "end": float(selected.get("original_duration") or 0.0)}],
+            )
+        else:
+            selected["script_word_start"] = role_start
+            selected["script_word_end"] = role_end
+            _refresh_clip_after_script_range(
+                selected, script_words, script_lines,
+                normalize_smart_video_editor_settings(settings), previous_script_range=previous_range,
+            )
+            selected["similarity"] = round(score, 4)
+            status, reason = _classify(
+                score, expected, selected.get("recognized_text", ""),
+                normalize_smart_video_editor_settings(settings),
+            )
+            serious = [
+                issue for issue in selected.get("issues", [])
+                if issue.get("severity") in {"pink", "orange"}
+            ]
+            if any(issue.get("severity") == "pink" for issue in serious):
+                status = "pink"
+                reason = _issue_summary(next(
+                    issue for issue in serious if issue.get("severity") == "pink"
+                ))
+            elif serious and status == "green":
+                status = "orange"
+                reason = _issue_summary(serious[0])
+            selected["status"] = status
+            selected["issue_reason"] = reason
 
     if script_words and script_lines:
         _apply_repeated_speech_cuts(
@@ -1460,6 +1611,40 @@ def select_duplicate_group_clip(task, selected_clip_index, settings=None):
         }
     )
     return group_indexes
+
+
+def replace_clip_for_review(task, original_index, replacement_index, settings=None):
+    """Make two ungrouped takes manually selectable in the original export slot."""
+    clips = task.get("clips", [])
+    if original_index == replacement_index or any(
+        not 0 <= index < len(clips) for index in (original_index, replacement_index)
+    ):
+        raise ValueError("请选择同一任务里的另一个片段。")
+    original = copy.deepcopy(clips[original_index])
+    replacement = copy.deepcopy(clips[replacement_index])
+    if any(clip.get("duplicate_group_id") for clip in (original, replacement)):
+        raise ValueError("已有分组的素材可在右侧的候选片段中切换。")
+    start = int(original.get("script_word_start", -1))
+    end = int(original.get("script_word_end", -1))
+    if not original.get("included", True) or not 0 <= start <= end < len(task.get("script_words") or []):
+        raise ValueError("请右键点击一个正在使用且已定位到文案的原片段。")
+    group_id = f"manual-{original_index}-{replacement_index}"
+    for clip in (original, replacement):
+        clip.update(
+            duplicate_group_id=group_id, duplicate_group_size=2,
+            duplicate_selected=clip is original, manual_replacement_group=True,
+            duplicate_tail_variants=True,
+        )
+        clip["duplicate_candidate_state"] = _capture_duplicate_candidate_state(clip)
+    staged = dict(task, clips=list(clips))
+    staged["clips"][original_index] = original
+    staged["clips"][replacement_index] = replacement
+    select_duplicate_group_clip(staged, replacement_index, settings)
+    missing_blocks = _task_missing_findings(staged)
+    clips[original_index] = original
+    clips[replacement_index] = replacement
+    task["duplicate_count"] = staged["duplicate_count"]
+    task["missing_blocks"] = missing_blocks
 
 
 def _interpolate_script_word_times(script_slice, clip_slice):
@@ -1951,6 +2136,49 @@ def refine_trim_boundaries(
             "detail": "没有在最后匹配单词后找到可靠的无人声或低音量区间，片尾未自动裁切。",
         })
     return trim_start, trim_end, decisions, warnings
+
+
+def plan_speech_breath_boundaries(
+    words, word_timeline, duration, breath_gap_ranges, settings, detection_error="",
+    *, voice_absence_ranges=(), voice_detection_error="",
+):
+    """Use actual speech times, with aligned word anchors for older reports."""
+    spoken = _recognized_word_records(words or []) or [
+        item for item in word_timeline if item.get("anchor")
+    ]
+    if not spoken:
+        return 0.0, duration, [], []
+    first = min(float(word["start"]) for word in spoken)
+    last = max(float(word["end"]) for word in spoken)
+    start, end, decisions, warnings = refine_trim_boundaries(
+        first, last, duration, breath_gap_ranges, settings, detection_error,
+    )
+    if word_timeline:
+        # Restoring an edge for an unaligned script word only makes sense
+        # when that edge could still contain speech. Subtitles may include
+        # inferred words that have no corresponding audio.
+        voice_gaps = voice_absence_ranges or ()
+        if voice_detection_error or not settings.get("voice_detection_enabled", True):
+            voice_gaps = ()
+        head_proven = any(left <= 0.03 and right <= first + 0.05 for left, right in voice_gaps)
+        tail_proven = any(right >= duration - 0.03 and left >= last - 0.05 for left, right in voice_gaps)
+        if not word_timeline[0].get("anchor") and not head_proven:
+            start = 0.0
+            decisions = [item for item in decisions if item["kind"] != "head_cut"]
+            warnings.append({
+                "severity": "pink", "kind": "unconfirmed_first_word",
+                "start": 0.0, "end": first, "title": "首词时间未确认",
+                "detail": "首个文案单词没有直接识别锚点，片头已保留，请人工核对。",
+            })
+        if not word_timeline[-1].get("anchor") and not tail_proven:
+            end = duration
+            decisions = [item for item in decisions if item["kind"] != "tail_cut"]
+            warnings.append({
+                "severity": "pink", "kind": "unconfirmed_last_word",
+                "start": last, "end": duration, "title": "尾词时间未确认",
+                "detail": "最后一个文案单词没有直接识别锚点，片尾已保留，请人工核对。",
+            })
+    return start, end, decisions, warnings
 
 
 def find_pause_removals(
@@ -2515,87 +2743,10 @@ def _build_clip_plan(
     detection_error = _combined_detection_error(
         settings, silence_detection_error, voice_detection_error
     )
-    boundary_decisions = []
-    boundary_warnings = []
-    # Script matching and breath trimming are separate confidence decisions.
-    # A foreign-language spelling/tokenisation error can prevent this clip
-    # from being assigned to the authoritative script even though Whisper has
-    # still located the spoken audio accurately.  In that case keep the clip
-    # pink, but do not retain an otherwise proven multi-second head/tail gap:
-    # recognized word timestamps + measured dB silence are sufficient for an
-    # edge cut.  They are deliberately *not* used to make internal cuts here.
-    # Trimming is a physical-audio decision, so its outer boundary must use
-    # every word actually heard by ASR. A fuzzy script window may omit a
-    # differently spelled final word even though it is present in the audio;
-    # that shorter window can move the search origin too far left and miss a
-    # real multi-second tail gap.
-    boundary_words = recognized_words or clip_slice
-    if boundary_words:
-        first_word = boundary_words[0]
-        last_word = boundary_words[-1]
-        trim_start, trim_end, boundary_decisions, boundary_warnings = (
-            refine_trim_boundaries(
-                float(first_word.get("start") or 0.0),
-                float(last_word.get("end") or duration),
-                duration,
-                breath_gap_ranges,
-                settings,
-                detection_error,
-            )
-        )
-        # Missing anchors at an outer boundary mean ASR did not prove where the
-        # utterance starts/ends. Preserve that source edge even if a nearby
-        # quiet interval exists.
-        first_recognized_start = min(
-            (float(item.get("start") or 0.0) for item in recognized_words),
-            default=float(first_word.get("start") or 0.0),
-        )
-        last_recognized_end = max(
-            (float(item.get("end") or 0.0) for item in recognized_words),
-            default=float(last_word.get("end") or duration),
-        )
-        head_no_voice_proven = any(
-            float(left) <= 0.03
-            and float(right) <= first_recognized_start + 0.05
-            for left, right in voice_absence_ranges
-        )
-        tail_no_voice_proven = any(
-            float(right) >= duration - 0.03
-            and float(left) >= last_recognized_end - 0.05
-            for left, right in voice_absence_ranges
-        )
-        if (
-            clip_slice
-            and word_timeline
-            and not word_timeline[0].get("anchor", False)
-            and not head_no_voice_proven
-        ):
-            trim_start = 0.0
-            boundary_warnings.append({
-                "severity": "pink",
-                "kind": "unconfirmed_first_word",
-                "start": 0.0,
-                "end": float(first_word.get("start") or 0.0),
-                "title": "首词时间未确认",
-                "detail": "首个文案单词没有直接识别锚点，片头已保留，请人工核对。",
-            })
-        if (
-            clip_slice
-            and word_timeline
-            and not word_timeline[-1].get("anchor", False)
-            and not tail_no_voice_proven
-        ):
-            trim_end = duration
-            boundary_warnings.append({
-                "severity": "pink",
-                "kind": "unconfirmed_last_word",
-                "start": float(last_word.get("end") or duration),
-                "end": duration,
-                "title": "尾词时间未确认",
-                "detail": "最后一个文案单词没有直接识别锚点，片尾已保留，请人工核对。",
-            })
-    else:
-        trim_start, trim_end = 0.0, duration
+    trim_start, trim_end, boundary_decisions, boundary_warnings = plan_speech_breath_boundaries(
+        words, word_timeline, duration, breath_gap_ranges, settings, detection_error,
+        voice_absence_ranges=voice_absence_ranges, voice_detection_error=voice_detection_error,
+    )
     if trim_end <= trim_start:
         trim_start, trim_end = 0.0, duration
 
@@ -3359,21 +3510,18 @@ def _refresh_clip_after_script_range(
     clip["cues"] = _cue_plans_from_timeline(
         clip["word_timeline"], script_words, script_lines
     )
+    duration = float(clip.get("original_duration") or 0.0)
     if clip["word_timeline"]:
-        timeline = clip["word_timeline"]
-        duration = float(clip.get("original_duration") or 0.0)
-        trim_start, trim_end, decisions, warnings = refine_trim_boundaries(
-            min(item["start"] for item in timeline),
-            max(item["end"] for item in timeline),
+        trim_start, trim_end, decisions, warnings = plan_speech_breath_boundaries(
+            clip.get("words", []),
+            clip["word_timeline"],
             duration,
             clip.get("breath_gap_ranges", clip.get("silence_ranges", [])),
             settings,
             clip.get("silence_detection_error", ""),
+            voice_absence_ranges=clip.get("voice_absence_ranges", []),
+            voice_detection_error=clip.get("voice_detection_error", ""),
         )
-        if not timeline[0].get("anchor", False):
-            trim_start = 0.0
-        if not timeline[-1].get("anchor", False):
-            trim_end = duration
         clip["automatic_trim_start"] = round(trim_start, 3)
         clip["automatic_trim_end"] = round(trim_end, 3)
         clip["boundary_decisions"] = decisions
@@ -3841,6 +3989,14 @@ def _signature_int(value, default=-1):
         return int(default)
 
 
+def _missing_review_ranges(findings):
+    return [{
+        "start": _signature_int(item.get("script_word_start")),
+        "end": _signature_int(item.get("script_word_end")),
+        "text": str(item.get("text") or ""),
+    } for item in findings]
+
+
 def _task_missing_review_signature(task, findings=None):
     """Bind a human decision to the exact clips, edits and gaps reviewed."""
     findings = _task_missing_findings(task) if findings is None else list(findings)
@@ -3866,11 +4022,7 @@ def _task_missing_review_signature(task, findings=None):
         "task_id": str(task.get("task_id") or ""),
         "script": str(task.get("script") or ""),
         "clips": clips,
-        "findings": [{
-            "start": _signature_int(item.get("script_word_start")),
-            "end": _signature_int(item.get("script_word_end")),
-            "text": str(item.get("text") or ""),
-        } for item in findings],
+        "findings": _missing_review_ranges(findings),
     }
     encoded = json.dumps(
         payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
@@ -4020,6 +4172,32 @@ def smart_video_extra_clip_findings(bundle):
                                    "approved" if clip.get("extra_clip_approved") else "",
             })
     return findings
+
+
+def set_smart_video_clip_included(task, clip_index, included):
+    """Keep a valid missing-segment decision when excluding a suspected extra."""
+    clip = task["clips"][clip_index]
+    included = bool(included)
+    review = task.get("missing_review")
+    if included or not clip.get("included", True) or not isinstance(review, dict):
+        clip["included"] = included
+        return
+
+    previous_findings = _task_missing_findings(task)
+    decision = smart_video_task_review_decision(task, previous_findings)
+    was_extra = decision and any(
+        finding["clip_index"] == clip_index
+        for finding in smart_video_extra_clip_findings({"tasks": [task]})
+    )
+    clip["included"] = False
+    if not was_extra:
+        return
+
+    findings = _task_missing_findings(task)
+    if decision == "approved" and _missing_review_ranges(findings) != _missing_review_ranges(previous_findings):
+        return
+    review["signature"] = _task_missing_review_signature(task, findings)
+    review["finding_count"] = len(findings)
 
 
 def smart_video_export_blockers(bundle):
@@ -4435,25 +4613,12 @@ def analyze_smart_video_jobs(jobs, model, settings=None, progress=None, cancelle
             transcriptions,
             candidate_sets=candidate_sets,
         )
-        clips = []
-        for source_index, (
-            source,
-            transcription,
-            assignment,
-            silence_analysis,
-            voice_analysis,
-        ) in enumerate(zip(
-            sources,
-            transcriptions,
-            assignments,
-            silence_analyses,
-            voice_analyses,
-        )):
-            silence_ranges, silence_error = silence_analysis
-            voice_absence_ranges, voice_error = voice_analysis
-            clips.append(_build_clip_plan(
-                source,
-                transcription,
+        def plan_clip(source_index, assignment):
+            silence_ranges, silence_error = silence_analyses[source_index]
+            voice_absence_ranges, voice_error = voice_analyses[source_index]
+            return _build_clip_plan(
+                sources[source_index],
+                transcriptions[source_index],
                 assignment,
                 script_words,
                 script_lines,
@@ -4463,15 +4628,20 @@ def analyze_smart_video_jobs(jobs, model, settings=None, progress=None, cancelle
                 silence_error,
                 voice_absence_ranges,
                 voice_error,
-            ))
+            )
+
+        clips = [plan_clip(index, assignment) for index, assignment in enumerate(assignments)]
         for clip, evidence in zip(clips, order_evidence):
             clip["content_order_start"] = int(evidence.get("start", -1))
             clip["content_order_end"] = int(evidence.get("end", -1))
             clip["content_order_score"] = float(evidence.get("score", 0.0))
             clip["content_order_reliable"] = bool(evidence.get("reliable"))
 
+        def use_extended_match(index):
+            clips[index].update(plan_clip(index, candidate_sets[index][0]))
+
         duplicate_count = _mark_duplicate_clips(
-            clips, transcriptions, order_evidence
+            clips, transcriptions, order_evidence, use_extended_match=use_extended_match,
         )
         active_clips = [
             clip for clip in clips if clip.get("included", True)
@@ -4490,6 +4660,17 @@ def analyze_smart_video_jobs(jobs, model, settings=None, progress=None, cancelle
             order_evidence[int(clip.get("source_index", 0))]
             for clip in active_clips
         ]
+        active_order_evidence = _resolve_repeated_order_evidence(
+            active_order_evidence,
+            [assignments[clip["source_index"]] for clip in active_clips],
+        )
+        for clip, evidence in zip(active_clips, active_order_evidence):
+            clip.update(
+                content_order_start=evidence["start"],
+                content_order_end=evidence["end"],
+                content_order_score=evidence["score"],
+                content_order_reliable=evidence["reliable"],
+            )
         content_order_complete = _content_order_is_complete(
             active_order_evidence
         )
@@ -4518,7 +4699,18 @@ def analyze_smart_video_jobs(jobs, model, settings=None, progress=None, cancelle
                         ),
                         "filename_content_order_conflict",
                     )
-                    order_warning_clips = active_clips
+                    filename_positions = {
+                        clip["source_index"]: index for index, clip in enumerate(filename_sorted)
+                    }
+                    positions = [filename_positions[clip["source_index"]] for clip in active_clips]
+                    affected = set()
+                    for left, position in enumerate(positions):
+                        for right in range(left + 1, len(positions)):
+                            if position > positions[right]:
+                                affected.update((left, right))
+                    order_warning_clips = [
+                        clip for index, clip in enumerate(active_clips) if index in affected
+                    ]
                 else:
                     ordering_mode = "content_verified_filename"
         elif filename_sequence:
@@ -4877,6 +5069,8 @@ def _complete_timeline_for_srt(clip, records, timeline_by_word):
 
 
 def build_srt_cues(task, settings, *, retained_only=False):
+    from .subtitle_choices import choices_for_clip, word_sections
+
     cues = []
     timeline_offset = 0.0
     max_words = settings["srt_max_words_per_block"]
@@ -4913,33 +5107,7 @@ def build_srt_cues(task, settings, *, retained_only=False):
                 min(float(timeline_by_word[word["word_index"]]["end"]), float(right))
                 - max(float(timeline_by_word[word["word_index"]]["start"]), float(left)) > .001
                 for left, right in ranges)]
-        record_groups = []
-        current = []
-        for word in clip_script_words:
-            candidate_text = " ".join(
-                str(item.get("raw") or "").strip()
-                for item in current + [word]
-                if str(item.get("raw") or "").strip()
-            )
-            if (
-                current
-                and (
-                    word["line_index"] != current[-1]["line_index"]
-                    or word["word_index"] != current[-1]["word_index"] + 1
-                    or (max_words > 0 and len(current) >= max_words)
-                    or (max_chars > 0 and len(candidate_text) > max_chars)
-                )
-            ):
-                record_groups.append(current)
-                current = []
-            current.append(word)
-        if current:
-            record_groups.append(current)
-
-        for records in record_groups:
-            timings = [timeline_by_word[word["word_index"]] for word in records]
-            source_start = min(item["start"] for item in timings)
-            source_end = max(item["end"] for item in timings)
+        def source_cue(source_start, source_end, text):
             start = timeline_offset + source_time_in_kept_ranges(
                 source_start, ranges
             )
@@ -4947,12 +5115,39 @@ def build_srt_cues(task, settings, *, retained_only=False):
                 source_end, ranges
             )
             if end <= start + 0.05:
-                continue
+                return
             cues.append({
                 "start": start,
                 "end": end,
-                "text": script_text_from_word_records(records, script_lines),
+                "text": text,
             })
+
+        def script_cue(records):
+            timings = [timeline_by_word[word["word_index"]] for word in records]
+            source_cue(min(item["start"] for item in timings),
+                       max(item["end"] for item in timings),
+                       script_text_from_word_records(records, script_lines))
+
+        choices = choices_for_clip(clip)
+        for words, choice in word_sections(clip_script_words, choices, "word_index"):
+            if choice is not None:
+                source_cue(choice["start"], choice["end"], choice["text"])
+                continue
+            current = []
+            for word in words:
+                candidate = " ".join(str(item.get("raw") or "").strip()
+                                     for item in current + [word])
+                if current and (
+                    word["line_index"] != current[-1]["line_index"]
+                    or word["word_index"] != current[-1]["word_index"] + 1
+                    or (max_words > 0 and len(current) >= max_words)
+                    or (max_chars > 0 and len(candidate) > max_chars)
+                ):
+                    script_cue(current)
+                    current = []
+                current.append(word)
+            if current:
+                script_cue(current)
 
         # A reviewer may deliberately replace the auto-matched text.  In that
         # case it is no longer safe to pretend that individual words have exact
@@ -4998,11 +5193,11 @@ def build_srt_cues(task, settings, *, retained_only=False):
     return [cue for cue in cues if cue["end"] > cue["start"] + 0.05]
 
 
-def _write_srt(path, cues):
+def _write_srt(path, cues, *, minimum_duration=0.05):
     lines = []
     for index, cue in enumerate(cues, 1):
         start = max(0.0, float(cue["start"]))
-        end = max(start + 0.05, float(cue["end"]))
+        end = max(start + minimum_duration, float(cue["end"]))
         lines.extend([
             str(index),
             f"{_format_srt_time(start)} --> {_format_srt_time(end)}",
@@ -5021,6 +5216,7 @@ def subtitle_text_for_export(task):
     media, while retaining the task script as a compatibility fallback for old
     analysis reports.
     """
+    from .subtitle_choices import choices_for_clip, has_retained_audio, splice_script
     from .advanced_timeline import speech_edited
     if speech_edited(task):
         return " ".join(cue["text"] for cue in build_srt_cues(
@@ -5038,7 +5234,14 @@ def subtitle_text_for_export(task):
         ),
     )
     original_script = str(task.get("script") or "").strip()
-    if original_script and smart_video_task_review_decision(task) == "approved":
+    script_words = task.get("script_words", [])
+    script_lines = task.get("script_lines", [])
+    clip_choices = [
+        [(choice, choice["text"] if has_retained_audio(clip, choice) else "")
+         for choice in choices_for_clip(clip)] for clip in clips
+    ]
+    all_choices = [choice for choices in clip_choices for choice in choices]
+    if original_script and smart_video_task_review_decision(task) == "approved" and not all_choices:
         # A human explicitly confirmed that the detector produced a false
         # missing-segment alarm.  Align against the authoritative full script,
         # not the detector's incomplete per-clip text ranges.
@@ -5049,21 +5252,30 @@ def subtitle_text_for_export(task):
     ]
     all_clips_included = bool(relevant_clips) and len(clips) == len(relevant_clips)
     has_manual_text = any(clip.get("manual_text_override") for clip in clips)
-    if original_script and all_clips_included and not has_manual_text:
+    if original_script and (all_clips_included or smart_video_task_review_decision(task) == "approved") and not has_manual_text:
         # This also repairs old analysis reports whose per-clip fuzzy ranges
         # accidentally omitted the first or last words while every take is
         # still being exported.
-        return original_script
-    parts = [
-        str(clip.get("expected_text") or "").strip()
-        for clip in clips
-        if str(clip.get("expected_text") or "").strip()
-    ]
+        replacement = splice_script(script_words, script_lines, all_choices)
+        return original_script if replacement is None else replacement
+    parts = []
+    for clip, choices in zip(clips, clip_choices):
+        text = str(clip.get("expected_text") or "").strip()
+        if choices:
+            start = int(clip.get("script_word_start", -1))
+            end = int(clip.get("script_word_end", -1))
+            records = [word for word in script_words if start <= word["word_index"] <= end]
+            replacement = splice_script(records, script_lines, choices)
+            if replacement is not None:
+                text = replacement
+        if text:
+            parts.append(text)
     if parts:
         return "\n".join(parts)
+    if all_choices:
+        return ""
     if original_script:
         return original_script
-    script_words = task.get("script_words", [])
     if script_words:
         return script_text_from_word_records(
             script_words, task.get("script_lines", [])
@@ -5221,7 +5433,7 @@ def analyze_breath_cut_files(
 
 def _generate_final_aligned_srt(
     output_video, output_srt, task, settings, progress, alignment_model=None, cancelled=None,
-    alignment_model_loader=None,
+    alignment_model_loader=None, *, audio_samples=None, alignment_model_runner=None,
 ):
     """Generate SRT from the finished edit through the proven subtitle path.
 
@@ -5231,7 +5443,7 @@ def _generate_final_aligned_srt(
     """
     from model.SubtitleHelper import generate_srt_whisper_only
 
-    subtitle_text = subtitle_text_for_export(task)
+    subtitle_text = task["subtitle_text"] if audio_samples is not None else subtitle_text_for_export(task)
     if not subtitle_text:
         raise ValueError("没有可用于生成字幕的任务文案")
     language = str(task.get("language") or "").strip().lower()
@@ -5246,34 +5458,45 @@ def _generate_final_aligned_srt(
         f".{output_srt.stem}.aligning{output_srt.suffix}"
     )
     data_file(temporary_srt).remove(missing_ok=True)
-    progress(
-        f"[智能剪辑] 正在用原字幕功能重新对齐最终成片：{output_video.name}"
-    )
+    if audio_samples is None:
+        progress(f"[智能剪辑] 正在用原字幕功能重新对齐最终成片：{output_video.name}")
+    else:
+        progress(f"[智能剪辑] 正在按剪后人声对齐字幕：{task.get('task_id', '')}")
     try:
-        generate_srt_whisper_only(
-            str(output_video),
-            subtitle_text,
-            str(temporary_srt),
-            language=language,
-            include_line_breaks=bool(settings["srt_include_line_breaks"]),
-            max_words_per_block=int(settings["srt_max_words_per_block"]),
-            max_chars_per_block=int(settings["srt_max_chars_per_block"]),
-            block_gap_ms=(
-                None
-                if int(settings["srt_block_gap_ms"]) < 0
-                else int(settings["srt_block_gap_ms"])
-            ),
-            model=alignment_model,
-            model_loader=alignment_model_loader,
-            cancelled=cancelled,
-            progress=progress,
-        )
+        with ExitStack() as stack:
+            if sys.stderr is None or sys.__stderr__ is None:
+                # stable-whisper also draws a silence-adjustment bar from the
+                # alignment result, even with the main progress bar disabled.
+                stack.enter_context(whisper_inference(cancelled=cancelled))
+                stack.enter_context(redirect_stderr(StringIO()))
+            generate_srt_whisper_only(
+                str(output_video) if audio_samples is None else audio_samples,
+                subtitle_text,
+                str(temporary_srt),
+                language=language,
+                include_line_breaks=bool(settings["srt_include_line_breaks"]),
+                max_words_per_block=int(settings["srt_max_words_per_block"]),
+                max_chars_per_block=int(settings["srt_max_chars_per_block"]),
+                block_gap_ms=(
+                    None
+                    if int(settings["srt_block_gap_ms"]) < 0
+                    else int(settings["srt_block_gap_ms"])
+                ),
+                model=alignment_model,
+                model_loader=alignment_model_loader,
+                model_runner=alignment_model_runner,
+                cancelled=cancelled,
+                progress=progress,
+            )
         if not temporary_srt.is_file() or temporary_srt.stat().st_size <= 0:
             raise RuntimeError("原字幕功能没有生成有效的 SRT 文件")
         data_io.replace(temporary_srt, output_srt)
     finally:
         data_file(temporary_srt).remove(missing_ok=True)
-    progress(f"[智能剪辑] 最终成片字幕对齐完成：{output_srt.name}")
+    if audio_samples is None:
+        progress(f"[智能剪辑] 最终成片字幕对齐完成：{output_srt.name}")
+    else:
+        progress(f"[智能剪辑] 剪后人声字幕对齐完成：{task.get('task_id', '')}")
 
 
 def _export_srt_task(task, settings, progress, cancelled):
@@ -5369,64 +5592,75 @@ def _export_task(
             frame_counts[i] = max(1, round(ideal) - actual)
             actual += frame_counts[i]
 
+    from model.MediaEncoding import nvenc_video_args, run_nvenc_encode
+
     with data_io.TemporaryDirectory(prefix="smart_edit_", dir=str(output_dir)) as temp:
         temp_dir = Path(temp)
-        segment_paths = []
-        # Cover placement follows the actual fps filter rate; retain the existing
-        # frame count / audio duration calculations whether cover is on or off.
-        cover = prepare_cover(settings, frame_counts, width, height, float(f"{fps:.3f}"), temp_dir, ffmpeg,
-                              _run_process, progress, cancelled)
-        timeline_frame = 0
-        logical_ms = 0
-        compositor = None
-        if tracks:
-            from .advanced_media import TrackCompositor
-            compositor = TrackCompositor(tracks, temp_dir, ffmpeg, width, height, fps, cancelled)
-        for index, (clip, (start, end)) in enumerate(ranges, 1):
-            if cancelled():
-                raise InterruptedError("用户已请求停止智能剪辑导出")
-            segment_path = temp_dir / f"segment_{index:05d}.mkv"
-            frame_count = frame_counts[index-1]
-            frame_duration = frame_count / fps
-            progress(
-                f"[智能剪辑] 裁剪 {index}/{len(ranges)}：{clip['file_name']} "
-                f"{start:.2f}-{end:.2f} 秒"
-            )
-            video_filter = (
-                f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
-                f"fps={fps:.3f},setpts=PTS-STARTPTS"
-            )
-            extra_inputs, video_args = segment_video_args(cover, timeline_frame, frame_count, video_filter)
-            audio_args = [
-                "-map", "0:a:0?", "-af", f"apad,atrim=duration={frame_duration:.9f},asetpts=PTS-STARTPTS",
-            ]
-            end_ms = logical_ms + round(end * 1000) - round(start * 1000)
-            if compositor is not None:
-                extra_inputs, video_args = compositor.segment(
-                    clip["source"], (logical_ms, end_ms, frame_count), extra_inputs, video_args)
-                audio_args = []
-            args = [
-                ffmpeg, "-y", "-nostdin", "-ss", f"{start:.3f}", "-i", clip["source"],
-                *extra_inputs, "-t", f"{frame_duration:.9f}",
-                *video_args, *audio_args,
-                "-frames:v", str(frame_count),
-                "-c:v", "libx264", "-preset", "veryfast" if preview_max_edge else "medium", "-crf", "18", "-bf", "0",
-                # AAC adds encoder padding to every independently encoded file.
-                # When those files are stream-concatenated, the padding shifts
-                # every following video segment and Resolve sees a longer clip.
-                # Keep intermediate audio sample-accurate and encode AAC once,
-                # only after all segments have been joined.
-                "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
-                "-shortest", str(segment_path),
-            ]
-            if cover or compositor is not None:
-                args[-1:-1] = ["-pix_fmt", "yuv420p"]
-            _run_process(args, progress, cancelled)
-            segment_paths.append(segment_path)
-            timeline_frame += frame_count
-            logical_ms = end_ms
+        def encode_segments(nvenc):
+            directory = temp_dir / ("nvenc" if nvenc else "cpu")
+            data_directory(directory).ensure(parents=True, exist_ok=True)
+            encoding = (nvenc_video_args(preset="p3" if preview_max_edge else "p5", cq=18) if nvenc else
+                ["-c:v", "libx264", "-preset", "veryfast" if preview_max_edge else "medium", "-crf", "18"])
+            segment_paths = []
+            # Cover placement follows the actual fps filter rate; retain the existing
+            # frame count / audio duration calculations whether cover is on or off.
+            cover = prepare_cover(settings, frame_counts, width, height, float(f"{fps:.3f}"), directory, ffmpeg,
+                                  _run_process, progress, cancelled, nvenc=nvenc)
+            timeline_frame = 0
+            logical_ms = 0
+            compositor = None
+            if tracks:
+                from .advanced_media import TrackCompositor
+                compositor = TrackCompositor(tracks, directory, ffmpeg, width, height, fps, cancelled)
+            for index, (clip, (start, end)) in enumerate(ranges, 1):
+                if cancelled():
+                    raise InterruptedError("用户已请求停止智能剪辑导出")
+                segment_path = directory / f"segment_{index:05d}.mkv"
+                frame_count = frame_counts[index-1]
+                frame_duration = frame_count / fps
+                progress(
+                    f"[智能剪辑] 裁剪 {index}/{len(ranges)}：{clip['file_name']} "
+                    f"{start:.2f}-{end:.2f} 秒"
+                )
+                video_filter = (
+                    f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+                    f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
+                    f"fps={fps:.3f},setpts=PTS-STARTPTS"
+                )
+                extra_inputs, video_args = segment_video_args(cover, timeline_frame, frame_count, video_filter)
+                audio_args = [
+                    "-map", "0:a:0?", "-af", f"apad,atrim=duration={frame_duration:.9f},asetpts=PTS-STARTPTS",
+                ]
+                end_ms = logical_ms + round(end * 1000) - round(start * 1000)
+                if compositor is not None:
+                    extra_inputs, video_args = compositor.segment(
+                        clip["source"], (logical_ms, end_ms, frame_count), extra_inputs, video_args)
+                    audio_args = []
+                args = [
+                    ffmpeg, "-y", "-nostdin", "-ss", f"{start:.3f}", "-i", clip["source"],
+                    *extra_inputs, "-t", f"{frame_duration:.9f}",
+                    *video_args, *audio_args,
+                    "-frames:v", str(frame_count),
+                    *encoding, "-bf", "0",
+                    # AAC adds encoder padding to every independently encoded file.
+                    # When those files are stream-concatenated, the padding shifts
+                    # every following video segment and Resolve sees a longer clip.
+                    # Keep intermediate audio sample-accurate and encode AAC once,
+                    # only after all segments have been joined.
+                    "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
+                    "-shortest", str(segment_path),
+                ]
+                if cover or compositor is not None:
+                    args[-1:-1] = ["-pix_fmt", "yuv420p"]
+                _run_process(args, progress, cancelled)
+                segment_paths.append(segment_path)
+                timeline_frame += frame_count
+                logical_ms = end_ms
+            return segment_paths
 
+        segment_paths = run_nvenc_encode(
+            ffmpeg, encode_segments, cancel=cancelled, report=lambda message: progress(f"[智能剪辑] {message}"),
+        )
         concat_path = temp_dir / "concat.txt"
         data_file(concat_path).write_text(
             "\n".join(
@@ -5594,39 +5828,51 @@ def _export_breath_cut_task(task, settings, ffmpeg, progress, cancelled):
             "message": "输出已存在，按设置跳过",
         }
     width, height, fps = _media_shape(source)
+    from model.MediaEncoding import nvenc_video_args, run_nvenc_encode
+
     with data_io.TemporaryDirectory(prefix="breath_cut_", dir=str(output_dir)) as temp:
         temp_dir = Path(temp)
-        segment_paths = []
-        for index, (start, end) in enumerate(ranges, 1):
-            if cancelled():
-                raise InterruptedError("用户已请求停止气口剪辑导出")
-            segment_path = temp_dir / f"segment_{index:05d}.mkv"
-            frame_count = max(1, int(round((end - start) * fps)))
-            frame_duration = frame_count / fps
-            progress(
-                f"[气口剪辑] 裁剪 {index}/{len(ranges)}：{source.name} "
-                f"{start:.2f}-{end:.2f} 秒"
-            )
-            video_filter = (
-                f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
-                f"fps={fps:.3f},setpts=PTS-STARTPTS"
-            )
-            _run_process([
-                ffmpeg, "-y", "-ss", f"{start:.3f}", "-i", str(source),
-                "-t", f"{frame_duration:.9f}",
-                "-map", "0:v:0", "-map", "0:a:0?",
-                "-vf", video_filter,
-                "-af", (
-                    f"apad,atrim=duration={frame_duration:.9f},"
-                    "asetpts=PTS-STARTPTS"
-                ),
-                "-frames:v", str(frame_count),
-                "-c:v", "libx264", "-preset", "medium", "-crf", "18",
-                "-bf", "0", "-c:a", "pcm_s16le", "-ar", "48000",
-                "-ac", "2", "-shortest", str(segment_path),
-            ], progress, cancelled)
-            segment_paths.append(segment_path)
+        def encode_segments(nvenc):
+            directory = temp_dir / ("nvenc" if nvenc else "cpu")
+            data_directory(directory).ensure(parents=True, exist_ok=True)
+            encoding = (nvenc_video_args(cq=18) if nvenc else
+                ["-c:v", "libx264", "-preset", "medium", "-crf", "18"])
+            segment_paths = []
+            for index, (start, end) in enumerate(ranges, 1):
+                if cancelled():
+                    raise InterruptedError("用户已请求停止气口剪辑导出")
+                segment_path = directory / f"segment_{index:05d}.mkv"
+                frame_count = max(1, int(round((end - start) * fps)))
+                frame_duration = frame_count / fps
+                progress(
+                    f"[气口剪辑] 裁剪 {index}/{len(ranges)}：{source.name} "
+                    f"{start:.2f}-{end:.2f} 秒"
+                )
+                video_filter = (
+                    f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+                    f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
+                    f"fps={fps:.3f},setpts=PTS-STARTPTS"
+                )
+                _run_process([
+                    ffmpeg, "-y", "-ss", f"{start:.3f}", "-i", str(source),
+                    "-t", f"{frame_duration:.9f}",
+                    "-map", "0:v:0", "-map", "0:a:0?",
+                    "-vf", video_filter,
+                    "-af", (
+                        f"apad,atrim=duration={frame_duration:.9f},"
+                        "asetpts=PTS-STARTPTS"
+                    ),
+                    "-frames:v", str(frame_count),
+                    *encoding,
+                    "-bf", "0", "-c:a", "pcm_s16le", "-ar", "48000",
+                    "-ac", "2", "-shortest", str(segment_path),
+                ], progress, cancelled)
+                segment_paths.append(segment_path)
+            return segment_paths
+
+        segment_paths = run_nvenc_encode(
+            ffmpeg, encode_segments, cancel=cancelled, report=lambda message: progress(f"[气口剪辑] {message}"),
+        )
         concat_path = temp_dir / "concat.txt"
         data_file(concat_path).write_text(
             "\n".join(
@@ -5711,6 +5957,8 @@ def export_smart_video_bundle(
     ]
     from .advanced_timeline import require_layer_export
     require_layer_export(export_tasks, settings["export_mode"])
+    if export_tasks and settings["export_mode"] == "resolve":
+        raise ValueError("请先在核对窗口确认达芬奇目标时间线。")
     ffmpeg = _resolve_ffmpeg(settings) if export_tasks and settings["export_mode"] != "srt_only" else ""
     result = {"completed": [], "failed": [], "skipped": []}
     if settings["export_mode"] == "srt_only":

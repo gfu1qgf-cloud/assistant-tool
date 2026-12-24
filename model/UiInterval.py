@@ -1,4 +1,5 @@
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 
 def _t(value):
@@ -14,7 +15,7 @@ class IntervalPrompt(QtWidgets.QDialog):
         self.setMinimumWidth(430)
 
         layout = QtWidgets.QVBoxLayout(self)
-        self._label = QtWidgets.QLabel(
+        self._label = WrappedHint(
             _t(
                 "e79c9fe79a84e783a6efbc8ce588abe782b9e4ba86efbc81"
                 "e7bb99e4bda0e8a1a8e6bc94e4b880e4b8aae9ad94e6b395"

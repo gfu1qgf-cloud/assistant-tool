@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtMultimedia, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.ClipboardHelper import set_internal_clipboard_text
 
 from .audio import encode_reference, media_duration, resolve_tools
@@ -127,7 +128,7 @@ class SmartMusicSearchDialog(QtWidgets.QDialog):
         self._preview_end_ms = None
         self._seek_dragging = False
         layout = QtWidgets.QVBoxLayout(self)
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             "可用文字搜索，或拖入参考音频 / 视频，按所选位置起约 10 秒的声音找相似配乐。"
             "首次建索引较慢，之后只处理新增或变化的歌曲；原文件只读。"
         )
@@ -245,7 +246,7 @@ class SmartMusicSearchDialog(QtWidgets.QDialog):
         self.table.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._context_menu)
         layout.addWidget(self.table, 1)
-        drag_hint = QtWidgets.QLabel("可选中一首或多首，直接拖到达芬奇；只引用原文件，不会移动配乐库。")
+        drag_hint = WrappedHint("可选中一首或多首，直接拖到达芬奇；只引用原文件，不会移动配乐库。")
         drag_hint.setWordWrap(True)
         layout.addWidget(drag_hint)
         seek_line = QtWidgets.QHBoxLayout()

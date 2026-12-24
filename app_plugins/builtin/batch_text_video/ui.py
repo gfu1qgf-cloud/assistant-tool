@@ -13,6 +13,7 @@ from model.BackgroundTasks import BackgroundTaskHandle
 from .background import batch_resources, execute_batch, run_batch_video_job
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .engine import AUDIO_SUFFIXES, VIDEO_SUFFIXES, Cancelled, RENDERERS, output_size, probe, resolve_tools
 from .layout import ensure_fonts, render_preview_overlay
 from .store import SCHEMES, Store, add_paths, file_identity
@@ -304,11 +305,11 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         preview_layout = QtWidgets.QVBoxLayout(preview_page)
         self.preview = Preview()
         self.init_playback(preview_layout)
-        self.preview_status = QtWidgets.QLabel()
+        self.preview_status = WrappedHint()
         self.preview.setToolTip('设计预览使用导出排版；视频背景显示首帧，播放预览可查看实际效果。')
         self.preview_status.setWordWrap(True)
         preview_layout.addWidget(self.preview_status)
-        self.duration_status = QtWidgets.QLabel()
+        self.duration_status = WrappedHint()
         self.duration_status.setToolTip('项目设置 → 时长')
         self.duration_status.setWordWrap(True)
         preview_layout.addWidget(self.duration_status)
@@ -346,7 +347,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             editor_layout.addWidget(QtWidgets.QLabel(label))
             editor_layout.addWidget(widget)
         voice_row = QtWidgets.QHBoxLayout()
-        self.voice_label = QtWidgets.QLabel("当前任务人声：无")
+        self.voice_label = WrappedHint("当前任务人声：无")
         self.voice_label.setWordWrap(True)
         voice_row.addWidget(self.voice_label, 1)
         replace_voice = QtWidgets.QPushButton("更换…")
@@ -562,7 +563,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self.progress_bar = QtWidgets.QProgressBar()
         footer.addWidget(self.progress_bar, 1)
         layout.addLayout(footer)
-        self.status = QtWidgets.QLabel()
+        self.status = WrappedHint()
         self.status.setWordWrap(True)
         self.status.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         self.status.setMinimumHeight(self.status.fontMetrics().lineSpacing())

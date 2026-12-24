@@ -29,7 +29,7 @@ def port(value):
     return number
 
 
-def ssh_arguments(profile, local_port):
+def _ssh_endpoint(profile):
     host, user = profile["host"].strip(), profile["user"].strip()
     try:
         local_host = ipaddress.ip_address(host)
@@ -42,12 +42,29 @@ def ssh_arguments(profile, local_port):
     key = Path(profile["identity"]).expanduser()
     if not profile["identity"] or not key.is_absolute() or not key.is_file() or key.suffix.casefold() == ".pub":
         raise ValueError("请选择本机专用 SSH 私钥文件。这里只保存路径，不读取或上传私钥内容。")
-    return ["-F", "none", "-v", "-N", "-T", "-p", str(port(profile["ssh_port"])),
-            "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
-            "-o", "ForwardAgent=no", "-o", "ExitOnForwardFailure=yes", "-o", "ConnectTimeout=10",
-            "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=2",
-            "-i", str(key), "-L", f"127.0.0.1:{port(local_port)}:127.0.0.1:{port(profile['comfy_port'])}",
-            "-l", user, "--", host]
+    local_pin = key.with_suffix(".known_hosts")
+    use_local_pin = (key.parent.resolve() == (Path.home() / ".ssh" / "packet-video").resolve()
+                     and bool(re.fullmatch(r"assistant-5090-[a-f0-9]{20}", key.name))
+                     and local_pin.is_file() and not local_pin.is_symlink())
+    trust = ["-o", f'UserKnownHostsFile="{local_pin}"', "-o", "GlobalKnownHostsFile=none",
+             "-o", "UpdateHostKeys=no"] if use_local_pin else []
+    return (["-F", "none", "-T", "-p", str(port(profile["ssh_port"])),
+             "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
+             "-o", "ForwardAgent=no", "-o", "ConnectTimeout=10",
+             "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=2", "-i", str(key), *trust],
+            ["-l", user, "--", host])
+
+
+def ssh_arguments(profile, local_port):
+    common, target = _ssh_endpoint(profile)
+    return [*common, "-v", "-N", "-o", "ExitOnForwardFailure=yes",
+            "-L", f"127.0.0.1:{port(local_port)}:127.0.0.1:{port(profile['comfy_port'])}", *target]
+
+
+def ssh_deployment_arguments(profile):
+    common, target = _ssh_endpoint(profile)
+    return [*common, "-o", "ClearAllForwardings=yes", "-o", "PasswordAuthentication=no",
+            "-o", "KbdInteractiveAuthentication=no", *target]
 
 
 def ssh_failure(log):

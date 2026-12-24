@@ -2,6 +2,7 @@
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .store import IMAGE_SUFFIXES
 from .routing import DURATIONS
 from .manual_panel import ManualWorkflowMixin
@@ -108,7 +109,7 @@ class TaskImagePicker(QtWidgets.QWidget):
         splitter.setStretchFactor(0, 0); splitter.setStretchFactor(1, 1)
         splitter.setSizes([220, 650])
         layout.addWidget(splitter, 1)
-        self.info = QtWidgets.QLabel('尚未选择图片', self); self.info.setWordWrap(True)
+        self.info = WrappedHint('尚未选择图片', self); self.info.setWordWrap(True)
         self.info.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.info)
         self.image_path, self.image_stat = '', None

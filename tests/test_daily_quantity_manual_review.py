@@ -137,14 +137,22 @@ class ManualQuantityReviewTests(unittest.TestCase):
         plugin.context = SimpleNamespace(parent_widget=parent, load_config=lambda: self.config, log=lambda *_: None)
         dialog = plugin.daily_quantity_dialog = DailyQuantityDialog(parent)
         dialog.folder_day.setDate(QtCore.QDate.fromString(DAY, "yyyy-MM-dd"))
+        dialog.tabs.setCurrentIndex(dialog.review_tab_index)
         dialog.manual_review_requested.connect(plugin.set_daily_quantity_manual_review)
-        with patch.object(stats, "STATE_FILE", self.path):
+        with patch.object(stats, "STATE_FILE", self.path), \
+                patch("app_plugins.builtin.task_delivery_daily_quantity.read_review_history",
+                      side_effect=AssertionError("approval must not read review history on GUI")):
             plugin.refresh_daily_quantity_review_queue()
+            for _ in range(200):
+                if plugin.daily_quantity_view_thread is None:
+                    break
+                QtTest.QTest.qWait(10)
+            self.assertIsNone(plugin.daily_quantity_view_thread)
             dialog.review_queue.selectRow(0)
             menu = dialog._manual_review_menu(QtWidgets.QMenu(dialog), dialog._selected_review_ids())
             menu.actions()[0].trigger()
             for _ in range(200):
-                if plugin.daily_quantity_thread is None:
+                if plugin.daily_quantity_thread is None and plugin.daily_quantity_view_thread is None:
                     break
                 QtTest.QTest.qWait(10)
             self.assertIsNone(plugin.daily_quantity_thread)

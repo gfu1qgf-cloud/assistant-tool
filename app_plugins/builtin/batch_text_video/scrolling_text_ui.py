@@ -1,6 +1,7 @@
 """Text motion controls shared by the batch editor and text node inspector."""
 import copy
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .component_ui import Combo
 from .scrolling_text import DEFAULTS, normalize_scroll, is_scrolling, START_ANCHORS, END_ANCHORS, LEGACY_ANCHORS
 from .scroll_follow import KEY as FOLLOW_TARGET, can_follow
@@ -78,11 +79,11 @@ class ScrollTextProperties(QtWidgets.QWidget):
         self.follow_label.hide()
         self.follow.currentIndexChanged.connect(self._edit)
         root.addLayout(form)
-        self.info = QtWidgets.QLabel()
+        self.info = WrappedHint()
         self.info.setWordWrap(True)
         self.info.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         root.addWidget(self.info)
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             "起点按首行、终点按尾行，可选居中、贴顶、贴底或框外；文字偏移继续微调。\n"
             "选择框外时，向上＝框下方→框上方；向下反向。正数向下，负数向上。\n"
             "自定义起终点后，实际运动方向由两者位置决定。\n"

@@ -1,5 +1,6 @@
 """Shared presentation for input-owned settings in node inspectors."""
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 
 def lock_wired_parameter(sources, key, *controls):
@@ -10,7 +11,7 @@ def lock_wired_parameter(sources, key, *controls):
     for control in controls:
         control.setEnabled(False)
         control.setToolTip(detail)
-    label = QtWidgets.QLabel(message)
+    label = WrappedHint(message)
     label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
     label.setWordWrap(True)
     label.setToolTip(detail)

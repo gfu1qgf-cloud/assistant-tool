@@ -4,6 +4,7 @@ from __future__ import annotations
 from functools import wraps
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.AppDataStorage import data_directory
 from model.QtThreadLifecycle import connect_thread_finished, thread_is_active
 
@@ -92,14 +93,14 @@ class AntigravitySwitcherDialog(QtWidgets.QDialog):
         title.setStyleSheet("font-size: 20px; font-weight: 600;")
         layout.addWidget(title)
 
-        subtitle = QtWidgets.QLabel(
+        subtitle = WrappedHint(
             "保存和切换自己的 Antigravity 登录档案。只更换登录记录，不搬动工作区、项目和历史对话。",
             self,
         )
         subtitle.setWordWrap(True)
         layout.addWidget(subtitle)
 
-        warning = QtWidgets.QLabel(
+        warning = WrappedHint(
             "账号仓库使用主程序当前加密数据位置。切换前须保存工作，插件只请求客户端正常退出，不强杀进程。\n"
             "本地套餐记录可能过期；当前不查询实时剩余额度。首次使用先保存当前账号，切换后客户端可能仍要求重新登录。",
             self,
@@ -117,7 +118,7 @@ class AntigravitySwitcherDialog(QtWidgets.QDialog):
         self.source_combo.setVisible(bool(self._clients))
         self.source_combo.currentIndexChanged.connect(self._select_client)
         layout.addWidget(self.source_combo)
-        self.source_label = QtWidgets.QLabel(self)
+        self.source_label = WrappedHint(self)
         self.source_label.setWordWrap(True)
         layout.addWidget(self.source_label)
 

@@ -1,5 +1,6 @@
 """Numeric RGBA, native picker and swatch; connected ports override these defaults."""
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .node_input_bindings import lock_wired_parameter
 from model.node_workflow.value_nodes import rgb
 
@@ -21,7 +22,7 @@ class RgbEditor(QtWidgets.QWidget):
         self.range = QtWidgets.QComboBox(); self.range.addItem('超范围报错', 'error'); self.range.addItem('夹紧', 'clamp')
         self.range.setCurrentIndex(max(0, self.range.findData(params['range']))); root.addRow(self.range)
         self.swatch = QtWidgets.QPushButton('选择颜色…'); root.addRow(self.swatch)
-        self.error = QtWidgets.QLabel(); self.error.setWordWrap(True); root.addRow(self.error)
+        self.error = WrappedHint(); self.error.setWordWrap(True); root.addRow(self.error)
         self.old_unit = self.unit.currentData()
         self.unit.currentIndexChanged.connect(self.change_unit)
         self.range.currentIndexChanged.connect(self.apply)

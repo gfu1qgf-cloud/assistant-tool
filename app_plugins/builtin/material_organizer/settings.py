@@ -1,4 +1,5 @@
 from qt_compat import QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 from .analyzer import (
     MATERIAL_ORGANIZER_CONFIG_KEY,
@@ -13,7 +14,7 @@ class MaterialOrganizerSettingsPage:
         title = QtWidgets.QLabel("素材整理", self.widget)
         title.setStyleSheet("font-size:14px;font-weight:600;")
         layout.addWidget(title)
-        description = QtWidgets.QLabel(
+        description = WrappedHint(
             "这些参数只影响自动分类。源视频始终保持原位；重新分析会更新"
             "虚拟分类和缩略图缓存。",
             self.widget,
@@ -69,7 +70,7 @@ class MaterialOrganizerSettingsPage:
         form.addRow("最低自动分类置信度：", self.minimum_confidence)
         layout.addLayout(form)
 
-        hint = QtWidgets.QLabel(
+        hint = WrappedHint(
             "分析较慢时可降低抽帧频率或画面宽度。误把轻微抖动当运镜时，"
             "提高平移阈值；大量素材进入“待人工确认”时，可适当降低最低置信度。",
             self.widget,

@@ -1,6 +1,7 @@
 """Node inspector reuses the original layer, typography and visual editors."""
 import copy
 from qt_compat import QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .layer_ui import LayerPanel
 from .workflow_layers import normalize_layer
 
@@ -30,13 +31,14 @@ class NodeLayerPanel(LayerPanel):
 class LayerNodeEditor(QtWidgets.QWidget):
     def __init__(self, params, callback, parent=None):
         super().__init__(parent)
-        from .layout import ensure_fonts
-        ensure_fonts()
         self.params, self.callback = copy.deepcopy(params), callback
         self.kind = params["layer"]["kind"]
+        if self.kind == "text":
+            from .layout import ensure_fonts
+            ensure_fonts()
         root = QtWidgets.QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        self.error = QtWidgets.QLabel()
+        self.error = WrappedHint()
         self.error.setWordWrap(True)
         self.error.setStyleSheet("color:#c33442")
         self.error.hide()
@@ -63,7 +65,8 @@ class LayerNodeEditor(QtWidgets.QWidget):
         root.addLayout(form)
         layer = normalize_layer(params["layer"], self.kind)
         self.panel = NodeLayerPanel([layer], "", self)
-        self.panel.select_layer_id(layer["id"])
+        if (self.panel.current() or {}).get("id") != layer["id"]:
+            self.panel.select_layer_id(layer["id"])
         self.panel.hide_catalog()
         root.addWidget(self.panel)
         self.panel.changed.connect(self.edit)

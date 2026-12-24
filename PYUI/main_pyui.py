@@ -49,12 +49,15 @@ from app_plugins.builtin import (
 )
 from PYUI.main_setting_pyui import MainSettingDialog
 from PYUI.main_workspace_layout import MainWorkspaceLayout, PluginPanelScrollArea
+from PYUI.task_language_tooltip import TASK_HOVER_TEXT_ROLE, task_hover_text, tooltip_html
+from PYUI.task_color_marks import TaskColorMarks
 from PYUI.gemini_keys_pyui import GeminiKeysDialog
 from model.GeminiKeyManager import (
     GeminiKeyManager, KEYS_CONFIG_KEY, STATUSES_CONFIG_KEY,
     key_id, merge_statuses, normalize_keys,
 )
 from model.GeminiKeyRecovery import preserve_unedited_keys
+from model.AIProviderKeys import KEYS_CONFIG_KEY as AI_PROVIDER_KEYS_CONFIG_KEY
 from model.AppTheme import UI_THEME_CONFIG_KEY, apply_ui_theme
 from model.ConfigHotReload import ConfigHotReload
 from model.BackgroundTaskSettings import CONFIG_KEY as BACKGROUND_TASKS_CONFIG_KEY
@@ -410,6 +413,7 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         self.updateActionShortcutTooltips()
 
         self.task_list = [] #type:list[TaskData]
+        self.task_color_marks = TaskColorMarks(self.task_table_widget)
         self.task_file_drop = TaskFileDropController(self, self.task_table_widget)
         self.task_pages.page_changed.connect(self.task_file_drop.clear)
 
@@ -442,6 +446,19 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         self.main_menu_bar = QtWidgets.QMenuBar(self)
         self.main_menu_bar.setObjectName('main_menu_bar')
         self.tools_menu = self.main_menu_bar.addMenu('工具')
+        self.feature_search_action = self.tools_menu.addAction('查找功能…')
+        self.feature_search_action.setShortcut(QtGui.QKeySequence("Ctrl+K"))
+        self.feature_search_action.triggered.connect(self.openFeatureSearch)
+        self.tools_menu.addSeparator()
+        self._feature_navigation = []
+        for title, keywords, callback in (
+            ("后台任务", "队列 进度 失败 导出 结果", lambda: self.tabWidget.setCurrentWidget(self.background_tasks_page)),
+            ("程序设置", "偏好 配置", self.openSettings),
+            ("插件管理", "启用 禁用", lambda: self.plugin_host.open_manager()),
+        ):
+            action = QtGui.QAction(title, self)
+            action.triggered.connect(lambda _checked=False, run=callback: run())
+            self._feature_navigation.append((action, keywords))
         self.gemini_keys_action = self.tools_menu.addAction('AI 密钥管理 · Gemini…')
         self.gemini_keys_action.setToolTip('所有插件共用的 Gemini Key、可用状态与冷却时间')
         self.gemini_keys_action.triggered.connect(self.openGeminiKeyManager)
@@ -470,6 +487,20 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         )
         self.flow_guard_action.toggled.connect(self.toggleFlowParameterGuard)
         self.gridLayout.setMenuBar(self.main_menu_bar)
+
+    def openFeatureSearch(self):
+        from PYUI.feature_search import FeatureSearchDialog
+
+        dialog = FeatureSearchDialog(self, [
+            *self._feature_navigation,
+            (self.offline_mode_action, "网络"),
+            (self.gemini_keys_action, "API Key"),
+        ])
+        try:
+            if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+                dialog.trigger_chosen()
+        finally:
+            dialog.deleteLater()
 
     def setupOfflineModeIndicator(self):
         self.network_mode_label = QtWidgets.QLabel(self.main_menu_bar)
@@ -962,11 +993,15 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         if loader is not None:
             loader.cancel('任务路径或日期已改变，旧读取已取消。')
         self.loaded_project_dir = None
+        if hasattr(self, 'task_color_marks'):
+            self.task_color_marks.bind_project(None)
         if hasattr(self, 'task_file_drop'):
             self.task_file_drop.clear()
         if hasattr(self, 'plugin_host'): self.plugin_host.notify_project_changed(None)
 
     def updateGoogleSheetDownloadTarget(self):
+        if hasattr(self, 'task_color_marks'):
+            self.task_color_marks.bind_project(self.loaded_project_dir)
         self.plugin_host.notify_project_changed(self.loaded_project_dir, validated=True)
 
     def startGoogleSheetMonitor(self):
@@ -1262,6 +1297,8 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         plugin_actions = self.plugin_host.populate_task_context_menu(menu, rows)
         self.node_workspace.populate_task_menu(menu, rows)
         menu.addSeparator()
+        if hasattr(self, 'task_color_marks'):
+            self.task_color_marks.add_menu(menu, rows)
         open_action = menu.addAction(
             "打开任务目录"
             if len(rows) == 1
@@ -1426,7 +1463,8 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
             self.appendLog("参考文件仍在后台处理，当前项目已排队核对，不重复启动下载。")
             return
 
-        thread = TaskReferenceDownloadThread([], self, tasks=self.task_list, root_dir=today_dir)
+        thread = TaskReferenceDownloadThread([], self, tasks=self.task_list, root_dir=today_dir,
+                                             config_path=getattr(self, 'config_name', None))
         thread.log.connect(self.onTaskReferenceDownloadLog)
         thread.completed.connect(self.onTaskReferenceDownloadCompleted)
         connect_thread_finished(thread, self, 'task_reference_download_thread', self.onTaskReferenceDownloadFinished)
@@ -1496,7 +1534,8 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
             language_counts[language_code] = language_counts.get(language_code, 0) + 1
 
             language_name = self.getTaskLanguageName(language_code)
-            tooltip = f"检测语言：{language_name} ({language_code})"
+            hover_text = task_hover_text(task, language_name, language_code)
+            tooltip = tooltip_html((hover_text,))
             background = None
             if language_code != "sk":
                 background = QtGui.QBrush(QtGui.QColor(
@@ -1508,6 +1547,8 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
                 if item is None:
                     continue
                 item.setToolTip(tooltip)
+                if column == 0:
+                    item.setData(TASK_HOVER_TEXT_ROLE, hover_text)
                 if background is None:
                     item.setBackground(QtGui.QBrush())
                 else:
@@ -1736,7 +1777,8 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         if 'config_hot_reload' in changed:
             applied.add('config_hot_reload')
         # These are already read directly from disk when a new operation starts.
-        dynamic = {'daily_quantity_sheet_url', 'daily_quantity_auto_write', 'task_submission_sheet_url', 'elevenlabs_api_keys', 'elevenlabs_alignment_key_id', 'elevenlabs_key_preferences',
+        from model.TransferConcurrency import FILE_TRANSFER_CONFIG_KEY
+        dynamic = {FILE_TRANSFER_CONFIG_KEY, 'daily_quantity_sheet_url', 'daily_quantity_auto_write', 'task_submission_sheet_url', 'elevenlabs_api_keys', 'elevenlabs_alignment_key_id', 'elevenlabs_key_preferences',
                    'elevenlabs_api_key_statuses', 'task_table_schema', KEEP_ARCHIVE_FOLDERS_KEY}
         applied.update(changed & dynamic)
         deferred = changed - applied - retry
@@ -1754,7 +1796,7 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
             self.showDesktopNotification('检测到配置文件更新', note)
         return retry
 
-    def openSettings(self, focus_daily_quantity=False, focus_offline=False):
+    def openSettings(self, focus_daily_quantity=False, focus_offline=False, *, focus_ai_provider=None):
         """打开设置对话框"""
         previous_config = self.load_config()
         loaded_whisper_model = globalValue.loaded_whisper_model_name()
@@ -1762,6 +1804,7 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
             self, plugin_host=self.plugin_host,
             focus_daily_quantity=focus_daily_quantity,
             **({'focus_offline': True} if focus_offline else {}),
+            **({'focus_ai_provider': focus_ai_provider} if focus_ai_provider is not None else {}),
         )
         if settings:
             if isinstance(getattr(self, 'config_reload', None), ConfigHotReload):
@@ -1770,11 +1813,16 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
             self.gemini_keys.apply_config(current_config)
             changed_fields = {k for k in set(previous_config) | set(current_config)
                               if previous_config.get(k) != current_config.get(k)}
+            from model.TransferConcurrency import FILE_TRANSFER_CONFIG_KEY
+            if FILE_TRANSFER_CONFIG_KEY in changed_fields:
+                self.appendLog('[文件传输] 并发设置已保存，下次新任务生效；不会打断当前传输。')
+                if changed_fields == {FILE_TRANSFER_CONFIG_KEY}:
+                    return
             if BACKGROUND_TASKS_CONFIG_KEY in changed_fields:
                 limits=self.plugin_host.apply_background_task_settings(current_config)
                 self.appendLog(f'[后台任务] 并发设置已生效：总{limits["max_parallel"]}、'
                     f'媒体{limits["kind_limits"]["media"]}、联网{limits["kind_limits"]["network"]}；保留资源和模型锁。')
-                if changed_fields <= {BACKGROUND_TASKS_CONFIG_KEY}:
+                if changed_fields <= {BACKGROUND_TASKS_CONFIG_KEY, FILE_TRANSFER_CONFIG_KEY}:
                     return
             if OFFLINE_CONFIG_KEY in changed_fields:
                 self.updateOfflineModeIndicator(current_config)
@@ -1783,6 +1831,9 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
                     return
             if changed_fields and changed_fields <= {KEYS_CONFIG_KEY, STATUSES_CONFIG_KEY}:
                 self.appendLog('[AI 密钥] Gemini 配置已更新，无需重启插件或模型。')
+                return
+            if changed_fields == {AI_PROVIDER_KEYS_CONFIG_KEY}:
+                self.appendLog('[AI 服务密钥] 已保存，下次请求生效；已有批次仍按原 Key 收取。')
                 return
             if changed_fields and changed_fields <= {
                 'elevenlabs_api_keys', 'elevenlabs_api_key', 'elevenlabs_key_preferences', API_KEY_STATUSES_CONFIG_KEY,
@@ -1899,9 +1950,11 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
                 self.showDesktopNotification('设置未完全生效', message, critical=True)
 
     def updateBackgroundTasksTab(self, _task_id=None):
-        active = sum(row['status'] in {'queued', 'running', 'canceling'} for row in self.background_tasks.records())
+        active = len(self.background_tasks.active_progress())
         index = self.tabWidget.indexOf(self.background_tasks_page)
-        self.tabWidget.setTabText(index, f'后台任务（{active}）' if active else '后台任务')
+        title = f'后台任务（{active}）' if active else '后台任务'
+        if index >= 0 and self.tabWidget.tabText(index) != title:
+            self.tabWidget.setTabText(index, title)
 
     def onBackgroundTasksIdle(self):
         if self._background_exit_pending:

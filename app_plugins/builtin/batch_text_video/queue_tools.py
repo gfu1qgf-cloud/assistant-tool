@@ -1,5 +1,6 @@
 """Find and select jobs without editing the project or reading media files."""
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .component_ui import Combo
 
 TERMINAL = {'已完成', '需处理', '已取消', '已结束'}
@@ -54,7 +55,7 @@ class QueueTools(QtWidgets.QWidget):
         row.addStretch()
         row.addWidget(self.result_count)
         layout.addLayout(row)
-        self.detail = QtWidgets.QLabel()
+        self.detail = WrappedHint(tooltip_on_overflow=True)
         self.detail.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.detail.setWordWrap(True)
         self.detail.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -62,7 +63,7 @@ class QueueTools(QtWidgets.QWidget):
         self.empty_hint = QtWidgets.QWidget()
         empty_row = QtWidgets.QHBoxLayout(self.empty_hint)
         empty_row.setContentsMargins(0, 0, 0, 0)
-        self.empty_text = QtWidgets.QLabel('当前筛选没有任务。')
+        self.empty_text = WrappedHint('当前筛选没有任务。')
         self.clear_filter_button = QtWidgets.QPushButton('显示全部任务')
         self.clear_filter_button.setAutoDefault(False)
         self.clear_filter_button.clicked.connect(self.show_all)

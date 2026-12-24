@@ -94,7 +94,9 @@ class ReleaseArtifactTests(unittest.TestCase):
                      'SmartMusicSearch/index.sqlite3', 'config/waste_reminder/state.json',
                      'BatchTextVideo/state.json', 'config2.json', 'config12.json',
                      'DailyQuantityCategories.json', '.~lock.任务登记表格.ods#',
-                     'DeliveryTodos.sqlite3-wal', '.venv/pyvenv.cfg'):
+                     'DeliveryTodos.sqlite3-wal', 'DailyQuantityStats.sqlite3',
+                     '_internal/DailyQuantityStats.sqlite3-wal', 'DailyQuantityStats.sqlite3-shm',
+                     'DailyQuantityStats.sqlite3-journal', '.venv/pyvenv.cfg'):
             with self.subTest(name=name):
                 with self.assertRaises(ValueError):
                     validate_release_archive(self.make_archive((*REQUIRED, name)))

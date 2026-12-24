@@ -11,6 +11,7 @@ from uuid import uuid4
 from urllib.parse import urlencode
 
 from .gpu import LAUNCH_OPTIONS, PacketRejected, RELEASED, _request, check_key, clean, instance_id, instances, management_job
+from .ltx_models import ModelAccessError, verify_access
 
 
 MODEL = re.compile(r"\bRTX[\s_-]*5090\b", re.I)
@@ -166,7 +167,7 @@ def reconcile(rows, receipt):
     return matching[0] if len(matching) == 1 else None
 
 
-def boot_5090(key, payload, ctx, journal):
+def boot_5090(key, payload, ctx, journal, *, model_token=None):
     check_key(key)
     if payload.get("confirmed") is not True:
         raise ValueError("未确认本次开机，未提交。")
@@ -175,6 +176,10 @@ def boot_5090(key, payload, ctx, journal):
     approved = payload["quote"]
     if not _code(approved.get("product")) or type(approved.get("region_id")) is not int:
         raise ValueError("报价未完整确认，未提交开机。")
+    try:
+        verify_access(model_token, ctx)
+    except ModelAccessError as exc:
+        raise ModelAccessError(f"{exc} 未提交 GPU 开机，不会产生本次租卡费用。") from None
     ctx.report("正在核对 5090 实时库存、费率和已有实例")
     rows = instances(_request(key, "/instances"))
     if any(row["status"] not in RELEASED and (row["request_name"].startswith("assistant-5090-")
@@ -187,6 +192,7 @@ def boot_5090(key, payload, ctx, journal):
                   and row["region_id"] == approved["region_id"]), None)
     if not fresh or not fresh["stock"] or any(fresh[key] != approved.get(key) for key in ("cents", "hold", "region", "service")):
         raise RuntimeError("库存、地区或费率已变化；未开机。请刷新并重新确认报价。")
+    ctx.check_canceled()
     name = "assistant-5090-" + uuid4().hex[:20]
     identity, public = _pod_key(name)
     public_line(public)

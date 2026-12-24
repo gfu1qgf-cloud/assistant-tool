@@ -94,6 +94,8 @@ F5 在发起准备前检查上游，遇到仅工作流的节点会提示换成�
 
 `inspector_factory`、`validate_parameters`、`compile_operation`、`compile_source`、`input_factory`、`output_factory` 是进阶可信注册回调；使用前查看实际调用者与对应测试，不能把 Qt 对象或这些 callable 放进工作流 JSON。
 
+属性编辑器工厂接收宿主提供的 `parent`。创建编辑器时把它直接交给 `QWidget`，子控件也先指定父控件（或确保所在布局已经安装），再设置可见状态。不要在工厂内显示独立窗口；取色、文件选择等弹窗只响应明确的用户操作。预设缩略图和折叠的高级控件按需初始化，构建界面时不要触发参数提交。
+
 ## 媒体和任务归属
 
 [`contracts.py`](../../model/node_workflow/contracts.py) 中的关键值：

@@ -4,6 +4,7 @@ import math
 from contextlib import closing
 
 from qt_compat import QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from ..chrome_launcher import ChromeLauncherSettingsPage
 
 SKIP_CONFIG_KEY = 'chrome_flow_skip_exhausted'
@@ -34,12 +35,12 @@ class LauncherContext:
 class BrowserManagerSettings(ChromeLauncherSettingsPage):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.skip_exhausted = QtWidgets.QCheckBox('启动下一个时，跳过 Flow 已确认不足10积分的账号', self.widget)
+        self.skip_exhausted = QtWidgets.QCheckBox('按队列启动时，跳过 Flow 已确认不足10积分的账号', self.widget)
         self.skip_exhausted.setObjectName('chrome_flow_skip_exhausted')
         self.widget.layout().insertWidget(2, self.skip_exhausted)
-        hint = QtWidgets.QLabel('已标记不可用的账号始终跳过，不受上方积分选项影响；需重置账号状态后才恢复迭代。'
+        hint = WrappedHint('已标记不可用的账号始终跳过，不受上方积分选项影响；需重置账号状态后才恢复迭代。'
             '积分规则使用实时余额及已保存的冷却记录；未知、过期或已到刷新时间的账号允许重新检测。'
-            '快捷键、主界面按钮、分组和选中项迭代共用此规则。手动“启动选中”仍可打开指定账号。', self.widget)
+            '启动上一个／下一个、快捷键、分组和选中项迭代共用此规则。手动“启动选中”仍可打开指定账号。', self.widget)
         hint.setWordWrap(True)
         self.widget.layout().insertWidget(3, hint)
 
@@ -55,7 +56,7 @@ class BrowserManagerSettings(ChromeLauncherSettingsPage):
 def skip_setting(config):
     value = config.get(SKIP_CONFIG_KEY, True)
     if type(value) is not bool:
-        raise ValueError('启动下一个的积分跳过选项：请选择开启或关闭。')
+        raise ValueError('按队列启动的积分跳过选项：请选择开启或关闭。')
     return value
 
 

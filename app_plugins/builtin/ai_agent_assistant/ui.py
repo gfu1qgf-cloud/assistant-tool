@@ -3,6 +3,7 @@ from functools import wraps
 import html
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .tasks import spreadsheet_id, validate_payload, fingerprint
 from .preparation import prepare_payload
 from .sheet_profiles import task_kind
@@ -99,7 +100,7 @@ class AssistantDialog(QtWidgets.QDialog):
         for key in ('open_sheet', 'account'):
             button = QtWidgets.QToolButton(self.setup_panel); button.setDefaultAction(self.actions[key]); setup_actions.addWidget(button)
         setup_actions.addStretch(1); panel.addRow(setup_actions)
-        self.auth = QtWidgets.QLabel(self.setup_panel); self.auth.setWordWrap(True); panel.addRow(self.auth)
+        self.auth = WrappedHint(self.setup_panel); self.auth.setWordWrap(True); panel.addRow(self.auth)
         body.addWidget(self.setup_panel)
         self.setup_button.toggled.connect(self.setup_panel.setVisible)
         self.setup_button.setChecked(not bool(settings.get('url')))
@@ -108,7 +109,7 @@ class AssistantDialog(QtWidgets.QDialog):
         self.chinese_source.toggled.connect(self.save_target)
         self.auto_download.toggled.connect(self.save_auto_download)
         self.poll_interval.valueChanged.connect(self.save_poll_interval)
-        self.hint = QtWidgets.QLabel('Ctrl+A 全选 · Shift 连选 · Ctrl 多选 · 右键复制、核对或管理记录 · 双击校对。外文约10秒分段，本地图片上传前须确认。', oral)
+        self.hint = WrappedHint('Ctrl+A 全选 · Shift 连选 · Ctrl 多选 · 右键复制、核对或管理记录 · 双击校对。外文约10秒分段，本地图片上传前须确认。', oral)
         self.hint.setWordWrap(True); body.addWidget(self.hint)
         self.table = QtWidgets.QTableWidget(0, 10, oral)
         self.table.setHorizontalHeaderLabels(['任务编号', '任务名称', '语言', '口播原文', '中文台词', '素材（链接／本地图片）', '状态', '说明', '执行 Agent', '用户需求'])
@@ -133,9 +134,9 @@ class AssistantDialog(QtWidgets.QDialog):
         self.selection_summary = QtWidgets.QLabel(oral); bottom.addWidget(self.selection_summary, 1)
         self.cancel = QtWidgets.QPushButton('取消当前操作', oral); self.cancel.clicked.connect(self.cancel_job)
         bottom.addWidget(self.cancel); body.addLayout(bottom)
-        self.status = QtWidgets.QLabel('先导入任务，再提交所选行；不需要逐条勾选。', oral)
+        self.status = WrappedHint('先导入任务，再提交所选行；不需要逐条勾选。', oral)
         self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText); self.status.setWordWrap(True); body.addWidget(self.status)
-        self.receipt_status = QtWidgets.QLabel(plugin.receipts.status, oral)
+        self.receipt_status = WrappedHint(plugin.receipts.status, oral)
         self.receipt_status.setTextFormat(QtCore.Qt.TextFormat.PlainText); self.receipt_status.setWordWrap(True)
         body.addWidget(self.receipt_status)
         from .image_ui import ImageJobsPage

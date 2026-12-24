@@ -137,6 +137,7 @@ class TaskLoadController(QtCore.QObject):
             self.timer.stop()
 
     def _complete(self, result):
+        apply_started = time.perf_counter()
         host = self.host
         old_tasks = host.task_list
         old_project = host.loaded_project_dir
@@ -170,14 +171,16 @@ class TaskLoadController(QtCore.QObject):
                         and not host.task_table_widget.isRowHidden(row)):
                     selection.select(model.index(row, 0), flags)
         host.task_table_widget.verticalScrollBar().setValue(scroll)
+        display_elapsed = time.perf_counter() - apply_started
         self.current = None
         self._button(False)
         host.updateGoogleSheetDownloadTarget()
         host.task_status_label.setText('已加载 {} 个任务'.format(len(result.tasks)))
         host.appendLog(format_task_table_report(result.report))
-        host.appendLog('[任务加载] 完成：{} 条；读表 {:.2f}s{}，语言 {:.2f}s（缓存命中 {} 条），总计 {:.2f}s。'.format(
+        host.appendLog('[任务加载] 完成：{} 条；读表 {:.2f}s{}，语言 {:.2f}s（缓存命中 {} 条），'
+            '界面填充 {:.2f}s，后台合计 {:.2f}s。'.format(
             len(result.tasks), result.timings['table'], '（解析缓存）' if result.table_cached else '',
-            result.timings['language'], result.language_hits, result.timings['total']))
+            result.timings['language'], result.language_hits, display_elapsed, result.timings['total']))
         # Filesystem enumeration/download preparation must not run inline here.
         try:
             if host.file_explorer_tree_view.isVisible():

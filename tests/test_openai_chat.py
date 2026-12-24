@@ -11,7 +11,7 @@ from model.AIProviderClient import AIProviderClient, AIProviderError, validate_m
 from model.AIProviderKeys import read_provider_key, protect_key
 from model.AIProviderStream import ChatStream
 from model.BackgroundTasks import BackgroundTaskManager
-from app_plugins.builtin.ai_model_client.settings import ClientSettingsPage
+from PYUI.ai_service_keys_pyui import AIServiceKeysPage
 from app_plugins.builtin.ai_model_client.store import ChatStore
 from app_plugins.builtin.ai_model_client.ui import AIClientDialog
 from qt_compat import QtWidgets
@@ -144,14 +144,13 @@ class OpenAIChatTests(unittest.TestCase):
 
     def test_settings_preserve_other_keys_and_encrypt_new_openai(self):
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-        context = FakeContext(BackgroundTaskManager())
-        page = ClientSettingsPage(context)
+        page = AIServiceKeysPage()
         config = {'ai_provider_keys': {'mistral': 'existing-encrypted-value'}}
         page.editors['openai'].add_key('synthetic-only-key','测试Key')
         page.update_config(config)
         self.assertEqual(config['ai_provider_keys']['mistral'], 'existing-encrypted-value')
         self.assertTrue(config['ai_provider_keys']['openai']['items'][0]['encrypted'].startswith('dpapi:'))
-        page.widget.close()
+        page.close()
 
     def test_dialog_openai_selector_default_and_history_preserved(self):
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])

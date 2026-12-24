@@ -3,6 +3,7 @@ from pathlib import Path
 import weakref
 
 from qt_compat import QtCore, QtGui, QtWidgets, is_qobject_deleted
+from PYUI.playback_controls import PlaybackControls
 from PYUI.wrapped_hint import WrappedHint
 from model.AppDataStorage import data_io
 from model.BackgroundTasks import directory_resource
@@ -148,6 +149,9 @@ class AdvancedEditorDialog(QtWidgets.QDialog):
         self._preview_path = None
         self._preview_revision = None
         self._preview_pending_revision = None
+        self._preview_start = 0
+        self._native_range = None
+        self._native_stop = 0
         self._shown_clips = None
         self._cues = []
         self.result_task = None
@@ -156,8 +160,8 @@ class AdvancedEditorDialog(QtWidgets.QDialog):
         self.resize(1270, 830)
         root = QtWidgets.QVBoxLayout(self)
         style_dialog(self, root)
-        root.addWidget(WrappedHint("点击词定位；Shift 连选同一片段内的词，再剪除。缺读没有音频时间，不会被删除。"
-                                  "附加轨随主轨合拢，可拖动、双击调时间并撤销。原文件不改。", self))
+        root.addWidget(WrappedHint("单击词定位，双击试听。Shift 连选同一片段内的词后按 Delete 剪除。"
+                                  "空格播放或暂停，Ctrl+Z 撤销。", self))
 
         stack = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical, self)
         top = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal, stack)
@@ -187,11 +191,12 @@ class AdvancedEditorDialog(QtWidgets.QDialog):
         self.search.textChanged.connect(self._filter_words)
         self.issues_only.toggled.connect(self._filter_words)
         self.words.selectionModel().selectionChanged.connect(self._word_selection)
+        self.words.doubleClicked.connect(self._listen_words)
         self.word_hint = WrappedHint(parent=speech)
         speech_box.addWidget(self.word_hint)
         speech_buttons = QtWidgets.QHBoxLayout()
         self.cut_button = _button("剪除所选词 · 音画联动", speech, self._cut_words)
-        self.listen_button = _button("试听所选", speech, self._listen_words)
+        self.listen_button = _button("试听所选口播", speech, self._listen_words)
         speech_buttons.addWidget(self.cut_button)
         speech_buttons.addWidget(self.listen_button)
         speech_buttons.addStretch()
@@ -204,15 +209,24 @@ class AdvancedEditorDialog(QtWidgets.QDialog):
         self.player.setMinimumHeight(130)
         self.player.errorOccurred.connect(self._status)
         viewer_box.addWidget(self.player, 1)
+        self.transport = PlaybackControls(viewer)
+        self.transport.playRequested.connect(self._play_from_cursor)
+        self.transport.pauseRequested.connect(self.player.pause)
+        self.transport.seekRequested.connect(self._seek)
+        self.transport.volumeChanged.connect(self._set_monitor_audio)
+        self.transport.mutedChanged.connect(self._set_monitor_audio)
+        self.player.positionChanged.connect(self._sync_playhead)
+        self.player.playingChanged.connect(self.transport.set_playing)
+        self.player.rangeFinished.connect(self._preview_range_finished)
+        viewer_box.addWidget(self.transport)
         preview_buttons = QtWidgets.QHBoxLayout()
-        self.preview_button = _button("预览播放头起 8 秒", viewer, self._preview_at_cursor)
-        self.play_button = _button("播放／暂停缓存", viewer, self._toggle_preview)
-        self.play_button.setEnabled(False)
-        self.cancel_preview = _button("取消预览", viewer, self._cancel_current_preview)
+        self.preview_button = _button("合成预览 8 秒", viewer, self._preview_at_cursor)
+        self.preview_button.setToolTip("生成包含附加画面、字幕和混音的预览。日常口播试听可直接使用播放条。")
+        self.cancel_preview = _button("取消合成", viewer, self._cancel_current_preview)
         self.cancel_preview.setEnabled(False)
         preview_buttons.addWidget(self.preview_button)
-        preview_buttons.addWidget(self.play_button)
         preview_buttons.addWidget(self.cancel_preview)
+        preview_buttons.addStretch()
         viewer_box.addLayout(preview_buttons)
         top.addWidget(speech); top.addWidget(viewer)
         top.setSizes([680, 550])
@@ -274,9 +288,12 @@ class AdvancedEditorDialog(QtWidgets.QDialog):
         actions.addWidget(self.apply_button)
         root.addLayout(actions)
         for key, widget, slot in (("Ctrl+Z", self, self._undo), ("Ctrl+Shift+Z", self, self._redo),
-                                  ("Delete", self.words, self._cut_words), ("Delete", self.canvas, self._remove_selected)):
+                                  ("Delete", self.words, self._cut_words), ("Delete", self.canvas, self._remove_selected),
+                                  ("Space", self.words, self._toggle_playback), ("Space", self.canvas, self._toggle_playback)):
             short = QtGui.QShortcut(QtGui.QKeySequence(key), widget)
             short.setContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            if key == "Space":
+                short.setAutoRepeat(False)
             short.activated.connect(slot)
         for key, slot in (("Alt+I", self._mark_cut_start), ("Alt+O", self._cut_to_cursor)):
             short = QtGui.QShortcut(QtGui.QKeySequence(key), self)
@@ -306,7 +323,8 @@ class AdvancedEditorDialog(QtWidgets.QDialog):
 
     def _redraw(self):
         from .engine import build_srt_cues
-        if self.session.clips is not self._shown_clips:
+        sources_changed = self.session.clips is not self._shown_clips
+        if sources_changed:
             self._shown_clips = self.session.clips
             task = self.session.snapshot()
             self._cues = build_srt_cues(task, self.settings, retained_only=True)
@@ -316,11 +334,15 @@ class AdvancedEditorDialog(QtWidgets.QDialog):
             self._filter_words()
         self.canvas.set_content(self.session.spans, self._cues, self.session.tracks, self.session.duration)
         self._resize_timeline()
-        self._seek(self.playhead)
+        self.transport.set_media(self.session.duration, self.playhead)
         if self._preview_revision is not None and self.session.revision != self._preview_revision:
             self._discard_preview()
         if self._preview_handle is not None and self._preview_pending_revision != self.session.revision:
             self._cancel_current_preview()
+        if sources_changed and self._native_range is not None:
+            self._open_native_preview(self.playhead)
+        else:
+            self._set_playhead(self.playhead)
         self._update_buttons()
 
     def _resize_timeline(self, *_args):
@@ -328,10 +350,73 @@ class AdvancedEditorDialog(QtWidgets.QDialog):
         fitted = max(5, width - 165) * 1000 / max(1, self.session.duration)
         self.canvas.set_scale(self.scale.currentData() or fitted, width)
 
-    def _seek(self, ms):
+    def _set_playhead(self, ms):
         self.playhead = max(0, min(self.session.duration, ms))
         self.canvas.set_playhead(self.playhead)
+        self.transport.set_position(self.playhead)
         self.clock.setText(format_time(self.playhead / 1000) + " / " + format_time(self.session.duration / 1000))
+
+    def _seek(self, ms, *, autoplay=None):
+        if autoplay is None:
+            autoplay = self.player.is_playing()
+        self._open_native_preview(ms, autoplay=autoplay)
+
+    def _set_monitor_audio(self, _value=None):
+        self.player.set_monitor_audio(self.transport.volume_percent, self.transport.muted)
+
+    def _open_native_preview(self, position, *, stop=None, autoplay=False):
+        if self._closed:
+            return
+        if self._preview_pending_revision is not None:
+            self._cancel_current_preview()
+        self._discard_preview()
+        total = self.session.duration
+        position = max(0, min(total - 1, position))
+        stop = total if stop is None else max(position + 1, min(total, stop))
+        span = next(span for span in self.session.spans if span.end > position)
+        end = min(stop, span.end)
+        self._native_stop = stop
+        self._native_range = (position, end)
+        start_source = (span.first + position - span.at) / 1000
+        end_source = (span.first + end - span.at) / 1000
+        self._set_playhead(position)
+        self.player.prepare(span.source, start_source, end_source)
+        if autoplay:
+            self.player.play()
+
+    def _sync_playhead(self, seconds):
+        if self._closed:
+            return
+        if self._preview_path is not None:
+            self._set_playhead(self._preview_start + round(seconds * 1000))
+        elif self._native_range is not None:
+            start, end = self._native_range
+            self._set_playhead(min(end, start + round(seconds * 1000)))
+
+    def _preview_range_finished(self):
+        if self._closed:
+            return
+        if self._native_range is not None:
+            _start, end = self._native_range
+            if end < self._native_stop:
+                self._open_native_preview(end, stop=self._native_stop, autoplay=True)
+                return
+            self._set_playhead(end)
+        self.transport.set_playing(False)
+
+    def _play_from_cursor(self):
+        if self._preview_path is not None:
+            self.player.play()
+            return
+        position = self.playhead if self.playhead < self.session.duration else 0
+        stop = self._native_stop if self._native_range is not None and position < self._native_stop else None
+        self._open_native_preview(position, stop=stop, autoplay=True)
+
+    def _toggle_playback(self):
+        if self.player.is_playing():
+            self.player.pause()
+        else:
+            self._play_from_cursor()
 
     def _filter_words(self, *_args):
         self.word_model.filter(self.search.text(), self.issues_only.isChecked())
@@ -346,7 +431,7 @@ class AdvancedEditorDialog(QtWidgets.QDialog):
 
     def _word_selection(self, *_args):
         if words := self._selected_words():
-            self._seek(min(word.at for word in words))
+            self._seek(min(word.at for word in words), autoplay=False)
             self.scroll.ensureVisible(round(self.canvas.pixel_at(self.playhead)), self.canvas.RULER, 70, 5)
         self._update_buttons()
 
@@ -363,7 +448,7 @@ class AdvancedEditorDialog(QtWidgets.QDialog):
         self.canvas.selected = self.selected_item
         self.canvas.update()
         self.cut_button.setEnabled(bool(words))
-        self.listen_button.setEnabled(bool(words) and callable(self._submit) and self._preview_handle is None)
+        self.listen_button.setEnabled(bool(words))
         self.preview_button.setEnabled(callable(self._submit) and self._preview_handle is None)
         self.cancel_preview.setEnabled(self._preview_handle is not None)
         self.track_menu_button.setEnabled(known_track)
@@ -390,7 +475,8 @@ class AdvancedEditorDialog(QtWidgets.QDialog):
         if start is not None:
             self._cut_start = None
             changed = before - self.session.duration
-            self._seek(start)
+            if self.playhead != start or self._native_range is None:
+                self._seek(start, autoplay=False)
             self._status(f"已剪除 {changed / 1000:.3f} 秒；画面、音频、字幕和叠加轨已重排。Ctrl+Z 可撤销。")
 
     def _mark_cut_start(self):
@@ -405,7 +491,7 @@ class AdvancedEditorDialog(QtWidgets.QDialog):
                                   "已剪除主轨范围，并同步合拢附加轨。")
         if at is not None:
             self._cut_start = None
-            self._seek(at)
+            self._seek(at, autoplay=False)
 
     def _undo(self):
         self._cut_start = None
@@ -548,12 +634,12 @@ class AdvancedEditorDialog(QtWidgets.QDialog):
         if not self._closed:
             self._update_buttons()
 
-    def _listen_words(self):
+    def _listen_words(self, *_args):
         words = self._selected_words()
         if words:
             first = min(word.at for word in words)
             last = max(word.at + word.last - word.first for word in words)
-            self._preview(max(first - 350, 0), min(first + 8000, last + 350))
+            self._open_native_preview(max(first - 350, 0), stop=min(first + 8000, last + 350), autoplay=True)
 
     def _preview_at_cursor(self):
         self._preview(min(self.playhead, max(0, self.session.duration - 120)),
@@ -563,6 +649,7 @@ class AdvancedEditorDialog(QtWidgets.QDialog):
         from .background import render_inputs
         if not callable(self._submit) or self._preview_handle is not None:
             return
+        self.player.pause()
         self._discard_preview()
         task = self.session.snapshot()
         token, revision = new_id(), self.session.revision
@@ -592,10 +679,11 @@ class AdvancedEditorDialog(QtWidgets.QDialog):
                 data_io.rmtree(destination.parent, ignore_errors=True)
                 return
             view._preview_path, view._preview_revision = destination, revision
+            view._preview_start = int(result["timeline_start_ms"])
+            view._native_range = None
             view.player.prepare(str(destination), 0.0, float(result["duration"]), 0.0)
             view.player.play()
-            view.play_button.setEnabled(True)
-            view._status("正在播放短预览；任务主字幕是单独 SRT，后处理节点不在此处运行。")
+            view._status("正在播放合成预览。点时间线可回到口播原素材。")
 
         handle.completed.connect(complete)
         handle.progressChanged.connect(self._preview_progress)
@@ -622,19 +710,12 @@ class AdvancedEditorDialog(QtWidgets.QDialog):
                 self.cancel_preview.setEnabled(False)
 
     def _discard_preview(self):
-        if self._preview_path is not None:
-            self.player.reset_source()
-            data_io.rmtree(self._preview_path.parent, ignore_errors=True)
+        path = self._preview_path
         self._preview_revision = self._preview_path = None
-        self.play_button.setEnabled(False)
-
-    def _toggle_preview(self):
-        if self._preview_revision != self.session.revision:
-            return
-        if self.player.is_playing():
-            self.player.pause()
-        else:
-            self.player.play()
+        if path is not None:
+            self.player.reset_source()
+            data_io.rmtree(path.parent, ignore_errors=True)
+            self.transport.set_playing(False)
 
     def accept(self):
         if self._asset_handle is not None:

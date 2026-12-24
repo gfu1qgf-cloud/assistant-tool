@@ -3,6 +3,7 @@ import copy
 from pathlib import Path
 import threading
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.QtThreadLifecycle import connect_thread_finished
 from .matting_assets import Catalogue, identity
 from .matting_settings import normalize, DEFAULTS
@@ -142,8 +143,8 @@ class MattingDialog(QtWidgets.QDialog, MattingHistory, MattingVideoController):
         undo.clicked.connect(self.undo_edit); redo.clicked.connect(self.redo_edit)
         clear.clicked.connect(lambda: self.undo_stroke(all_strokes=True))
         row.addWidget(undo); row.addWidget(redo); row.addWidget(clear); row.addStretch(1); center_layout.addLayout(row)
-        self.view_note = QtWidgets.QLabel(); self.view_note.setWordWrap(True); center_layout.addWidget(self.view_note)
-        hint = QtWidgets.QLabel('生成AI遮罩后，选择“保留区域＋”或“去除区域－”，按住鼠标左键涂抹；松开算一笔。\n'
+        self.view_note = WrappedHint(); self.view_note.setWordWrap(True); center_layout.addWidget(self.view_note)
+        hint = WrappedHint('生成AI遮罩后，选择“保留区域＋”或“去除区域－”，按住鼠标左键涂抹；松开算一笔。\n'
             '视频可播放、暂停和拖动定位；逐帧AI预览可能低于原速。暂停后可涂抹，画笔固定在素材坐标，不自动跟踪运动。')
         hint.setWordWrap(True); center_layout.addWidget(hint); split.addWidget(center)
         scroll = QtWidgets.QScrollArea(); scroll.setWidgetResizable(True); scroll.setMinimumWidth(280)
@@ -181,12 +182,12 @@ class MattingDialog(QtWidgets.QDialog, MattingHistory, MattingVideoController):
             control = QtWidgets.QCheckBox(label); control.toggled.connect(self.parameters_changed)
             self.controls[key] = control; form.addRow(control)
         reset = QtWidgets.QPushButton('重置精修参数'); reset.setAutoDefault(False); reset.clicked.connect(self.reset_values); form.addRow(reset)
-        help_text = QtWidgets.QLabel('参数借鉴专业遮罩精修的操作方式。这里采用独立的本地模型与算法。\n'
+        help_text = WrappedHint('参数借鉴专业遮罩精修的操作方式。这里采用独立的本地模型与算法。\n'
             '通用图片模型固定1024分析尺寸；人物精细模式提高内部推理分辨率。\n'
             '负的内外比例偏向向内羽化，正值偏向向外。源素材原本透明的像素始终保留透明。')
         help_text.setWordWrap(True); help_text.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         form.addRow(help_text); scroll.setWidget(self.parameter_page); split.addWidget(scroll); split.setSizes([190, 800, 300])
-        self.status = QtWidgets.QLabel('首次生成时下载经校验的本地模型，不上传素材。'); self.status.setWordWrap(True)
+        self.status = WrappedHint('首次生成时下载经校验的本地模型，不上传素材。'); self.status.setWordWrap(True)
         root.addWidget(self.status)
         self.progress = QtWidgets.QProgressBar(); self.progress.setRange(0, 100); self.progress.hide(); root.addWidget(self.progress)
         row = QtWidgets.QHBoxLayout()

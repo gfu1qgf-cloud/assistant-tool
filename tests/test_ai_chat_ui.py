@@ -3,7 +3,7 @@ import re
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from qt_compat import QtCore, QtGui
+from qt_compat import QtCore, QtGui, QtTest
 from tests import test_ai_model_client as base
 from app_plugins.builtin.ai_model_client.rendering import message_html
 from app_plugins.builtin.ai_model_client.rendering import _qt_markdown
@@ -44,6 +44,39 @@ class ChatUITests(unittest.TestCase):
             card.copy_text()
             copied.assert_called_once_with(raw)
         self.assertEqual(self.store.messages(self.dialog.current_id)[-1]['text'], raw)
+
+    def test_clipboard_export_uses_the_complete_current_branch(self):
+        dialog = self.dialog
+        original = self.answer('原分支回答', prompt='当前问题')
+        identifier = dialog.current_id
+        prompt = self.store.begin_request(identifier, '', [], 'mistral', 'test', regenerate_id=original.row['id'])
+        raw = '**新分支回答**\n\n```python\nprint(123)\n```'
+        self.store.complete_request(identifier, prompt, {**self.result(), 'text': raw})
+        action = next(action for action in dialog.conversation_menu.actions() if action.text() == '导出到剪贴板')
+        with patch('app_plugins.builtin.ai_model_client.ui.set_internal_clipboard_text') as copy:
+            action.trigger()
+        copy.assert_called_once_with(self.store.export_text(identifier))
+        exported = copy.call_args.args[0]
+        self.assertIn('当前问题', exported)
+        self.assertIn(raw, exported)
+        self.assertNotIn('原分支回答', exported)
+        self.assertIn('已复制到剪贴板', dialog.status.text())
+
+    def test_private_clipboard_export_writes_no_file(self):
+        dialog = self.dialog.open_private_chat()
+        store = dialog.store
+        identifier = dialog.current_id
+        prompt = store.begin_request(identifier, '无痕问题', [], 'mistral', 'test')
+        store.complete_request(identifier, prompt, {**self.result(), 'text': '无痕回答'})
+        action = next(action for action in dialog.conversation_menu.actions() if action.text() == '导出到剪贴板')
+        with patch('app_plugins.builtin.ai_model_client.ui.data_file') as write_file, \
+             patch('app_plugins.builtin.ai_model_client.ui.set_internal_clipboard_text') as copy:
+            action.trigger()
+        copy.assert_called_once_with(store.export_text(identifier))
+        write_file.assert_not_called()
+        self.assertIn('系统剪贴板可能保留', dialog.status.text())
+        dialog.close()
+        self.assertTrue(store.closed)
 
     def test_card_content_grows_and_last_line_remains_visible(self):
         card = self.answer('\n\n'.join('第%d段的正文。' % i for i in range(100)) + '\n\n这是最后一句。')
@@ -87,6 +120,92 @@ class ChatUITests(unittest.TestCase):
                    for i in range(self.dialog.history.count()) if not self.dialog.history.item(i).isHidden()]
         self.assertEqual(visible, [first])
         self.assertEqual(self.store.get(first)['title'], '可检索的对话')
+
+    def test_history_search_matches_saved_body_and_jumps_between_messages(self):
+        dialog = self.dialog
+        original = dialog.current_id
+        earlier = self.answer('第一处单元测试关键词。 ' + '\n\n'.join(f'段落{i}' for i in range(90)))
+        earlier_id = earlier.row['id']
+        later = self.answer('**单元测试关键词**出现在第二条。')
+        later_id = later.row['id']
+        dialog.new_conversation()
+        other = dialog.current_id
+        dialog.input.setPlainText('这段要保留在草稿里')
+        dialog.sidebar.hide()
+        dialog.input.setFocus()
+        QtTest.QTest.keyClick(dialog.input, QtCore.Qt.Key.Key_F, QtCore.Qt.KeyboardModifier.ControlModifier)
+        self.wait(lambda: dialog.history_search.hasFocus())
+        dialog.history_search.setText('单元测试关键词')
+        self.wait(lambda: not dialog.history_search_timer.isActive())
+        self.assertEqual(dialog.current_id, other)
+        visible = [dialog.history.item(i).data(QtCore.Qt.ItemDataRole.UserRole)
+                   for i in range(dialog.history.count()) if not dialog.history.item(i).isHidden()]
+        self.assertEqual(visible, [original])
+        QtTest.QTest.keyClick(dialog.history_search, QtCore.Qt.Key.Key_Return)
+        view = dialog.transcript
+        self.wait(lambda: view._highlighted_match == later_id)
+        highlighted = view.cards[later_id].body.extraSelections()
+        self.assertEqual(highlighted[0].cursor.selectedText(), '单元测试关键词')
+        at_later = view.verticalScrollBar().value()
+        self.assertIn('1/2', dialog.history_find_status.text())
+        dialog.history_older.click()
+        self.wait(lambda: view._highlighted_match == earlier_id)
+        self.assertLess(view.verticalScrollBar().value(), at_later)
+        self.assertEqual(self.store.get(other)['draft'], '这段要保留在草稿里')
+        self.assertFalse(dialog.history_older.isEnabled())
+        dialog.history_newer.click()
+        self.wait(lambda: view._highlighted_match == later_id)
+        dialog.history_search.clear()
+        self.assertFalse(view.cards[later_id].body.extraSelections())
+        self.assertTrue(dialog.history_find_bar.isHidden())
+        self.assertTrue(all(not dialog.history.item(i).isHidden() for i in range(dialog.history.count())))
+
+    def test_search_follows_active_branch_until_switched(self):
+        dialog = self.dialog
+        old = self.answer('原回答包含 Straße 和旧答案独有词。')
+        old_prompt = old.row['parent_id']
+        new_prompt = self.store.begin_request(dialog.current_id, '新问题', [], 'mistral', 'test-model',
+                                              edit_id=old_prompt)
+        self.store.complete_request(dialog.current_id, new_prompt, {**self.result(), 'text': '新答案独有词'})
+        dialog.render_transcript()
+        dialog.history_search.setText('STRASSE')
+        self.wait(lambda: not dialog.history_search_timer.isActive())
+        self.assertIn('没有匹配', dialog.history_find_status.text())
+        current = dialog.current_id
+        dialog.switch_branch(old_prompt)
+        self.assertEqual(dialog.current_id, current)
+        self.assertIn('1 条消息', dialog.history_find_status.text())
+        self.assertNotIn('没有匹配', dialog.history_find_status.text())
+        dialog.history_search.setText('旧答案独有词')
+        dialog.first_history_match()
+        self.wait(lambda: dialog.transcript._highlighted_match == old.row['id'])
+
+    def test_private_search_has_no_cross_chat_content_and_clears_on_close(self):
+        self.answer('普通窗口中的检索词')
+        private = self.dialog.open_private_chat()
+        identifier = private.current_id
+        prompt = private.store.begin_request(identifier, '只存在于无痕聊天的词', [], 'mistral', 'test')
+        private.store.complete_request(identifier, prompt, {**self.result(), 'text': '无痕回答可检索'})
+        private.render_transcript()
+        private.history_search.setText('普通窗口中的检索词')
+        self.wait(lambda: not private.history_search_timer.isActive())
+        self.assertIn('没有匹配', private.history_find_status.text())
+        private.history_search.setText('无痕回答可检索')
+        private.first_history_match()
+        self.wait(lambda: private.transcript._highlighted_match is not None)
+        self.assertEqual(self.store.search_messages('无痕回答可检索'), {})
+        private.close()
+        self.assertTrue(private.store.closed)
+
+    def test_group_search_stays_in_the_group_tab(self):
+        group = self.dialog.open_group_chat()
+        prompt = group.store.begin_request(group.current_id, '群聊专属检索词', [], 'mistral', 'test')
+        group.render_transcript()
+        group.history_search.setText('群聊专属检索词')
+        group.first_history_match()
+        self.wait(lambda: group.transcript._highlighted_match == prompt)
+        self.assertIs(self.dialog.tabs.currentWidget(), self.dialog.tab_pages['group'])
+        self.assertEqual(self.store.search_messages('群聊专属检索词'), {})
 
     def test_visible_cards_block_external_resources(self):
         card = self.answer('![image](https://example.com/track.png)\n\n<script>literal</script>')

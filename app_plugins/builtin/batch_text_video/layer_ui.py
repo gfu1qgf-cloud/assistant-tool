@@ -6,6 +6,7 @@ import threading
 import traceback
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .layers import MAX_IMAGES, MAX_TEXT_BOXES, TEXT_KINDS, normalize_layers, componentize_layers
 from .components import MAX_SEQUENCE_ITEMS, new_text_component
 from .component_ui import Combo
@@ -176,7 +177,7 @@ class LayerPanel(QtWidgets.QWidget):
         self.inspector.selectImagePool.connect(self.imagePoolRequested)
         self.inspector.message.connect(self.message)
         layout.addWidget(self.inspector, 1 if inspector_mode == 'batch' else 0)
-        self.hint = QtWidgets.QLabel("直接在预览中拖动框内移动，拖边或角缩放；Esc取消本次拖动。位置单位可切换，对齐在框内生效。图片保持原比例。")
+        self.hint = WrappedHint("直接在预览中拖动框内移动，拖边或角缩放；Esc取消本次拖动。位置单位可切换，对齐在框内生效。图片保持原比例。")
         self.hint.setWordWrap(True)
         self.hint.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Preferred)
         layout.addWidget(self.hint)

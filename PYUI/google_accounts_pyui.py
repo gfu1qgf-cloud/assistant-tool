@@ -5,6 +5,7 @@ from queue import Empty, SimpleQueue
 from weakref import ref
 
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.AppDataStorage import data_file
 from model.GoogleAccounts import GoogleAccountManager
 from model.GoogleAccountAuth import authorize
@@ -204,7 +205,7 @@ class GoogleAccountsPage(QtWidgets.QWidget):
 
     @staticmethod
     def label(text):
-        widget = QtWidgets.QLabel(text)
+        widget = WrappedHint(text)
         widget.setWordWrap(True)
         widget.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         return widget

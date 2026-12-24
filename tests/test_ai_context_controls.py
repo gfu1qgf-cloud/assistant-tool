@@ -1,8 +1,10 @@
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 from qt_compat import QtCore
 from tests import test_ai_model_client as base
 from app_plugins.builtin.ai_model_client.request_context import select_context
+from app_plugins.builtin.ai_model_client.group_service import group_messages, group_system, member_question
 from app_plugins.builtin.ai_model_client.ui import AIClientDialog
 
 
@@ -39,6 +41,39 @@ class ContextPolicyTests(unittest.TestCase):
         self.assertEqual(info['images'], 1)
         self.assertEqual(history[0]['images'], [{'file':'old'}])
 
+    def test_history_limit_accepts_500_and_keeps_only_newest_successful_rounds(self):
+        history = [dict(role=role, text=f'{role}-{index}', status='done', images=[])
+                   for index in range(503) for role in ('user', 'assistant')]
+        history.insert(-2, dict(role='assistant', text='failed answer', status='failed', images=[]))
+        prompt = {'text': '当前问题', 'images': []}
+        rows, info = select_context(history, prompt, rounds=501)
+        self.assertEqual(info['history_rounds'], 500)
+        self.assertEqual(info['omitted_messages'], 6)
+        self.assertEqual(len(rows), 1001)
+        self.assertEqual(rows[0]['text'], 'user-3')
+        self.assertEqual([row['text'] for row in rows[-3:]], ['user-502', 'assistant-502', '当前问题'])
+        rows, info = select_context(history, prompt, rounds=500, text_limit=28)
+        self.assertEqual(info['history_rounds'], 1)
+        self.assertEqual([row['text'] for row in rows], ['user-502', 'assistant-502', '当前问题'])
+
+    def test_group_can_include_500_previous_topics_and_trim_to_the_character_budget(self):
+        history = [dict(id=index * 2 + offset, role=role, text=f'{role}-{index}', status='done',
+                        metadata={}, images=[]) for index in range(503)
+                   for offset, role in enumerate(('user', 'assistant'))]
+        root = dict(id=1100, text='当前问题', images=[])
+        store = SimpleNamespace(messages=lambda *args, **kwargs: [*history, root])
+        member = {'name': '观察员', 'role': '找出重点'}
+        options = {'rounds': 500}
+        result, _ = group_messages(store, 'group', root['id'], root['id'], member, 1, options)
+        self.assertEqual(result[0]['text'].count('用户：'), 500)
+        self.assertIn('user-3\n\n', result[0]['text'])
+        self.assertNotIn('user-2\n\n', result[0]['text'])
+        expected = '此前群聊记录（参考）：\n用户：\nuser-502\n\n助手：\nassistant-502\n\n'
+        expected += member_question(root['text'], member, 1)
+        options['context_chars'] = len(group_system(member, options)) + len(expected)
+        result, _ = group_messages(store, 'group', root['id'], root['id'], member, 1, options)
+        self.assertEqual(result[0]['text'], expected)
+
 
 class ControlUITests(unittest.TestCase):
     setUpClass = base.UITests.__dict__['setUpClass']
@@ -46,6 +81,21 @@ class ControlUITests(unittest.TestCase):
     tearDown = base.UITests.tearDown
     wait = base.UITests.wait
     result = base.UITests.result
+
+    def test_context_rounds_can_be_saved_at_500_and_used_in_private(self):
+        self.dialog.rounds.setValue(500)
+        self.dialog.save_draft()
+        reopened = AIClientDialog(self.context, self.store)
+        try:
+            self.assertEqual(reopened.rounds.value(), 500)
+            self.assertEqual(reopened.options()['rounds'], 500)
+        finally:
+            reopened.close()
+            reopened.deleteLater()
+        private = self.dialog.open_private_chat()
+        private.rounds.setValue(500)
+        self.assertEqual(private.options()['rounds'], 500)
+        private.close()
 
     def test_font_change_scales_existing_code_and_persists_without_keys_change(self):
         prompt = self.store.begin_request(self.dialog.current_id, '问题', [], 'mistral', 'test')

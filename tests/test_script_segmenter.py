@@ -34,10 +34,11 @@ class SegmentationEngineTests(unittest.TestCase):
         for item in result["segments"]:
             self.assertEqual(item["text"], source[item["start"]:item["end"]].strip())
             if not item["warning"]:
+                tolerance = .3 if result['settings']['boundary_strategy'] == 'punctuation_first' else 0
                 self.assertLessEqual(item["estimated_seconds"] + result["settings"]["padding_seconds"],
-                                     item["seconds"] + .001)
-            elif '已并入上一段' in item['warning']:
-                self.assertIs(item, result['segments'][-1])
+                                     item["seconds"] + tolerance + .001)
+            elif '预计朗读加预留比' in item['warning']:
+                self.assertNotEqual(item["boundary"], "词间")
                 self.assertLessEqual(item['estimated_seconds'] + result['settings']['padding_seconds'],
                                      item['seconds'] + 3 + .001)
 
@@ -75,7 +76,7 @@ class SegmentationEngineTests(unittest.TestCase):
             self.assertTrue(all(s['seconds'] in durations for s in result['segments']))
             self.assert_integrity(source, result)
 
-    def test_punctuation_strategy_absorbs_short_tail_and_preserves_result_fields(self):
+    def test_punctuation_strategy_finishes_short_tail_with_small_tolerance_and_preserves_fields(self):
         source = ' '.join(['amen'] * 14) + '. ' + ' '.join(['amen'] * 22) + '. Amen.'
         result = split_copy(source, {'boundary_strategy': 'punctuation_first'})
         self.assertEqual([s['word_count'] for s in result['segments']], [14, 23])
@@ -85,12 +86,12 @@ class SegmentationEngineTests(unittest.TestCase):
         self.assertEqual(last['estimated_seconds'], 9.8)
         self.assertEqual(last['spoken_word_count'], 23)
         self.assertEqual(last['boundary'], '文案结束')
-        self.assertIn('已并入上一段', last['warning'])
-        self.assertIn('0.20秒', last['warning'])
-        self.assertEqual(result['warning_count'], 1)
+        self.assertEqual(last['warning'], '')
+        self.assertEqual(result['warning_count'], 0)
         self.assertEqual(result['estimated_seconds'], 15.7)
         self.assertEqual(result['video_seconds'], 18)
-        self.assertIn('超出10秒，需人工处理', format_result(result))
+        self.assertIn('【第2段｜10秒】', format_result(result))
+        self.assertNotIn('需人工处理', format_result(result))
         self.assertTrue(format_result(result).endswith(last['text']))
         self.assert_integrity(source, result)
 
@@ -107,31 +108,112 @@ class SegmentationEngineTests(unittest.TestCase):
                 self.assertIn('0.40秒', result['segments'][0]['warning'])
                 self.assert_integrity(source, result)
 
-    def test_short_tail_merge_allows_exactly_three_seconds_overrun_but_no_more(self):
+    def test_large_overrun_is_unfavorable_even_for_short_tails(self):
         first = ' '.join(['amen'] * 6) + '. '
         settings = {'durations': [6], 'words_per_minute': 60, 'pause_seconds': 0,
                     'padding_seconds': 0, 'boundary_strategy': 'punctuation_first'}
-        at_limit = first + ' '.join(['amen'] * 3) + '.'
-        result = split_copy(at_limit, settings)
-        self.assertEqual(len(result['segments']), 1)
-        self.assertEqual(result['segments'][0]['estimated_seconds'], 9)
-        self.assertIn('3.00秒', result['segments'][0]['warning'])
-        self.assert_integrity(at_limit, result)
-        # A long word adds a fractional reading unit, just beyond the boundary.
-        above_limit = first + 'amen amen abcdefghijklm.'
-        result = split_copy(above_limit, settings)
-        self.assertEqual(len(result['segments']), 2)
-        self.assertEqual(result['warning_count'], 0)
-        self.assert_integrity(above_limit, result)
+        for tail in ('amen amen.', 'amen amen amen.', 'amen amen abcdefghijklm.'):
+            with self.subTest(tail=tail):
+                source = first + tail
+                result = split_copy(source, settings)
+                self.assertEqual([s['text'] for s in result['segments']], [first.strip(), tail])
+                self.assertEqual(result['warning_count'], 0)
+                self.assert_integrity(source, result)
 
-    def test_short_tail_merge_counts_padding_in_overrun(self):
+    def test_phrase_join_counts_padding_once(self):
         source = ' '.join(['amen'] * 5) + '. amen amen.'
         result = split_copy(source, {'durations': [6], 'words_per_minute': 60,
-                                    'pause_seconds': 0, 'padding_seconds': 1,
+                                    'pause_seconds': 0, 'padding_seconds': .2,
                                     'boundary_strategy': 'punctuation_first'})
         self.assertEqual(len(result['segments']), 1)
         self.assertEqual(result['segments'][0]['estimated_seconds'], 7)
-        self.assertIn('2.00秒', result['segments'][0]['warning'])
+        self.assertIn('1.20秒', result['segments'][0]['warning'])
+        self.assert_integrity(source, result)
+
+    def test_reported_slovak_document_keeps_final_sentence_with_previous_text(self):
+        source = ('Každý, kto povie „Amen“, zažije niečo krásne. Posielam ti toto zázračné požehnanie; '
+                  'podeľ sa oň s ľuďmi, na ktorých ti záleží.\n'
+                  'Keď sa Pán vráti, zotrie tvoje slzy, očistí ťa od hriechov, '
+                  'obnoví tvoj život a privedie ťa do svojho večného kráľovstva.\n'
+                  'Ak po tomto požehnaní túžiš, podeľ sa oň s niekým, '
+                  's kým chceš vstúpiť do neba, a neváhaj napísať „Amen“.\n'
+                  'Po komentári si skontroluj súkromné správy.\n'
+                  'Dostane sa k tebe dobrá správa o Pánovi.')
+        result = split_copy(source, {'boundary_strategy': 'punctuation_first'})
+        self.assertEqual(len(result['segments']), 4)
+        self.assertEqual([s['seconds'] for s in result['segments']], [10, 10, 10, 8])
+        last = result['segments'][-1]
+        self.assertTrue(last['text'].startswith('Po komentári si skontroluj súkromné správy.'))
+        self.assertTrue(last['text'].endswith('Dostane sa k tebe dobrá správa o Pánovi.'))
+        self.assertEqual(last['word_count'], 14)
+        self.assertEqual(last['estimated_seconds'], 6.2)
+        self.assertEqual(last['warning'], '')
+        self.assert_integrity(source, result)
+
+    def test_comparable_short_phrases_can_share_a_clip(self):
+        phrase = ' '.join(['amen'] * 7) + '.'
+        source = phrase + ' ' + phrase
+        result = split_copy(source, {'boundary_strategy': 'punctuation_first',
+                                    'durations': [6], 'pause_seconds': 0, 'padding_seconds': .8})
+        self.assertEqual([s['text'] for s in result['segments']], [source])
+        self.assertEqual(result['segments'][0]['estimated_seconds'], 5.6)
+        self.assertIn('0.40秒', result['segments'][0]['warning'])
+        self.assert_integrity(source, result)
+
+    def test_useful_phrase_join_applies_to_all_duration_modes(self):
+        for durations in ([6, 8, 10], [10], [8], [6]):
+            with self.subTest(durations=durations):
+                maximum = max(durations)
+                phrase = ' '.join(['amen'] * (maximum // 2)) + '.'
+                source = phrase + ' ' + phrase
+                result = split_copy(source, {'boundary_strategy': 'punctuation_first',
+                                            'durations': durations, 'words_per_minute': 60,
+                                            'pause_seconds': 0, 'padding_seconds': 1})
+                self.assertEqual(len(result['segments']), 1)
+                self.assertEqual(result['segments'][0]['seconds'], maximum)
+                self.assertIn('1.00秒', result['segments'][0]['warning'])
+                self.assert_integrity(source, result)
+
+    def test_same_join_can_be_chosen_at_the_beginning_middle_or_end(self):
+        settings = {'boundary_strategy': 'punctuation_first', 'words_per_minute': 60,
+                    'pause_seconds': 0, 'padding_seconds': 0}
+        full = ' '.join(['amen'] * 10) + '.'
+        joined = ' '.join(['amen'] * 6) + '. ' + ' '.join(['amen'] * 5) + '.'
+        for expected in ([joined, full], [full, joined, full], [full, joined]):
+            with self.subTest(expected=expected):
+                source = ' '.join(expected)
+                result = split_copy(source, settings)
+                self.assertEqual([s['text'] for s in result['segments']], expected)
+                self.assertEqual(result['warning_count'], 1)
+                self.assert_integrity(source, result)
+
+    def test_global_plan_moves_an_earlier_break_to_avoid_an_overlong_merge(self):
+        settings = {'boundary_strategy': 'punctuation_first', 'words_per_minute': 60,
+                    'pause_seconds': 0, 'padding_seconds': 0}
+        first = ' '.join(['amen'] * 6) + '.'
+        second = ' '.join(['amen'] * 4) + '. Amen amen.'
+        source = first + ' ' + second
+        result = split_copy(source, settings)
+        self.assertEqual([s['text'] for s in result['segments']], [first, second])
+        self.assertEqual(result['warning_count'], 0)
+        self.assert_integrity(source, result)
+
+    def test_reported_prayer_merges_ending_and_moves_earlier_breaks(self):
+        source = ('Počas vianočného pôstu povedz Bohu tieto tri vety: Prvá veta: „Pane, ak som tento rok urobil niečo zlé, '
+                  'zišiel z cesty alebo Ti spôsobil bolesť, prosím Ťa, odpusť mi a vráť moje srdce pred Tvoju tvár.“ '
+                  'Druhá veta: „Nebeský Otče, ďakujem Ti za Tvoju starostlivosť a vedenie počas celého roka; '
+                  'nech prežívam čokoľvek, Tvoja prítomnosť je pokojom.“ Tretia veta: „Pane, odovzdávam Ti zajtrajšok '
+                  'aj budúcnosť; prosím Ťa, veď ma svojím slovom, aby som s novou silou kráčal ďalej po ceste, '
+                  'ktorú si mi pripravil.“ Ak sa takto chceš modliť, napíš do komentára „Amen“. '
+                  'Nech Kristov pokoj príde k tebe a do tvojho domu.')
+        result = split_copy(source, {'boundary_strategy': 'punctuation_first'})
+        segments = result['segments']
+        self.assertEqual(len(segments), 5)
+        self.assertTrue(segments[1]['text'].endswith('pred Tvoju tvár.“'))
+        self.assertTrue(segments[2]['text'].startswith('Druhá veta:'))
+        self.assertTrue(segments[-1]['text'].endswith('„Amen“. Nech Kristov pokoj príde k tebe a do tvojho domu.'))
+        self.assertEqual(segments[-1]['seconds'], 10)
+        self.assertEqual(segments[-1]['estimated_seconds'], 10.265)
         self.assert_integrity(source, result)
 
     def test_short_tail_merge_does_not_absorb_oversized_units(self):
@@ -145,14 +227,100 @@ class SegmentationEngineTests(unittest.TestCase):
                 self.assertTrue(any('单个完整词' in s['warning'] for s in result['segments']))
                 self.assert_integrity(source, result)
 
-    def test_short_tail_merge_only_changes_last_pair_and_keeps_list_marker_and_quote(self):
+    def test_middle_complete_phrases_merge_despite_reported_point_zero_four_overrun(self):
+        first = '26: „Nech ťa Pán požehná a nech ťa chráni!'
+        second = 'Nech Pán rozjasní svoju tvár nad tebou a nech ti je milostivý!'
+        # Keep 26: inside the source, not at a line-leading ordinal position;
+        # preserve the real colon pause used when timing the reported document.
+        source = ' '.join(['amen'] * 23) + '. ' + first + '\n' + second + '\n' + 'amen ' * 40
+        result = split_copy(source, {'boundary_strategy': 'punctuation_first'})
+        merged = next(s for s in result['segments'] if s['text'].startswith('26:'))
+        self.assertEqual(merged['text'], first + '\n' + second)
+        self.assertEqual(merged['estimated_seconds'], 9.64)
+        self.assertEqual(merged['seconds'], 10)
+        self.assertEqual(merged['warning'], '')
+        self.assertNotEqual(merged['index'], len(result['segments']))
+        self.assert_integrity(source, result)
+
+    def test_complete_phrase_tolerance_warning_boundary_in_all_modes(self):
+        for durations in ([6, 8, 10], [10], [8], [6]):
+            with self.subTest(durations=durations):
+                maximum = max(durations)
+                phrase = ' '.join(['amen'] * (maximum // 2)) + '.'
+                source = phrase + ' ' + phrase
+                settings = {'durations': durations, 'boundary_strategy': 'punctuation_first',
+                            'words_per_minute': 60, 'pause_seconds': 0, 'padding_seconds': .3}
+                at_limit = split_copy(source, settings)
+                self.assertEqual(len(at_limit['segments']), 1)
+                self.assertEqual(at_limit['segments'][0]['seconds'], maximum)
+                self.assertEqual(at_limit['warning_count'], 0)
+                self.assert_integrity(source, at_limit)
+                beyond = split_copy(source, {**settings, 'padding_seconds': .301})
+                self.assertEqual(len(beyond['segments']), 1)
+                self.assertEqual(beyond['warning_count'], 1)
+                self.assert_integrity(source, beyond)
+
+    def test_tolerance_finishes_phrases_without_extending_word_fallback(self):
+        source = 'amen ' * 70
+        result = split_copy(source, {'boundary_strategy': 'punctuation_first',
+                                    'words_per_minute': 300, 'padding_seconds': .3})
+        first = result['segments'][0]
+        self.assertEqual(len(result['segments']), 2)
+        self.assertLessEqual(first['estimated_seconds'] + .3, 10)
+        self.assert_integrity(source, result)
+
+    def test_automatic_tolerance_does_not_downgrade_to_shorter_video_length(self):
+        source = ' '.join(['amen'] * 15) + '.'
+        result = split_copy(source, {'boundary_strategy': 'punctuation_first',
+                                    'pause_seconds': 0, 'padding_seconds': .2})
+        self.assertEqual(result['segments'][0]['estimated_seconds'], 6)
+        self.assertEqual(result['segments'][0]['seconds'], 8)
+        self.assertEqual(result['warning_count'], 0)
+
+    def test_fewest_strategy_still_uses_strict_budget(self):
+        phrase = ' '.join(['amen'] * 5) + '.'
+        source = phrase + ' ' + phrase
+        result = split_copy(source, {'words_per_minute': 60, 'pause_seconds': 0, 'padding_seconds': .3})
+        self.assertEqual(len(result['segments']), 2)
+        self.assert_integrity(source, result)
+
+    def test_numeric_ranges_keep_unicode_connectors_and_spoken_timing(self):
+        for connector in ('–', '—', '‒', '−'):
+            for strategy in ('punctuation_first', 'fewest'):
+                with self.subTest(connector=connector, strategy=strategy):
+                    reference = '6,24' + connector + '26'
+                    source = 'amen ' * 20 + reference + ': Amen. ' + 'amen ' * 30
+                    spans = [source[a:b] for a, b in word_spans(source)]
+                    self.assertIn(reference, spans)
+                    result = split_copy(source, {'boundary_strategy': strategy})
+                    self.assertTrue(any(reference in s['text'] for s in result['segments']))
+                    self.assert_integrity(source, result)
+                    reference_only = split_copy(reference)
+                    self.assertEqual(reference_only['segments'][0]['spoken_word_count'], 7)
+
+    def test_non_numeric_dash_remains_a_natural_boundary(self):
+        source = 'amen–Boh'
+        self.assertEqual([source[a:b] for a, b in word_spans(source)], ['amen', 'Boh'])
+
+    def test_oversized_numeric_range_remains_whole_with_explicit_warning(self):
+        source = '1234567890–1234567890'
+        for strategy in ('punctuation_first', 'fewest'):
+            with self.subTest(strategy=strategy):
+                result = split_copy(source, {'durations': [6], 'boundary_strategy': strategy})
+                self.assertEqual(len(result['segments']), 1)
+                self.assertEqual(result['segments'][0]['text'], source)
+                self.assertEqual(result['segments'][0]['spoken_word_count'], 21)
+                self.assertEqual(result['warning_count'], 1)
+                self.assert_integrity(source, result)
+
+    def test_avoids_overlong_join_and_keeps_list_marker_and_quote(self):
         source = (' '.join(['amen'] * 6) + '.\n') * 3 + '1. “Amen!”'
         result = split_copy(source, {'durations': [6], 'words_per_minute': 60,
                                     'pause_seconds': 0, 'padding_seconds': 0,
                                     'boundary_strategy': 'punctuation_first'})
-        self.assertEqual([s['word_count'] for s in result['segments']], [6, 6, 8])
-        self.assertTrue(result['segments'][-1]['text'].endswith('1. “Amen!”'))
-        self.assertEqual(result['warning_count'], 1)
+        self.assertEqual([s['word_count'] for s in result['segments']], [6, 6, 6, 2])
+        self.assertEqual(result['segments'][-1]['text'], '1. “Amen!”')
+        self.assertEqual(result['warning_count'], 0)
         self.assert_integrity(source, result)
 
     def test_fewest_strategy_and_single_short_source_keep_existing_behavior(self):
@@ -171,7 +339,8 @@ class SegmentationEngineTests(unittest.TestCase):
         self.assertEqual(len(split_copy(short, {'boundary_strategy': 'punctuation_first'})['segments']), 1)
         source = 'Amen. ' + ' '.join(['amen'] * 70) + '.'
         result = split_copy(source, {'boundary_strategy': 'punctuation_first'})
-        self.assertEqual(result['segments'][0]['text'], 'Amen.')
+        self.assertTrue(result['segments'][0]['text'].startswith('Amen.'))
+        self.assertEqual(len(result['segments']), 3)
         self.assertTrue(any(s['boundary'] == '词间' for s in result['segments']))
         self.assertEqual(result['warning_count'], 0)
         self.assert_integrity(source, result)
@@ -212,10 +381,7 @@ class SegmentationEngineTests(unittest.TestCase):
                     result = split_copy(source,{'boundary_strategy':strategy,'durations':durations})
                     self.assertTrue(any('1. Pane' in s['text'] for s in result['segments']))
                     self.assertFalse(any(re.search(r'\b1\.$',s['text']) for s in result['segments']))
-                    expected_warnings = int(strategy == 'punctuation_first' and durations == [8])
-                    self.assertEqual(result['warning_count'], expected_warnings)
-                    if expected_warnings:
-                        self.assertIn('已并入上一段', result['segments'][-1]['warning'])
+                    self.assertEqual(result['warning_count'], 0)
                     self.assert_integrity(source,result)
 
     def test_list_marker_formats_stay_attached_with_spaces_indents_and_line_endings(self):
@@ -367,7 +533,8 @@ class SegmentationEngineTests(unittest.TestCase):
         long_result = split_copy(long_source)
         self.assertEqual(len(long_result["segments"]), 1)
         self.assertEqual(long_result["warning_count"], 1)
-        self.assertIn("需人工处理", format_result(long_result))
+        self.assertIn('【第1段｜10秒】', format_result(long_result))
+        self.assertNotIn('需人工处理', format_result(long_result))
         self.assert_integrity(long_source, long_result)
 
     def test_unbreakable_oversized_latin_word_is_not_silently_accepted(self):
@@ -634,23 +801,25 @@ class SegmentationUiTests(unittest.TestCase):
         plugin.quick_copy.completed({'text':'late outcome','count':1,'warnings':0})
         self.assertEqual(self.app.clipboard().text(),'unchanged')
 
-    def test_quick_copy_oversized_segment_keeps_warning_in_clipboard_and_log(self):
+    def test_quick_copy_oversized_segment_uses_normal_label_and_keeps_warning_in_log(self):
         plugin = self.quick_plugin()
         self.context.targets = [self.task(1,'x'*400)]
         plugin.copy_segments([0])
         self.wait_quick_copy(plugin)
-        self.assertIn('需人工处理',self.app.clipboard().text())
+        self.assertIn('【第1段｜10秒】',self.app.clipboard().text())
+        self.assertNotIn('需人工处理',self.app.clipboard().text())
         self.assertIn('1段超时需人工核对',self.context.logs[-1])
 
     def test_quick_copy_short_tail_uses_merged_result_and_keeps_overrun_notice(self):
         plugin = self.quick_plugin()
-        source = ' '.join(['amen'] * 14) + '. ' + ' '.join(['amen'] * 22) + '. Amen.'
+        source = ' '.join(['amen'] * 14) + '. ' + ' '.join(['amen'] * 22) + '. Amen Amen.'
         self.context.config[CONFIG_KEY] = {'boundary_strategy': 'punctuation_first'}
         self.context.targets = [self.task(1, source)]
         plugin.copy_segments([0])
         self.wait_quick_copy(plugin)
         copied = self.app.clipboard().text()
-        self.assertIn('第2段｜超出10秒，需人工处理', copied)
+        self.assertIn('【第2段｜10秒】', copied)
+        self.assertNotIn('需人工处理', copied)
         self.assertNotIn('第3段', copied)
         self.assertTrue(copied.endswith('Amen.'))
         self.assertIn('1段超时需人工核对', self.context.logs[-1])

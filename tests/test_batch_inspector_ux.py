@@ -148,6 +148,7 @@ class InspectorTests(unittest.TestCase):
         editor.panel.text_properties.controls['font_max'].setValue(72)
         self.assertEqual(results[-1]['layer']['font_max'],72)
         caption=CaptionNodeEditor({},results.append)
+        caption.mode.setCurrentIndex(caption.mode.findData('batch'))
         self.assertEqual(caption.panel.editor.mode,'node_caption')
         self.assertNotIn('source',caption.panel.editor.sections)
 

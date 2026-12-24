@@ -2,6 +2,7 @@ from functools import partial
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.AppDataStorage import data_file
 from .core import MAX_BYTES, generate, run_scan
 
@@ -23,7 +24,7 @@ class QRDialog(QtWidgets.QDialog):
         root=QtWidgets.QVBoxLayout(self)
         self.tabs=QtWidgets.QTabWidget()
         root.addWidget(self.tabs,1)
-        self.status=QtWidgets.QLabel('默认在本机识别，不会自动打开二维码内容。')
+        self.status=WrappedHint('默认在本机识别，不会自动打开二维码内容。')
         self.status.setWordWrap(True)
         self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         root.addWidget(self.status)
@@ -58,7 +59,7 @@ class QRDialog(QtWidgets.QDialog):
             row=QtWidgets.QHBoxLayout()
             for widget in widgets: row.addWidget(widget)
             form.addRow(label,row)
-        hint=QtWidgets.QLabel('版本越高，格子越多；纠错越高，可用容量越少。建议至少留 4 格白边，掩模由编码器选。')
+        hint=WrappedHint('版本越高，格子越多；纠错越高，可用容量越少。建议至少留 4 格白边，掩模由编码器选。')
         hint.setWordWrap(True)
         form_panel.addWidget(hint)
         _,self.copy_image,self.save_image=self.buttons(form_panel,[('生成预览',self.make_code),
@@ -210,7 +211,7 @@ class QRDialog(QtWidgets.QDialog):
         box=QtWidgets.QDialog(self)
         box.setWindowTitle('确认发送截图给 AI')
         layout=QtWidgets.QFormLayout(box)
-        info=QtWidgets.QLabel('会把当前图片发送到所选服务商，可能收费。验证码、登录、付款或私人二维码请勿发送。')
+        info=WrappedHint('会把当前图片发送到所选服务商，可能收费。验证码、登录、付款或私人二维码请勿发送。')
         info.setWordWrap(True)
         layout.addRow(info)
         providers=self.combo([(PROVIDERS[key],key) for key in ('openai','gemini','openrouter')])

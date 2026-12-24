@@ -2,12 +2,25 @@
 from collections import Counter
 from copy import deepcopy
 from datetime import datetime
+from model.TaskIdentity import default_task_creator
 
 AUTO_WRITE_KEY = 'daily_quantity_auto_write'
 
 
 def auto_write_enabled(config):
     return config.get(AUTO_WRITE_KEY) is True
+
+
+def has_quantity_sheet(config):
+    return bool(str(config.get("daily_quantity_sheet_url") or "").strip())
+
+
+def has_quantity_creator(config):
+    return bool(default_task_creator(config))
+
+
+def auto_write_ready(config):
+    return auto_write_enabled(config) and has_quantity_sheet(config) and has_quantity_creator(config)
 
 
 def valid_preview(value, day):

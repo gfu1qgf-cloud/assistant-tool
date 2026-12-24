@@ -1,5 +1,6 @@
 """One batch confirmation for owner-only revocation in a specified folder."""
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 from .ownership import folder_id
 from .ownership_ui import EMAIL_ROLE, READY_ROLE
@@ -122,7 +123,7 @@ class RevokeSharesDialog(QtWidgets.QDialog):
 
     @staticmethod
     def label(text):
-        label = QtWidgets.QLabel(text)
+        label = WrappedHint(text)
         label.setWordWrap(True)
         label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         return label

@@ -9,7 +9,7 @@ from unittest.mock import patch, MagicMock
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from qt_compat import QtWidgets
-from model.FirstRun import (first_use_state, initial_settings, create_normal_config,
+from model.FirstRun import (first_use_state, initial_settings,
                             FirstUseDecision, read_config_object, DEFAULT_DISABLED_PLUGINS)
 from PYUI.first_run_pyui import FirstRunDialog, configure_first_use
 
@@ -35,8 +35,6 @@ class FirstUseModelTests(unittest.TestCase):
     def test_missing_config_with_old_credentials_is_recovery_not_fresh(self):
         (self.root / 'GoogleSheetsToken.json').write_text('synthetic old token')
         self.assertEqual(first_use_state(self.root), 'recovery')
-        with self.assertRaises(ValueError):
-            create_normal_config(self.root, {})
         self.assertFalse((self.root / 'config.json').exists())
 
     def test_corrupt_old_inventory_is_recovery_without_parsing_it(self):
@@ -44,19 +42,18 @@ class FirstUseModelTests(unittest.TestCase):
         with patch('model.PrivateDataCatalog.catalog', side_effect=AssertionError('no parsing for detection')):
             self.assertEqual(first_use_state(self.root), 'recovery')
 
-    def test_normal_first_config_contains_chosen_settings(self):
-        value = initial_settings(self.root, task_path=str(self.root), offline=True, model='small')
-        create_normal_config(self.root, value)
-        result = json.loads((self.root / 'config.json').read_text())
+    def test_draft_contains_chosen_settings_without_writing(self):
+        result = initial_settings(self.root, task_path=str(self.root), offline=True, model='small')
         self.assertEqual(result['smart_video_editor']['whisper_model_size'], 'small')
         self.assertEqual(result['task_path'], str(self.root))
         self.assertTrue(result['offline_mode'])
         self.assertFalse(result['run_upload'])
-        self.assertEqual(first_use_state(self.root), 'existing')
-        self.assertFalse(list(self.root.glob('.first-use-*')))
+        self.assertEqual(first_use_state(self.root), 'fresh')
+        self.assertFalse((self.root / 'config.json').exists())
 
     def test_requested_optional_plugins_default_off_but_flow_is_unchanged(self):
         value = initial_settings(self.root)
+        self.assertEqual(value['smart_video_editor']['whisper_model_size'], 'large-v3')
         self.assertTrue(all(value['plugin_enabled'][key] is False for key in DEFAULT_DISABLED_PLUGINS))
         self.assertTrue(value['plugin_enabled'].get('flow_assistant', True))
         self.assertTrue(value['plugin_enabled'].get('batch_text_video', True))
@@ -66,20 +63,20 @@ class FirstUseModelTests(unittest.TestCase):
         file = self.root / 'config.json'
         original = json.dumps(config).encode('utf-8')
         file.write_bytes(original)
-        configure_first_use(self.root)
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        def choose_migration(dialog):
+            dialog.existing.click()
+            dialog.migrate.click()
+            return dialog.result()
+        with patch.object(FirstRunDialog, 'exec', new=choose_migration):
+            self.assertEqual(configure_first_use(self.root).mode, 'migrate_veracrypt')
+        app.processEvents()
         self.assertEqual(file.read_bytes(), original)
 
     def test_shipped_example_matches_first_use_plugin_defaults(self):
         root = Path(__file__).resolve().parents[1]
         value = read_config_object(root / 'config.example.json')
         self.assertTrue(all(value['plugin_enabled'][key] is False for key in DEFAULT_DISABLED_PLUGINS))
-
-    def test_existing_config_is_never_overwritten(self):
-        target = self.root / 'config.json'
-        target.write_bytes(b'old exact bytes')
-        with self.assertRaises(ValueError):
-            create_normal_config(self.root, {'new': True}, restoring=True)
-        self.assertEqual(target.read_bytes(), b'old exact bytes')
 
     def test_missing_example_bad_object_and_invalid_task_directory_are_explained(self):
         with self.assertRaisesRegex(ValueError, '任务目录'):
@@ -90,33 +87,6 @@ class FirstUseModelTests(unittest.TestCase):
         (self.root / 'config.example.json').unlink()
         with self.assertRaisesRegex(ValueError, '完整程序包'):
             initial_settings(self.root)
-
-    def test_explicit_restore_preserves_backup_and_other_files(self):
-        token = self.root / 'GoogleSheetsToken.json'
-        token.write_bytes(b'synthetic token')
-        value = {'business': 'synthetic retained'}
-        create_normal_config(self.root, value, restoring=True)
-        self.assertEqual(token.read_bytes(), b'synthetic token')
-        self.assertEqual(read_config_object(self.root / 'config.json'), value)
-
-    def test_write_failure_does_not_create_half_config(self):
-        with patch('model.FirstRun.tempfile.mkstemp', side_effect=PermissionError('readonly')):
-            with self.assertRaises(PermissionError):
-                create_normal_config(self.root, {})
-        self.assertFalse((self.root / 'config.json').exists())
-
-    def test_concurrent_target_creation_is_not_clobbered(self):
-        import model.FirstRun as first
-        old_mkstemp = first.tempfile.mkstemp
-        def race(*args, **kwargs):
-            result = old_mkstemp(*args, **kwargs)
-            (self.root / 'config.json').write_bytes(b'other process')
-            return result
-        with patch.object(first.tempfile, 'mkstemp', side_effect=race):
-            with self.assertRaises(FileExistsError):
-                create_normal_config(self.root, {'new': True})
-        self.assertEqual((self.root / 'config.json').read_bytes(), b'other process')
-
 
 class FirstUseUiTests(unittest.TestCase):
     @classmethod
@@ -129,64 +99,74 @@ class FirstUseUiTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         (self.root / 'config.example.json').write_text('{"run_upload": false}')
 
-    def test_normal_wizard_creates_and_next_launch_skips(self):
+    def test_quick_start_reveals_advanced_options_only_on_request(self):
         dialog = FirstRunDialog(self.root)
+        dialog.show()
+        dialog.accept()
+        self.assertIsNone(dialog.decision)
+        self.assertTrue(dialog.quick_start.isVisible())
+        self.assertTrue(dialog.existing.isVisible())
+        self.assertFalse(dialog.open_existing_button.isVisible())
+        self.assertFalse(dialog.task_path.isVisible())
+        dialog.quick_start.click()
+        self.assertTrue(dialog.advanced.isVisible())
+        self.assertFalse(dialog.task_path.isVisible())
+        dialog.advanced.click()
+        self.assertTrue(dialog.task_path.isVisible())
         dialog.accept()
         self.assertEqual(dialog.result(), QtWidgets.QDialog.Accepted)
-        self.assertTrue(dialog.decision.created)
-        self.assertEqual(configure_first_use(self.root).mode, 'existing')
-        dialog.deleteLater()
-
-    def test_vc_choice_keeps_seed_in_memory_without_plaintext_copy(self):
-        dialog = FirstRunDialog(self.root, force_vc=True)
-        self.assertFalse(dialog.normal.isEnabled())
-        dialog.accept()
         self.assertEqual(dialog.decision.mode, 'veracrypt')
-        self.assertIsInstance(dialog.decision.initial_config, dict)
+        self.assertEqual(dialog.decision.initial_config['smart_video_editor']['whisper_model_size'], 'large-v3')
         self.assertFalse((self.root / 'config.json').exists())
         dialog.deleteLater()
 
     def test_cancel_and_readonly_error_do_not_start(self):
         dialog = FirstRunDialog(self.root)
-        with patch('PYUI.first_run_pyui.create_normal_config', side_effect=PermissionError('readonly')):
+        dialog.quick_start.click()
+        with patch('PYUI.first_run_pyui.initial_settings', side_effect=PermissionError('readonly')):
             dialog.accept()
         self.assertIsNone(dialog.decision)
-        self.assertIn('可写位置', dialog.status.text())
+        self.assertIn('无法继续', dialog.status.text())
         dialog.reject()
         self.assertFalse((self.root / 'config.json').exists())
         dialog.deleteLater()
 
     def test_existing_volume_opens_without_reading_template_or_creating_config(self):
         (self.root / 'config.example.json').unlink()
-        dialog = FirstRunDialog(self.root, force_vc=True)
+        dialog = FirstRunDialog(self.root)
         try:
-            with patch('PYUI.first_run_pyui.initial_settings') as seed, \
-                 patch('PYUI.first_run_pyui.create_normal_config') as create:
+            with patch('PYUI.first_run_pyui.initial_settings') as seed:
+                dialog.existing.click()
                 dialog.open_existing_button.click()
             self.assertEqual(dialog.result(), QtWidgets.QDialog.Accepted)
             self.assertEqual(dialog.decision.mode, 'existing_veracrypt')
             self.assertIsNone(dialog.decision.initial_config)
-            self.assertFalse(dialog.decision.created)
             seed.assert_not_called()
-            create.assert_not_called()
             self.assertFalse((self.root / 'config.json').exists())
         finally:
             dialog.deleteLater()
 
-    def test_recovery_page_only_allows_restore_or_exit(self):
-        (self.root / 'config2.json').write_text('{}')
+    def test_recovery_only_passes_backup_in_memory(self):
+        backup = self.root / 'config2.json'
+        backup.write_text('{"sentinel": true}')
         dialog = FirstRunDialog(self.root)
         self.assertEqual(dialog.state, 'recovery')
-        self.assertFalse(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+        self.assertFalse(dialog.quick_start.isEnabled())
         dialog.accept()
         self.assertFalse((self.root / 'config.json').exists())
         self.assertIsNone(dialog.decision)
+        dialog.existing.click()
+        with patch.object(QtWidgets.QFileDialog, 'getOpenFileName', return_value=(str(backup), '')):
+            dialog.restore.click()
+        self.assertEqual(dialog.decision, FirstUseDecision('restore_veracrypt', {'sentinel': True}))
+        self.assertFalse((self.root / 'config.json').exists())
+        self.assertEqual(backup.read_text(), '{"sentinel": true}')
         dialog.deleteLater()
 
     def test_bound_startup_does_not_open_first_use_dialog(self):
         (self.root / 'storage_bootstrap.json').write_text('invalid but bound')
         with patch('PYUI.first_run_pyui.FirstRunDialog') as dialog:
-            self.assertEqual(configure_first_use(self.root).mode, 'existing')
+            self.assertEqual(configure_first_use(self.root).mode, 'bound')
         dialog.assert_not_called()
 
     def test_whisper_error_dialog_contains_retention_guidance_and_redacts_secrets(self):
@@ -299,6 +279,31 @@ class FreshVcTests(unittest.TestCase):
             self.initialize()
         self.assertEqual((self.program / 'GoogleDriveToken.json').read_text(), 'old synthetic')
 
+    def test_explicit_backup_only_writes_inside_the_volume_and_never_overwrites(self):
+        from model.ProtectedStorage import StorageUnavailable, initialize_fresh
+        old = self.program / 'config.bak.json'
+        old.write_bytes(b'{"sentinel": true}')
+        seed = read_config_object(old)
+        root, _ = initialize_fresh(self.program, self.provider, self.provider.volume, seed, restoring=True)
+        self.assertEqual(read_config_object(root / 'config.json'), seed)
+        self.assertEqual(json.loads((root / 'migration.manifest.json').read_text())['origin'], 'config_backup')
+        self.assertEqual(old.read_bytes(), b'{"sentinel": true}')
+        self.assertFalse((self.program / 'config.json').exists())
+        with self.assertRaises(StorageUnavailable):
+            initialize_fresh(self.program, self.provider, self.provider.volume, {'sentinel': False}, restoring=True)
+        self.assertEqual(read_config_object(root / 'config.json'), seed)
+
+    def test_concurrent_config_creation_does_not_publish_volume_copy(self):
+        from model.ProtectedStorage import StorageUnavailable
+        target = self.program / 'config.json'
+        def create_legacy_on_race(message, percent):
+            if percent == 90:
+                target.write_bytes(b'other process')
+        with self.assertRaises(StorageUnavailable):
+            self.initialize(create_legacy_on_race)
+        self.assertEqual(target.read_bytes(), b'other process')
+        self.assertFalse((self.volume / 'AssistantToolData').exists())
+
     def test_volume_loss_and_cancel_do_not_publish_complete_config(self):
         from model.ProtectedStorage import StorageUnavailable
         from model.VeraCryptVolumes import VolumeError
@@ -332,11 +337,10 @@ class FreshVcTests(unittest.TestCase):
         import time
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         self.provider.mounted = lambda: [self.provider.volume]
-        chooser = StorageChooser(self.program, provider=self.provider, initial_config={'run_upload': False})
-        self.assertIn('新建首次配置', chooser.migrate_button.text())
-        chooser.closed_confirm.setChecked(True)
-        with patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.Yes):
-            chooser.start_migration()
+        chooser = StorageChooser(self.program, provider=self.provider, initial_config={'run_upload': False}, setup_kind='new')
+        self.assertIn('加密卷内创建', chooser.migrate_button.text())
+        self.assertTrue(chooser.closed_confirm.isHidden())
+        chooser.start_migration()
         deadline = time.monotonic() + 5
         while chooser.worker is not None and time.monotonic() < deadline:
             app.processEvents()
@@ -347,6 +351,24 @@ class FreshVcTests(unittest.TestCase):
         self.assertTrue((chooser.selection[2] / 'config.json').is_file())
         chooser.deleteLater()
         app.processEvents()
+
+    def test_quick_start_cannot_use_a_volume_with_existing_data(self):
+        from PYUI.protected_storage_pyui import StorageChooser
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        (self.volume / 'AssistantToolData').mkdir()
+        self.provider.mounted = lambda: [self.provider.volume]
+        chooser = StorageChooser(self.program, provider=self.provider, initial_config={}, setup_kind='new')
+        try:
+            self.assertEqual(chooser.volumes.count(), 0)
+            self.assertFalse(chooser.migrate_button.isEnabled())
+            self.assertTrue(chooser.use_button.isHidden())
+            chooser.start_migration()
+            chooser.use_existing()
+            self.assertIsNone(chooser.selection)
+            self.assertIsNone(chooser.worker)
+        finally:
+            chooser.deleteLater()
+            app.processEvents()
 
     def test_bootstrap_write_failure_keeps_volume_copy_and_closes_storage(self):
         from PYUI import protected_storage_pyui as ui
@@ -408,27 +430,27 @@ class MainStartupFlowTests(unittest.TestCase):
         exec(compile(ast.Module(body=[function], type_ignores=[]), 'main.py', 'exec'), namespace)
         return namespace['main'], namespace
 
-    def test_cancel_first_use_stops_before_private_storage_or_model(self):
+    def test_cancel_wizard_stops_before_private_services_or_model(self):
         main, namespace = self.main_function()
-        with patch('PYUI.first_run_pyui.configure_first_use', return_value=None), \
-             patch('PYUI.protected_storage_pyui.configure_startup') as storage:
+        with patch('PYUI.first_run_pyui.configure_first_use', side_effect=AssertionError('旧草稿窗口不再调用')), \
+             patch('PYUI.protected_storage_pyui.configure_startup', return_value=None) as storage:
             self.assertEqual(main(), 0)
-        storage.assert_not_called()
+        storage.assert_called_once_with(namespace['APP_ROOT'], force=True)
+        namespace['configure_offline'].assert_not_called()
 
-    def test_open_existing_volume_uses_existing_storage_only(self):
+    def test_failed_storage_configuration_reports_error_before_private_services(self):
         main, namespace = self.main_function()
-        with patch('PYUI.first_run_pyui.configure_first_use',
-                   return_value=FirstUseDecision('existing_veracrypt')), \
-             patch('PYUI.protected_storage_pyui.configure_startup', side_effect=ValueError('fixture')) as storage:
+        with patch('PYUI.protected_storage_pyui.configure_startup', side_effect=ValueError('fixture')) as storage:
             self.assertEqual(main(), 2)
-        storage.assert_called_once_with(namespace['APP_ROOT'], force=True, initial_config=None, existing_only=True)
+        storage.assert_called_once_with(namespace['APP_ROOT'], force=True)
+        namespace['QtWidgets'].QMessageBox.critical.assert_called_once_with(None, '加密存储未就绪', 'fixture')
+        namespace['configure_offline'].assert_not_called()
 
     def test_online_model_failure_explains_then_exits_without_main_window(self):
         import globalValue
         from PYUI import main_pyui
         main, namespace = self.main_function()
-        with patch('PYUI.first_run_pyui.configure_first_use', return_value=FirstUseDecision()), \
-             patch('PYUI.protected_storage_pyui.configure_startup', return_value=None), \
+        with patch('PYUI.protected_storage_pyui.configure_startup', return_value=MagicMock()), \
              patch('model.AppLogger.configure_application_logging', return_value=(MagicMock(), Path('test.log'))), \
              patch('model.AppLogger.install_exception_hooks'), \
              patch.object(globalValue.globalValue, 'get_whisper_model', side_effect=RuntimeError('synthetic model failure')), \

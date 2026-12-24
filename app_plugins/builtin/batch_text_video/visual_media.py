@@ -4,6 +4,7 @@ import copy
 from pathlib import Path
 import subprocess
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .visual_animation import DEFAULTS as ANIMATION_DEFAULTS, SHOW_DEFAULTS, normalize_animation, show_window
 from .chroma_matte import DEFAULTS as MATTE_DEFAULTS, KEY_COLORS, levels, remap, key_filters, MatteLevels, softness_width
 from .chroma_key import (DEFAULTS as KEY_DEFAULTS, normalize_key, key_color, despill_type,
@@ -396,7 +397,7 @@ class VisualProperties(QtWidgets.QWidget):
         master.setToolTip('总开关。取消后不运行任何颜色或AI抠像、不套用工作台结果，也不去溢色／补洞／收边；直接保留原素材自带透明通道。原参数保留，重新勾选恢复。')
         master.toggled.connect(self.edit)
         self.controls['matting_enabled'] = master; form.addRow(master)
-        self.matting_status = QtWidgets.QLabel(); self.matting_status.setWordWrap(True)
+        self.matting_status = WrappedHint(); self.matting_status.setWordWrap(True)
         self.matting_status.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         form.addRow(self.matting_status)
         self.matting_button = QtWidgets.QPushButton('AI抠像工作台…')
@@ -406,7 +407,7 @@ class VisualProperties(QtWidgets.QWidget):
         saved = QtWidgets.QCheckBox('使用工作台已保存的抠像结果／参数')
         saved.setToolTip('勾选后完全使用每个素材在工作台保存的参数，下面的抠像选项停用。没有保存结果的素材保留原样；取消勾选后才使用下面的统一抠像配置。')
         saved.toggled.connect(self.edit); self.controls['use_saved_matte'] = saved; form.addRow(saved)
-        self.saved_matte_note = QtWidgets.QLabel(); self.saved_matte_note.setWordWrap(True)
+        self.saved_matte_note = WrappedHint(); self.saved_matte_note.setWordWrap(True)
         self.saved_matte_note.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         form.addRow(self.saved_matte_note)
         for key, label, choices in (("blend_mode", "叠加模式", (("普通", "normal"), ("添加", "add"), ("滤色", "screen"))),
@@ -499,7 +500,7 @@ class VisualProperties(QtWidgets.QWidget):
         self.loop_region_button.setAutoDefault(False)
         self.loop_region_button.clicked.connect(self._edit_loop_region)
         self.basic_form.addRow(self.loop_region_button)
-        self.loop_region_note = QtWidgets.QLabel()
+        self.loop_region_note = WrappedHint()
         self.loop_region_note.setWordWrap(True)
         self.loop_region_note.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         self.basic_form.addRow(self.loop_region_note)

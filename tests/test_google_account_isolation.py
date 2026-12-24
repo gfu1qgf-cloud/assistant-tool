@@ -124,18 +124,18 @@ class IsolationTests(unittest.TestCase):
             load_service(self.root)
             self.assertEqual(load.call_args.kwargs['profile'], 'document_formatter')
 
-    def test_drive_legacy_loader_uses_original_file_despite_other_global_account(self):
+    def test_drive_requires_its_managed_account_even_if_legacy_files_exist(self):
         from model import GoogleDriveHelper as drive
         key = self.login('wrong-global'); self.manager.bind('drive', key)
         files = self.legacy('GoogleDrive', ('drive',))
-        credentials = Mock(valid=True)
         with (patch('model.GoogleAccounts.GoogleAccountManager', return_value=self.manager),
               patch.object(drive, 'TOKEN_FILE', files[1]), patch.object(drive, 'CLIENT_SECRET_FILE', files[0]),
-              patch('google.oauth2.credentials.Credentials.from_authorized_user_file', return_value=credentials) as read,
-              patch('googleapiclient.discovery.build', return_value='legacy') as build):
-            self.assertEqual(drive.load_drive_service(), 'legacy')
-        self.assertEqual(read.call_args.args[0], str(files[1]))
-        self.assertIs(build.call_args.kwargs['credentials'], credentials)
+              patch('google.oauth2.credentials.Credentials.from_authorized_user_file') as read,
+              patch('google_auth_oauthlib.flow.InstalledAppFlow.from_client_secrets_file') as authorize):
+            with self.assertRaisesRegex(drive.DriveAuthorizationRequired, '网盘账号'):
+                drive.load_drive_service()
+        read.assert_not_called()
+        authorize.assert_not_called()
 
     def test_sheets_legacy_loader_keeps_config_prefix_paths(self):
         from model.GoogleSheetsHelper import load_sheets_service

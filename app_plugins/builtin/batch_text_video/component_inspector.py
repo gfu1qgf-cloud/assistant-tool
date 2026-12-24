@@ -3,6 +3,7 @@ import copy
 import importlib
 import sys
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .property_sections import PropertySections
 
 EDITOR_FACTORIES = {
@@ -163,7 +164,7 @@ class ComponentInspector(QtWidgets.QWidget):
         self.body = QtWidgets.QVBoxLayout(self)
         self.body.setContentsMargins(0,0,0,0)
         self.body.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop)
-        self.empty = QtWidgets.QLabel('在画布或图层列表中选择一个控件，便可在这里修改。')
+        self.empty = WrappedHint('在画布或图层列表中选择一个控件，便可在这里修改。')
         self.empty.setWordWrap(True); self.body.addWidget(self.empty)
         self.setMinimumWidth(0)
         self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,

@@ -1,5 +1,6 @@
 """No real Google requests: explicit write opt-in, scoped cache, source-order copy."""
 import copy,json,tempfile
+import threading
 from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch,Mock
@@ -18,11 +19,28 @@ class CopyModelTests(TestCase):
         self.assertTrue(auto_write_enabled({'daily_quantity_auto_write':True}))
 
     def test_thread_entry_always_passes_explicit_write_policy(self):
-        for enabled in (None,False,True):
-            config={} if enabled is None else {'daily_quantity_auto_write':enabled}
-            with patch('app_plugins.builtin.task_delivery_daily_quantity.reconcile_daily_quantity',return_value={}) as run:
-                DailyQuantityThread(config,'synthetic',only_dates=['2026-09-26']).run()
-                self.assertIs(run.call_args.kwargs['write_cloud'],enabled is True)
+        for link in ('', 'synthetic'):
+            for enabled in (None, False, True):
+                config={'daily_quantity_sheet_url': link, 'daily_quantity_auto_write': enabled,
+                        'task_submission_creator': '本人'}
+                with patch('app_plugins.builtin.task_delivery_daily_quantity.reconcile_daily_quantity',return_value={}) as run:
+                    DailyQuantityThread(config,'synthetic',only_dates=['2026-09-26']).run()
+                    self.assertIs(run.call_args.kwargs['write_cloud'], bool(link) and enabled is True)
+
+    def test_missing_link_is_only_rejected_for_explicit_sheet_access(self):
+        from model.DailyQuantitySelection import prepare_selection, commit_selection
+        with tempfile.TemporaryDirectory() as root, patch.object(stats, 'load_sheets_service') as client:
+            self.assertNotEqual(stats._scope_key({}, root),
+                                stats._scope_key({'daily_quantity_sheet_url': 'synthetic-id'}, root))
+            for operation in (
+                lambda: stats.reconcile_daily_quantity({}, root, write_cloud=True),
+                lambda: stats.reconcile_daily_quantity({}, root, write_cloud=False, read_cloud_template=True),
+                lambda: prepare_selection({}, root, []),
+                lambda: commit_selection({}, root, {}),
+            ):
+                with self.assertRaisesRegex(ValueError, '本地统计、复制不需要链接'):
+                    operation()
+            client.assert_not_called()
 
     def test_read_only_refresh_persists_cache_without_claiming_cloud_ownership(self):
         api,grid=fake_sheet();grid[4][6]=999
@@ -31,7 +49,7 @@ class CopyModelTests(TestCase):
         with tempfile.TemporaryDirectory() as root,patch.object(stats,'collect_assignments',return_value=(groups,[])):
             path=Path(root)/'state.json'
             result=stats.reconcile_daily_quantity(config,root,service=api,records=[],state_path=path,
-                only_dates=['2026-09-26'],manual_refresh=True,write_cloud=False)
+                only_dates=['2026-09-26'],manual_refresh=True,write_cloud=False,read_cloud_template=True)
             api.spreadsheets().values().batchUpdate.assert_not_called();self.assertEqual(grid[4][6],999)
             self.assertEqual(result['write_mode'],'local');self.assertEqual(result['updated'],[])
             self.assertEqual(result['preview_days']['2026-09-26']['tables'][0]['rows'][0]['values'],[0,2,0])
@@ -55,7 +73,7 @@ class CopyModelTests(TestCase):
             path = Path(root) / 'state.json'
             with patch.object(stats, 'collect_assignments', return_value=({}, [])):
                 stats.reconcile_daily_quantity(config, root, service=api, records=[], state_path=path,
-                    only_dates=[old_day], write_cloud=False)
+                    only_dates=[old_day], write_cloud=False, read_cloud_template=True)
             stored = json.loads(path.read_text('utf-8'))
             scope = stored[stats._scope_key(config, root)]
             scope['external_videos'] = [{
@@ -102,7 +120,7 @@ class CopyModelTests(TestCase):
         groups={('统计','2026-09-25','02','甲','本人'):[{'identity':'one'}]}
         with tempfile.TemporaryDirectory() as root,patch.object(stats,'collect_assignments',return_value=(groups,[])):
             result=stats.reconcile_daily_quantity(config,root,service=api,records=[],state_path=Path(root)/'state.json',
-                only_dates=['2026-09-25'],write_cloud=False)
+                only_dates=['2026-09-25'],write_cloud=False,read_cloud_template=True)
             self.assertEqual(result['counted'],1)
             self.assertEqual(result['preview_days']['2026-09-25']['tables'][0]['template_day'],'2026-09-26')
             api.spreadsheets().values().batchUpdate.assert_not_called()
@@ -123,16 +141,62 @@ class CopyModelTests(TestCase):
             self.assertEqual(path.read_bytes(),before)
 
     def test_turning_on_after_local_preview_still_performs_real_numeric_write(self):
-        api,grid=fake_sheet();config={'daily_quantity_sheet_url':'synthetic','task_submission_creator':'本人'}
+        api,grid=fake_sheet();config={'daily_quantity_sheet_url':'synthetic',
+                                      'default_task_creator':'本人','task_submission_creator':'任务表别名'}
         groups={('统计','2026-09-26','02','甲','本人'):[{'identity':'one'}]}
         with tempfile.TemporaryDirectory() as root,patch.object(stats,'collect_assignments',return_value=(groups,[])):
             path=Path(root)/'state.json'
             stats.reconcile_daily_quantity(config,root,service=api,records=[],state_path=path,
-                only_dates=['2026-09-26'],write_cloud=False)
+                only_dates=['2026-09-26'],write_cloud=False,read_cloud_template=True)
             result=stats.reconcile_daily_quantity(config,root,service=api,records=[],state_path=path,
                 only_dates=['2026-09-26'],write_cloud=True)
             api.spreadsheets().values().batchUpdate.assert_called_once()
             self.assertEqual(grid[4][6],1);self.assertEqual(len(result['updated']),1)
+
+    def test_local_refresh_does_not_touch_even_an_injected_sheet_client(self):
+        config = {'daily_quantity_sheet_url': 'synthetic', 'task_submission_creator': '本人'}
+        api = Mock()
+        with tempfile.TemporaryDirectory() as root:
+            result = stats.reconcile_daily_quantity(config, root, service=api, records=[],
+                state_path=Path(root) / "state.json", only_dates=['2026-09-26'], write_cloud=False)
+        self.assertTrue(result["offline"])
+        self.assertEqual(api.mock_calls, [])
+
+    def test_local_snapshot_does_not_wait_for_cloud_transaction_lock(self):
+        config = {'daily_quantity_sheet_url': 'synthetic'}
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "state.json"
+            scope = stats._scope_key(config, root)
+            path.write_text(json.dumps({scope: {"external_videos": [
+                {"id": "a", "batch_date": "2026-09-26"}, {"id": "b", "batch_date": "2026-09-27"}]}}))
+            result = []
+            with stats._LOCK, patch.object(stats, "_review_index", return_value={}):
+                def read():
+                    result.append(stats.daily_quantity_panel_snapshot(config, root, "2026-09-26",
+                                  {"videos", "progress", "sources"}, path))
+                worker = threading.Thread(target=read)
+                worker.start()
+                worker.join(1)
+                finished_without_transaction = not worker.is_alive()
+            worker.join(2)
+            self.assertTrue(finished_without_transaction)
+            self.assertEqual([video["id"] for video in result[0]["videos"]], ["a"])
+
+    def test_local_organizing_does_not_prompt_google_review_check(self):
+        from types import SimpleNamespace
+        from app_plugins.builtin.task_delivery_controller import TaskDeliveryController
+        owner = SimpleNamespace(window=None, plugin=Mock(), request_review_status_check=Mock(),
+                                context=SimpleNamespace(load_config=lambda: {"daily_quantity_sheet_url": "fake"}),
+                                record_task_result_history=Mock(return_value=(0, 0)),
+                                _show_review_draft_result=Mock())
+        with patch("app_plugins.builtin.task_delivery_controller.load_task_result_config", return_value={}), \
+                patch.object(QtWidgets.QMessageBox, "information"):
+            TaskDeliveryController.on_task_result_completed(owner, {"uploaded_file_count": 0})
+            owner.request_review_status_check.assert_not_called()
+            owner.plugin.refresh_daily_quantity.assert_not_called()
+            TaskDeliveryController.on_task_result_completed(owner, {"uploaded_file_count": 1})
+            owner.request_review_status_check.assert_called_once()
+            owner.plugin.refresh_daily_quantity.assert_called_once()
 
 
 class CopyGridTests(TestCase):
@@ -148,6 +212,27 @@ class CopyGridTests(TestCase):
         self.panel.show_result({'preview_days':{'2026-09-26':self.data}});self.panel.set_day('2026-09-26')
 
     def test_save_and_refresh_works_offline_with_no_template_and_clears_old_oauth_error(self):
+        self._check_refresh_without_template({
+            'daily_quantity_sheet_url': 'synthetic', 'task_submission_creator': '本人',
+            'daily_quantity_auto_write': False,
+        })
+
+    def test_blank_link_still_loads_saved_videos_and_refreshes_local_numbers(self):
+        self._check_refresh_without_template({
+            'daily_quantity_auto_write': True,
+        })
+
+    def test_configured_sheet_without_creator_uses_local_refresh_and_explicit_write_is_rejected(self):
+        config = {'daily_quantity_sheet_url': 'synthetic-id', 'daily_quantity_auto_write': True}
+        with patch('app_plugins.builtin.task_delivery_daily_quantity.reconcile_daily_quantity', return_value={}) as run:
+            DailyQuantityThread(config, 'synthetic', only_dates=['2026-09-26']).run()
+            self.assertIs(run.call_args.kwargs['write_cloud'], False)
+        with tempfile.TemporaryDirectory() as root, patch.object(stats, 'load_sheets_service') as client:
+            with self.assertRaisesRegex(ValueError, '通用资料 → 默认任务制作人'):
+                stats.reconcile_daily_quantity(config, root, write_cloud=True)
+            client.assert_not_called()
+
+    def _check_refresh_without_template(self, config):
         from types import SimpleNamespace
         from qt_compat import QtTest
         from google.auth.exceptions import RefreshError
@@ -155,8 +240,6 @@ class CopyGridTests(TestCase):
 
         day = '2026-11-14'
         with tempfile.TemporaryDirectory() as root:
-            config = {'daily_quantity_sheet_url': 'synthetic', 'task_submission_creator': '本人',
-                      'daily_quantity_auto_write': False}
             path = Path(root) / 'state.json'
             stats._save_state(path, {stats._scope_key(config, root): {'external_videos': [{
                 'id': 'a', 'drive_file_id': 'a', 'file_name': 'a.mp4', 'included': True,
@@ -178,6 +261,12 @@ class CopyGridTests(TestCase):
                         patch.object(stats, 'all_video_upload_records', return_value=[]), \
                         patch.object(stats, 'load_sheets_service', side_effect=RefreshError('deleted_client')) as sheets, \
                         patch('model.GoogleDriveHelper.load_drive_service', side_effect=AssertionError('no Drive')) as drive:
+                    self.assertTrue(plugin._request_daily_quantity_view({'videos', 'all_overview'}, day))
+                    for _ in range(250):
+                        if plugin.daily_quantity_view_thread is None:
+                            break
+                        QtTest.QTest.qWait(10)
+                    self.assertIsNone(plugin.daily_quantity_view_thread)
                     dialog.refresh_button.click()
                     for _ in range(250):
                         if plugin.daily_quantity_thread is None and plugin.daily_quantity_inspection_thread is None:
@@ -185,6 +274,7 @@ class CopyGridTests(TestCase):
                         QtTest.QTest.qWait(10)
                 self.assertIsNone(plugin.daily_quantity_thread)
                 self.assertIsNone(plugin.daily_quantity_inspection_thread)
+                self.assertFalse(dialog.auto_write.isChecked())
                 sheets.assert_not_called()
                 drive.assert_not_called()
                 notify.assert_not_called()

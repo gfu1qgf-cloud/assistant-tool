@@ -75,6 +75,8 @@ def _request(key, path, *, method="GET", payload=None, idempotency_key=None):
                 raise RuntimeError(f"Packet 返回 HTTP {code}；请刷新实例状态后再操作。")
             body = response.read(4 * 1024 * 1024 + 1)
     except (OSError, HTTPException) as exc:
+        if method == "GET":
+            raise RuntimeError("Packet 查询超时或连接中断，当前实例状态未知；请刷新，不能据此判断已终止或停费。") from exc
         raise RuntimeError("Packet 请求中断或超时；如果刚执行了开机或终止，请先刷新实例，不会自动重试。") from exc
     finally:
         conn.close()

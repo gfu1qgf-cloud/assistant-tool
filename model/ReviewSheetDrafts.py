@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from app_paths import DATA_ROOT
 from model.AppDataStorage import data_file
+from model.TaskIdentity import review_sheet_creator
 from model.GoogleSheetsHelper import _remote_changed_after_submission, _review_revision, make_hyperlink_formula
 from model.ReviewSubmissionHistory import canonical_review_link, read_review_history, record_review_submissions
 
@@ -25,8 +26,7 @@ def review_sheet_auto_write(config):
 
 
 def review_submitter(config):
-    return str(config.get("review_sheet_submitter") or "").strip() or str(
-        config.get("task_submission_creator") or "").strip()
+    return review_sheet_creator(config)
 
 
 def _valid_day(value):

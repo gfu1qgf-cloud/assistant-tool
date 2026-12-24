@@ -1,14 +1,14 @@
 """One memory-only timer for all projects; updates visible rows once a second."""
 import time
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .render_timing import clock_text, item_details, summary, seconds
 
 
-class RenderTimingPanel(QtWidgets.QLabel):
+class RenderTimingPanel(WrappedHint):
     def __init__(self, owner, parent=None):
         super().__init__(parent)
         self.owner, self.runs = owner, {}
-        self.setWordWrap(True)
         self.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         self.setToolTip('执行用时从后台任务开始运行计算，含准备、等待及保存；后台排队单独显示。\n'
             '平均产出=本批执行用时/实际保存数；并发单条耗时有重叠，不能相加当作本批耗时。\n'

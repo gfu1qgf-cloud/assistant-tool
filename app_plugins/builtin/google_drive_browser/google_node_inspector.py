@@ -2,6 +2,7 @@
 from functools import partial
 
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from PYUI.node_input_bindings import lock_wired_parameter
 from .google_nodes import ACCOUNT, account_rows, purpose
 from .sheet_range_editor import ColumnSpinBox, SheetRangeEditor
@@ -25,7 +26,7 @@ class GoogleNodeInspector(QtWidgets.QWidget):
         form.addWidget(QtWidgets.QLabel(ACCOUNT.title,self))
         form.addWidget(self.account)
         form.addWidget(self.authorize,alignment=QtCore.Qt.AlignmentFlag.AlignLeft)
-        self.status = QtWidgets.QLabel(self)
+        self.status = WrappedHint(self)
         self.status.setWordWrap(True)
         self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         form.addWidget(self.status)
@@ -66,7 +67,7 @@ class GoogleNodeInspector(QtWidgets.QWidget):
             else:
                 control = QtWidgets.QLineEdit(value,self)
                 control.textChanged.connect(setter)
-            label = QtWidgets.QLabel(parameter.title,self)
+            label = WrappedHint(parameter.title,self)
             label.setWordWrap(True)
             label.setBuddy(control)
             form.addWidget(label)

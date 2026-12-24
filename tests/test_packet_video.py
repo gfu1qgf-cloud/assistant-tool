@@ -1,6 +1,7 @@
 import base64
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 from pathlib import Path
 import shutil
@@ -16,6 +17,7 @@ from uuid import uuid4
 from app_plugins.builtin.packet_video import client, gpu, jobs, workflow
 from app_plugins.builtin.packet_video import idle_release
 from app_plugins.builtin.packet_video import launch
+from app_plugins.builtin.packet_video import deploy, ltx_models
 from app_plugins.builtin.packet_video.plugin import PacketVideoPlugin
 from model.AppDataStorage import ApplicationStorage
 from model.SensitiveData import redact_sensitive_text
@@ -109,6 +111,100 @@ class WorkflowTests(unittest.TestCase):
             client.output_item(data, "18")
 
 
+class PacketModelSetupTests(unittest.TestCase):
+    token = "hf_" + "sample_for_model_tests"
+    key = "pk_" + "live_" + "sample_for_model_tests"
+
+    def profile(self):
+        return {"host": "verified.example", "user": "ubuntu", "ssh_port": 2323, "comfy_port": 8188,
+                "identity": str(Path.home() / ".ssh" / "packet-video" / ("assistant-5090-" + "9" * 20))}
+
+    def test_hf_open_checks_five_files_without_following_redirect_or_leaking_token(self):
+        expected = "https://us.aws.cdn.hf.co/object"
+        asset = (302, expected, "740000000", '"' + "a" * 64 + '"', ltx_models.REVISION)
+        with patch.object(ltx_models, "_file_head", return_value=asset) as head:
+            self.assertTrue(ltx_models.verify_access(self.token, FakeContext())["model_ready"])
+            self.assertEqual([call.args[1] for call in head.call_args_list], list(ltx_models.FILES))
+        url = "https://huggingface.co/login?next=" + self.token
+        with patch.object(ltx_models, "_file_head", return_value=(302, url, "0", None, None)):
+            with self.assertRaisesRegex(ltx_models.ModelAccessError, "HTTP 302") as error:
+                ltx_models.verify_access(self.token, FakeContext())
+            self.assertNotIn(self.token, str(error.exception))
+            self.assertNotIn(url, str(error.exception))
+
+    def test_token_stays_at_hub_and_redirect_uses_linked_size(self):
+        headers = {"Location": "https://new-region.cdn.hf.co/signed", "Content-Length": "0",
+                   "X-Linked-Size": "740000000", "X-Linked-Etag": '"' + "b" * 64 + '"',
+                   "X-Repo-Commit": ltx_models.REVISION}
+        response = SimpleNamespace(status=302, getheader=headers.get)
+
+        @contextmanager
+        def get_response():
+            yield response
+
+        connection = Mock()
+        connection.getresponse.side_effect = get_response
+        with patch.object(ltx_models, "HTTPSConnection", return_value=connection) as connect:
+            self.assertTrue(ltx_models.verify_access(self.token, FakeContext())["model_ready"])
+        self.assertEqual(connection.request.call_count, 5)
+        for call in connect.call_args_list:
+            self.assertEqual(call.args, ("huggingface.co",))
+        for call in connection.request.call_args_list:
+            self.assertEqual(call.args[0], "HEAD")
+            self.assertTrue(call.args[1].startswith(f"/{ltx_models.MODEL}/resolve/{ltx_models.REVISION}/"))
+            self.assertEqual(call.kwargs["headers"]["Authorization"], "Bearer " + self.token)
+        headers["X-Repo-Commit"] = "0" * 40
+        with patch.object(ltx_models, "HTTPSConnection", return_value=connection):
+            with self.assertRaises(ltx_models.ModelAccessError):
+                ltx_models.verify_access(self.token, FakeContext())
+
+    def test_deploy_refuses_mismatched_instance_before_loading_token_remotely(self):
+        with patch.object(deploy, "ssh_deployment_arguments", return_value=["ssh"]), \
+                patch.object(deploy.shutil, "which", return_value="ssh"), \
+                patch.object(deploy, "management_job", return_value={"ssh": {
+                    "host": "different.example", "port": 2323, "user": "ubuntu"}}), \
+                patch.object(deploy.subprocess, "Popen") as process, \
+                patch.object(deploy, "verify_access") as verify:
+            with self.assertRaisesRegex(client.ComfyError, "不一致"):
+                deploy.deploy_environment(self.key, "100", self.profile(), self.token, FakeContext())
+        process.assert_not_called()
+        verify.assert_not_called()
+
+    def test_same_dedicated_key_reuses_explicitly_verified_host_file(self):
+        with tempfile.TemporaryDirectory() as home, patch.object(client.Path, "home", return_value=Path(home)):
+            profile = self.profile()
+            key = Path(profile["identity"])
+            key.parent.mkdir(parents=True)
+            key.touch()
+            pin = key.with_suffix(".known_hosts")
+            pin.touch()
+            for args in (client.ssh_arguments(profile, 29999), client.ssh_deployment_arguments(profile)):
+                self.assertIn(f'UserKnownHostsFile="{pin}"', args)
+                self.assertIn("StrictHostKeyChecking=yes", args)
+                self.assertIn("GlobalKnownHostsFile=none", args)
+
+    def test_deploy_uses_token_only_as_ssh_input_and_local_comfy_port(self):
+        class Stream(io.BytesIO):
+            def close(self):
+                pass
+
+        proc = Mock(stdin=Stream(), stdout=io.BytesIO(b"LTX_ENV\nLTX_MODELS\nLTX_READY\n"))
+        proc.poll.return_value = proc.wait.return_value = 0
+        with patch.object(deploy, "ssh_deployment_arguments", return_value=["-T", "host"]), \
+                patch.object(deploy.shutil, "which", return_value="ssh"), \
+                patch.object(deploy, "check_target"), patch.object(deploy, "verify_access"), \
+                patch.object(deploy.subprocess, "Popen", return_value=proc) as process:
+            self.assertTrue(deploy.deploy_environment(self.key, "100", self.profile(), self.token,
+                                                       FakeContext())["model_deployed"])
+        self.assertNotIn(self.token, str(process.call_args))
+        written = proc.stdin.getvalue().decode("ascii")
+        first, recipe = written.split("\n", 1)
+        self.assertEqual(first, self.token)
+        self.assertNotIn(self.token, recipe)
+        self.assertIn("--listen 127.0.0.1", recipe)
+        self.assertIn("HF_ENDPOINT=https://huggingface.co", recipe)
+        self.assertTrue(all(name in recipe for name in ltx_models.FILES))
+
 class GpuTests(unittest.TestCase):
     def test_read_only_refresh_and_terminal_request_rest_contract(self):
         key = "pk_" + "live_" + "sample_that_is_not_real"
@@ -162,6 +258,7 @@ class GpuTests(unittest.TestCase):
 
 class LaunchTests(unittest.TestCase):
     fake_key = "pk_" + "live_" + "sample_for_launch_tests"
+    model_token = "hf_" + "sample_for_launch_tests"
 
     def setUp(self):
         # Observed Packet naming and nullable availability; only IDs are synthetic.
@@ -190,9 +287,26 @@ class LaunchTests(unittest.TestCase):
         self.payload = {"confirmed": True, "quote": self.quotes[0]}
         self.get_key = self.enterContext(patch.object(launch, "_pod_key", return_value=(self.identity, self.public)))
         self.request = self.enterContext(patch.object(launch, "_request"))
+        self.preflight = self.enterContext(patch.object(launch, "verify_access", wraps=ltx_models.verify_access))
+        self.enterContext(patch.object(ltx_models, "_file_head", return_value=(
+            302, "https://us.aws.cdn.hf.co/asset", "740000000", "a" * 64, ltx_models.REVISION)))
 
     def boot(self, payload=None):
-        return launch.boot_5090(self.fake_key, payload or self.payload, FakeContext(), self.journal)
+        return launch.boot_5090(self.fake_key, payload or self.payload, FakeContext(), self.journal,
+                                model_token=self.model_token)
+
+    def test_gated_weights_or_missing_token_prevent_even_contacting_packet(self):
+        with self.assertRaisesRegex(ltx_models.ModelAccessError, "未提交 GPU 开机"):
+            launch.boot_5090(self.fake_key, self.payload, FakeContext(), self.journal)
+        ltx_models._file_head.side_effect = [
+            (302, "https://us.aws.cdn.hf.co/test", "740000000", "a" * 64, ltx_models.REVISION),
+            (403, None, None, None, None),
+        ]
+        with self.assertRaisesRegex(ltx_models.ModelAccessError, "HTTP 403.*未提交 GPU 开机"):
+            self.boot()
+        self.request.assert_not_called()
+        self.get_key.assert_not_called()
+        self.assertFalse(self.journal.exists())
 
     def test_strict_5090_quotes_and_no_launch_without_confirmation(self):
         self.assertEqual([item["region_id"] for item in self.quotes], [43, 44])
@@ -265,6 +379,7 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(self.request.call_args.kwargs["idempotency_key"], result["idempotency_key"])
         self.assertNotIn(self.identity, str(payload))
         self.assertNotIn(self.fake_key, str(payload))
+        self.assertNotIn(self.model_token, str(payload))
         with self.assertRaisesRegex(RuntimeError, "上一笔"):
             self.boot()
         self.assertEqual(self.request.call_count, 4)
@@ -479,6 +594,8 @@ class PacketDialogTests(unittest.TestCase):
             dialog.gpu._result({"offers": [], "instances": [], "quotes": [
                 {"product": "p", "region_id": 43, "region": "US West", "stock": 1, "cents": 36, "hold": 18},
             ]})
+            self.assertFalse(dialog.gpu.boot.isEnabled())
+            dialog.gpu.hf_token.setText(PacketModelSetupTests.token)
             self.assertTrue(dialog.gpu.boot.isEnabled())
             self.assertIn("0.36", dialog.gpu.pool.currentText())
             graph = Path(temp) / "graph.json"
@@ -489,5 +606,29 @@ class PacketDialogTests(unittest.TestCase):
             dialog.refresh()
             self.assertFalse(dialog.generate.isEnabled())
             self.assertTrue(dialog.resume.isEnabled())
+            self.assertTrue(plugin.stop())
+            app.processEvents()
+
+    def test_instance_list_is_preserved_when_packet_is_unreachable(self):
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        with tempfile.TemporaryDirectory() as temp:
+            plugin = PacketVideoPlugin()
+            context = SimpleNamespace(storage=ApplicationStorage(temp).for_plugin("packet_video"),
+                                      register_command=Mock(), parent_widget=None)
+            plugin.register(context)
+            dialog = plugin.open()
+            panel = dialog.gpu
+            panel._result({"offers": [], "instances": [
+                {"id": "123", "name": "test", "gpu": "5090", "status": "running"}]})
+            panel.instances.selectRow(0)
+            self.assertTrue(panel.terminate.isEnabled())  # No HF token is required.
+            panel._result({"offers": [], "instances": [], "instance_error": "Packet 查询超时"})
+            self.assertEqual(panel.instances.rowCount(), 1)
+            self.assertTrue(panel.instances_stale)
+            self.assertIn("不代表当前状态", panel.instances.toolTip())
+            self.assertFalse(panel.terminate.isEnabled())
+            panel._result({"offers": [], "instances": []})
+            self.assertEqual(panel.instances.rowCount(), 0)
+            self.assertFalse(panel.instances_stale)
             self.assertTrue(plugin.stop())
             app.processEvents()

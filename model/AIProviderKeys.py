@@ -1,4 +1,4 @@
-"""New provider credentials: Windows current-user DPAPI, or environment vars.
+"""Application-owned provider credentials: current-user DPAPI or environment vars.
 
 Existing Gemini credentials are deliberately not migrated or rewritten here.
 """
@@ -16,6 +16,34 @@ KEYS_CONFIG_KEY = "ai_provider_keys"
 ENV_KEYS = {"mistral": "MISTRAL_API_KEY", "openrouter": "OPENROUTER_API_KEY",
             "cloudflare": "CLOUDFLARE_API_TOKEN", "groq": "GROQ_API_KEY",
             "openai": "OPENAI_API_KEY"}
+PROVIDER_NAMES = {"openai": "OpenAI / GPT", "mistral": "Mistral",
+                  "openrouter": "OpenRouter", "cloudflare": "Cloudflare", "groq": "Groq"}
+
+
+def provider_config_snapshot(config, provider=None):
+    """Copy credential configuration only; do not decrypt or change selection."""
+    names = PROVIDER_NAMES if provider is None else (provider,)
+    pools = config.get(KEYS_CONFIG_KEY)
+    snapshot = {}
+    if isinstance(pools, dict):
+        snapshot[KEYS_CONFIG_KEY] = {
+            name: copy.deepcopy(pools[name]) for name in names if name in ENV_KEYS and name in pools
+        }
+    settings = config.get("ai_model_client")
+    if isinstance(settings, dict):
+        if provider is None:
+            snapshot["ai_model_client"] = copy.deepcopy(settings)
+        elif provider == "cloudflare" and "cloudflare_account_id" in settings:
+            snapshot["ai_model_client"] = {"cloudflare_account_id": settings["cloudflare_account_id"]}
+    return snapshot
+
+
+def request_provider_config(context, provider=None):
+    """Use the host broker; older host contexts still read the same shared config."""
+    request = getattr(context, "request_ai_provider_config", None)
+    if callable(request):
+        return request(provider)
+    return provider_config_snapshot(context.load_config(), provider)
 
 
 def cloudflare_account(config):
@@ -25,7 +53,7 @@ def cloudflare_account(config):
     selected=selected_credential(config,'cloudflare')
     account = str((selected or {}).get('account_id') or settings.get("cloudflare_account_id") or os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")).strip()
     if not re.fullmatch(r"[0-9a-fA-F]{32}", account):
-        raise ValueError("请在连接设置填写 Cloudflare Account ID（32位十六进制，不是 API Token）。")
+        raise ValueError("请在“程序设置 → AI 服务密钥 → Cloudflare”编辑当前 Key 的 Account ID（32位十六进制，不是 API Token）。")
     return account.lower()
 
 
@@ -150,6 +178,7 @@ def read_provider_key(config, provider):
     else:
         key = os.environ.get(ENV_KEYS[provider], "").strip()
     if not key:
-        raise ValueError("请在“程序设置 → AI 模型试用台 → 密钥列表”添加 " + provider + " Key 并设为当前。")
+        raise ValueError("请在“程序设置 → AI 服务密钥”添加 " +
+                         PROVIDER_NAMES.get(provider, provider) + " Key 并设为当前。")
     register_sensitive_values([key])
     return key

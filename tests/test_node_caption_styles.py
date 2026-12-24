@@ -163,6 +163,65 @@ class CaptionStyleNodeTests(unittest.TestCase):
             editor.deleteLater()
             self.app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
 
+    def test_add_caption_never_opens_a_detached_widget_and_loads_styles_on_demand(self):
+        from test_node_workspace import NodeWorkspaceTests
+        case = NodeWorkspaceTests("test_workspace_is_lazy_and_does_not_change_original_panes")
+        case.app = self.app
+        case.setUp()
+        flashes = []
+
+        class Watch(QtCore.QObject):
+            def eventFilter(self, widget, event):
+                if (event.type() == QtCore.QEvent.Type.Show and isinstance(widget, QtWidgets.QWidget)
+                        and widget.isWindow()):
+                    flashes.append(widget.metaObject().className())
+                return False
+
+        try:
+            panel = case.panel()
+            watch = Watch()
+            self.app.installEventFilter(watch)
+            with mock.patch("app_plugins.builtin.batch_text_video.workflow_caption_ui.CaptionLayerPanel",
+                            side_effect=AssertionError("basic mode must not initialize styles")) as build:
+                for _ in range(3):
+                    panel.add_node("batch_text_video.caption")
+                    editor = panel.inspector.widget().findChild(CaptionNodeEditor)
+                    self.assertIsNotNone(editor)
+                    self.assertIsNone(editor.panel)
+                build.assert_not_called()
+            self.assertEqual(editor.mode.currentData(), "basic")
+            editor.mode.setCurrentIndex(editor.mode.findData("batch"))
+            styled = editor.panel
+            self.assertIsNotNone(styled, editor.error_label.text())
+            self.assertIs(styled.parentWidget(), editor)
+            self.assertEqual(editor.mode.currentData(), "batch")
+            styled.caption_properties.controls["caption_words"].setValue(13)
+            editor.mode.setCurrentIndex(editor.mode.findData("basic"))
+            self.assertTrue(styled.isHidden())
+            editor.mode.setCurrentIndex(editor.mode.findData("batch"))
+            self.assertIs(editor.panel, styled)
+            self.assertEqual(panel.graph["nodes"][-1]["params"]["caption"]["caption_words"], 13)
+            case.settle()
+            self.assertEqual(flashes, [])
+        finally:
+            if "watch" in locals():
+                self.app.removeEventFilter(watch)
+            case.tearDown()
+
+    def test_failed_first_open_keeps_basic_mode_and_does_not_publish_changes(self):
+        updates = []
+        editor = CaptionNodeEditor({}, updates.append)
+        self.addCleanup(editor.deleteLater)
+        with mock.patch.object(editor, "ensure_styled_panel", side_effect=ValueError("synthetic error")):
+            editor.mode.setCurrentIndex(editor.mode.findData("batch"))
+        self.assertEqual(editor.mode.currentData(), "basic")
+        self.assertIn("synthetic error", editor.error_label.text())
+        self.assertEqual(updates, [])
+        editor.mode.setCurrentIndex(editor.mode.findData("batch"))
+        self.assertEqual(editor.mode.currentData(), "batch")
+        self.assertTrue(editor.error_label.isHidden())
+        self.assertIsNotNone(updates[-1]["caption"])
+
     def test_gui_callback_failure_is_displayed_not_escaped(self):
         editor = CaptionNodeEditor({}, lambda _values: (_ for _ in ()).throw(ValueError("synthetic error")))
         try:

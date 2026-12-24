@@ -1,6 +1,7 @@
 """Optional visual editor for the existing task schema; no workflow file."""
 from pathlib import Path
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.TaskTableSchema import normalize_task_table_schema, FIELD_ORDER
 from model.TaskSchemaMapping import SchemaMapping, read_columns, saved_display_names
 from PYUI.task_schema_canvas import SchemaMappingPanel
@@ -18,7 +19,7 @@ class TaskTableSchemaNodeDialog(QtWidgets.QDialog):
         self._manager = None
         self._owns_manager = False
         layout = QtWidgets.QVBoxLayout(self)
-        intro = QtWidgets.QLabel('左侧每个筛选器可放多个候选列名，连到右侧最终数据结构的一个字段。每个字段只接一个筛选器；这里只编辑映射，不运行工作流。', self)
+        intro = WrappedHint('左侧每个筛选器可放多个候选列名，连到右侧最终数据结构的一个字段。每个字段只接一个筛选器；这里只编辑映射，不运行工作流。', self)
         intro.setWordWrap(True)
         layout.addWidget(intro)
         row = QtWidgets.QHBoxLayout()
@@ -71,11 +72,11 @@ class TaskTableSchemaNodeDialog(QtWidgets.QDialog):
         self.sheet_index.valueChanged.connect(self.invalidate_headers)
         self.header_row.valueChanged.connect(self.invalidate_headers)
         layout.addWidget(self.tabs, 1)
-        note = QtWidgets.QLabel('双击筛选器编辑多个列名及其先后顺序；默认值支持 {row}、{data_row}、{task_id} 等模板。'
+        note = WrappedHint('双击筛选器编辑多个列名及其先后顺序；默认值支持 {row}、{data_row}、{task_id} 等模板。'
                                '未连接的筛选器只是当前草稿，不单独保存；实际表格的自定义列仍由原读取器保留。', self)
         note.setWordWrap(True)
         layout.addWidget(note)
-        self.status = QtWidgets.QLabel('修改只在本窗口草稿中生效，点击保存结构才交给原设置保存。', self)
+        self.status = WrappedHint('修改只在本窗口草稿中生效，点击保存结构才交给原设置保存。', self)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Save | QtWidgets.QDialogButtonBox.Cancel, self)

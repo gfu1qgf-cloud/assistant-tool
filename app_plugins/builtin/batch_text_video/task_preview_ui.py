@@ -2,6 +2,7 @@
 import copy
 from pathlib import Path
 from qt_compat import QtCore,QtGui,QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.QtThreadLifecycle import connect_thread_finished,thread_is_active
 from .task_render_config import bound,media,replace
 
@@ -29,7 +30,7 @@ class TaskPreviewDialog(QtWidgets.QDialog):
         self.timeline.timeChanged.connect(self.timeline_changed)
         split.addWidget(left)
         right=QtWidgets.QWidget();details=QtWidgets.QVBoxLayout(right);details.setContentsMargins(0,0,0,0)
-        self.summary=QtWidgets.QLabel();self.summary.setWordWrap(True);details.addWidget(self.summary)
+        self.summary=WrappedHint();self.summary.setWordWrap(True);details.addWidget(self.summary)
         self.items=QtWidgets.QTableWidget(0,2);self.items.setHorizontalHeaderLabels(['控件','素材'])
         self.items.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.items.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
@@ -48,7 +49,7 @@ class TaskPreviewDialog(QtWidgets.QDialog):
         self.seek.sliderReleased.connect(self.seek_playback);row.addWidget(self.seek,1)
         self.rerender=QtWidgets.QPushButton('重新渲染');self.rerender.clicked.connect(self.resubmit);row.addWidget(self.rerender)
         close=QtWidgets.QPushButton('关闭');close.clicked.connect(self.close);row.addWidget(close)
-        self.status=QtWidgets.QLabel();self.status.setWordWrap(True);layout.addWidget(self.status)
+        self.status=WrappedHint();self.status.setWordWrap(True);layout.addWidget(self.status)
         self.populate()
         can_edit=submit is not None and bool(job.get('render_assignment'))
         self.change.setEnabled(can_edit);self.pool.setEnabled(can_edit);self.rerender.setEnabled(submit is not None)

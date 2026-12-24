@@ -4,6 +4,7 @@ from pathlib import Path
 
 from PIL import Image
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.BackgroundTasks import directory_resource
 from .image_batch_ops import FORMATS, preview_bytes, run_image_batch
 
@@ -215,7 +216,7 @@ class ImageBatchDialog(QtWidgets.QDialog):
         self.preview_loaded = ''
 
         bottom = QtWidgets.QHBoxLayout()
-        self.status = QtWidgets.QLabel(self)
+        self.status = WrappedHint(self)
         self.status.setWordWrap(True)
         bottom.addWidget(self.status, 1)
         self.stop_button = QtWidgets.QPushButton('取消后台任务', self)

@@ -494,7 +494,7 @@ class WeatherQtTests(base.QtTests):
         QtTest.QTest.mouseRelease(chart, middle, pos=point)
         self.assertFalse(chart.world.active())
 
-    def test_middle_hold_shows_charge_and_launches_on_release(self):
+    def test_middle_drag_aims_and_launches_from_press_position(self):
         from qt_compat import QtTest
         chart = ForecastChart(self.parent)
         self.parent.show()
@@ -502,7 +502,7 @@ class WeatherQtTests(base.QtTests):
         chart.resize(700, 215)
         self.app.processEvents()
         chart.set_forecast(snapshot(), datetime(2026, 10, 8, tzinfo=timezone.utc))
-        point = QtCore.QPoint(130, 45)
+        point = QtCore.QPoint(230, 100)
         middle = QtCore.Qt.MouseButton.MiddleButton
         idle = chart.grab().toImage()
         QtTest.QTest.mousePress(chart, middle, pos=point)
@@ -511,18 +511,29 @@ class WeatherQtTests(base.QtTests):
             self.assertNotEqual(chart.grab().toImage(), idle)
             chart._animate()
             self.assertFalse(chart._animation.isActive())
-            QtTest.QTest.mouseRelease(chart, middle, pos=point + QtCore.QPoint(30, 3))
+            charge_only = chart.grab().toImage()
+            QtTest.QTest.mouseMove(chart, pos=point + QtCore.QPoint(60, 30))
+            aiming_down = chart.grab().toImage()
+            self.assertNotEqual(aiming_down, charge_only)
+            target = point + QtCore.QPoint(-60, -40)
+            QtTest.QTest.mouseMove(chart, pos=target)
+            self.assertNotEqual(chart.grab().toImage(), aiming_down)
+            self.assertFalse(chart.world.active())
+            QtTest.QTest.mouseRelease(chart, middle, pos=target)
         self.assertEqual(len(chart.world.balls), 1)
         ball = chart.world.balls[0]
         self.assertEqual((ball.x, ball.y), (point.x(), point.y()))
-        self.assertGreater(ball.vx, 0)
-        self.assertGreater(ball.vy, 0)
+        self.assertLess(ball.vx, 0)
+        self.assertLess(ball.vy, 0)
+        self.assertAlmostEqual(ball.vy / ball.vx, 40 / 60)
         self.assertTrue(chart._animation.isActive())
         chart.set_span(72)
         QtTest.QTest.mousePress(chart, middle, pos=point)
-        QtTest.QTest.mouseRelease(chart, middle, pos=QtCore.QPoint(5, 5))
-        self.assertFalse(chart.world.active())
-        self.assertFalse(chart._animation.isActive())
+        with patch.object(chart, "_charge_seconds", return_value=1.2):
+            QtTest.QTest.mouseRelease(chart, middle, pos=QtCore.QPoint(5, 5))
+        self.assertEqual(len(chart.world.balls), 1)
+        self.assertLess(chart.world.balls[0].vx, 0)
+        self.assertLess(chart.world.balls[0].vy, 0)
 
 
 if __name__ == "__main__":

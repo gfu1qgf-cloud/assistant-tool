@@ -16,11 +16,9 @@ TONES = {
 }
 
 
-# Uneven angles and reaches; preferred positions are allocated in this order.
-_TERMINALS = (
-    (0, 59), (-36, 102), (39, 73), (-77, 83), (81, 118), (-116, 120),
-    (120, 81), (-155, 70), (154, 107), (180, 97),
-)
+_STAGGER = (-2, 8, -6, 1, 9, -4, 4, -3, 7, -7, 0, 6)
+_PITCH = 36
+_MARGIN = RADIUS + 6
 
 
 @dataclass(frozen=True)
@@ -28,122 +26,46 @@ class SatelliteRoute:
     points: tuple
 
 
-def _distance(a, b):
-    return (a.x() - b.x())**2 + (a.y() - b.y())**2
-
-
-def _heading(anchor, area):
-    left, right = anchor.x() - area.left(), area.right() - anchor.x()
-    top, bottom = anchor.y() - area.top(), area.bottom() - anchor.y()
-    # Near a corner lean diagonally into the display; in open space avoid a
-    # horizontal axis for the same intentionally asymmetrical silhouette.
-    dx = 1 if right >= left else -1
-    if min(left, right) < 152:
-        dy = (-0.58 if top >= bottom else 0.58) if min(top, bottom) < 155 else -0.16
-        return math.atan2(dy, dx)
-    if min(top, bottom) < 154:
-        return math.atan2(-1 if top >= bottom else 1, dx * .53)
-    return math.atan2(-.23, dx)
-
-
-def _wire(center, point, radius, shoulder):
-    dx, dy = point.x() - center.x(), point.y() - center.y()
-    span = math.hypot(dx, dy)
-    if not shoulder:
-        start = center + QtCore.QPointF(dx * radius / span, dy * radius / span)
-        end = point - QtCore.QPointF(dx * (RADIUS - .35) / span, dy * (RADIUS - .35) / span)
-        return SatelliteRoute((start, end))
-    if abs(dx) >= abs(dy):
-        axis = QtCore.QPointF(math.copysign(1, dx), 0)
-    else:
-        axis = QtCore.QPointF(0, math.copysign(1, dy))
-    end = point - axis * (RADIUS - .35)
-    knee = end - axis * min(shoulder, (span - radius - RADIUS) * .6)
-    base = knee - center
-    length = math.hypot(base.x(), base.y())
-    if length <= radius + 3:
-        return None
-    return SatelliteRoute((center + base * (radius / length), knee, end))
-
-
-def _point_segment_distance(point, a, b):
-    x, y = b.x() - a.x(), b.y() - a.y()
-    radius_sq = x*x + y*y
-    if not radius_sq:
-        return _distance(point, a)
-    projection = max(0., min(1., ((point.x() - a.x()) * x + (point.y() - a.y()) * y) / radius_sq))
-    return (a.x() + x * projection - point.x())**2 + (a.y() + y * projection - point.y())**2
-
-
-def _touches(first, second, gap=2.6):
-    a, b = first
-    c, d = second
-    if (max(a.x(), b.x()) + gap < min(c.x(), d.x()) or max(c.x(), d.x()) + gap < min(a.x(), b.x())
-            or max(a.y(), b.y()) + gap < min(c.y(), d.y()) or max(c.y(), d.y()) + gap < min(a.y(), b.y())):
-        return False
-    crossing, _point = QtCore.QLineF(a, b).intersects(QtCore.QLineF(c, d))
-    return crossing == QtCore.QLineF.IntersectionType.BoundedIntersection or min(
-        _point_segment_distance(a, c, d), _point_segment_distance(b, c, d),
-        _point_segment_distance(c, a, b), _point_segment_distance(d, a, b),
-    ) < gap * gap
-
-
-def _route_clear(point, route, old, port_spacing):
-    segments = tuple(zip(route.points, route.points[1:]))
-    for old_point, old_route, old_segments in old:
-        if _distance(route.points[0], old_route.points[0]) < port_spacing**2:
-            return False
-        if (any(_point_segment_distance(point, a, b) < (RADIUS + 4)**2 for a, b in old_segments)
-                or any(_point_segment_distance(old_point, a, b) < (RADIUS + 4)**2 for a, b in segments)):
-            return False
-        if any(_touches(segment, prior) for segment in segments for prior in old_segments):
-            return False
-    return True
-
-
-def _available_slots(anchor, area, diameter, required):
-    center = QtCore.QPointF(anchor)
-    bounds = QtCore.QRectF(area.adjusted(RADIUS + 6, RADIUS + 6, -(RADIUS + 6), -(RADIUS + 6)))
-    phase = _heading(anchor, area)
+def _available_slots(anchor, area, diameter):
+    """Order both ports and terminals by height; crossing is impossible by construction."""
+    x, y = anchor.x(), anchor.y()
+    left, right = x - area.left(), area.right() - x
+    direction = 1 if right >= left else -1
+    free = max(left, right) - _MARGIN
     radius = diameter / 2
+    lo, hi = area.top() + _MARGIN, area.bottom() - _MARGIN
+    if hi < lo or free < radius + RADIUS + 20:
+        return []
+    count = min(MAX_VISIBLE_TRACES, (hi - lo) // _PITCH + 1)
+    span = (count - 1) * _PITCH
+    first = max(lo, min(y - span / 2, hi - span))
+    depth = max(_PITCH, abs(first - y), abs(first + span - y))
+    gate = radius + 7
+    elbow = min(radius + 57, free - RADIUS - 8)
     slots = []
-    used = []
-
-    def add(angle, reach, port_spacing):
-        point = center + QtCore.QPointF(reach * math.cos(angle), reach * math.sin(angle))
-        if not bounds.contains(point):
-            return False
-        if any(_distance(point, preceding[0]) < 34**2 for preceding in slots):
-            return False
-        for shoulder in (22., 12., 0.):
-            route = _wire(center, point, radius, shoulder)
-            if route is not None and _route_clear(point, route, used, port_spacing):
-                slots.append((point, route))
-                used.append((point, route, tuple(zip(route.points, route.points[1:]))))
-                return True
-        return False
-
-    for angle, reach in _TERMINALS:
-        add(phase + math.radians(angle), radius + reach, min(12., radius * .33))
-        if len(slots) >= required:
-            return slots
-    # Prefer short, well-separated routes. More ambitious limits gradually
-    # permit closer ports, still without intersections or touching any orb.
-    for port_spacing, count, base in ((10., 64, 61), (6., 160, 72), (3.25, 460, 58)):
-        for i in range(count):
-            add(phase + i * 2.399963229728653 + base * .01,
-                radius + base + 19 * (i % 9) + 6 * (i % 5), port_spacing)
-            if len(slots) >= required:
-                return slots
-    return slots
+    for index in range(count):
+        yy = first + index * _PITCH
+        offset = yy - y
+        # Expand wider near the center with small offsets to avoid a rigid rail.
+        reach = min(free, max(elbow + RADIUS + 8,
+                    radius + 126 - 53 * (abs(offset) / depth)**1.55 + _STAGGER[index]))
+        port_y = radius * .88 * (2 * index / (count - 1) - 1) if count > 1 else 0.
+        port_x = math.sqrt(radius * radius - port_y * port_y)
+        route = SatelliteRoute((QtCore.QPointF(x + direction * port_x, y + port_y),
+                                QtCore.QPointF(x + direction * gate, y + port_y),
+                                QtCore.QPointF(x + direction * elbow, yy),
+                                QtCore.QPointF(x + direction * (reach - RADIUS + .35), yy)))
+        slots.append((QtCore.QPointF(x + direction * reach, yy), route))
+    # Fixed slots for a given screen and anchor. Start close to the hub so
+    # changing the history count never reflows items already on the screen.
+    return sorted(slots, key=lambda slot: abs(slot[0].y() - y))
 
 
 def satellite_layout(anchor, area, diameter, items, previous=None):
     if not items:
         return {}, {}, {}
     old = previous or {}
-    required = min(MAX_VISIBLE_TRACES, max(len(items), max((old.get(item.key, -1) for item in items), default=-1) + 1))
-    slots = _available_slots(anchor, area, diameter, required)
+    slots = _available_slots(anchor, area, diameter)
     assigned = {item.key: old[item.key] for item in items if item.key in old and old[item.key] < len(slots)}
     taken = set(assigned.values())
     free = iter(i for i in range(len(slots)) if i not in taken)
@@ -168,19 +90,32 @@ def circuit_lines(routes):
     return [QtCore.QLineF(first, second) for route in routes for first, second in zip(route.points, route.points[1:])]
 
 
-def paint_connections(painter, lines, selected):
+def rounded_route(route):
+    points = route.points
+    path = QtGui.QPainterPath(points[0])
+    for before, corner, after in zip(points, points[1:], points[2:]):
+        incoming, outgoing = QtCore.QLineF(corner, before), QtCore.QLineF(corner, after)
+        bend = min(4.5, incoming.length() / 3, outgoing.length() / 3)
+        if bend > 0:
+            path.lineTo(incoming.pointAt(bend / incoming.length()))
+            path.quadTo(corner, outgoing.pointAt(bend / outgoing.length()))
+    path.lineTo(points[-1])
+    return path
+
+
+def paint_connections(painter, idle_path, selected):
     painter.save()
     pen = QtGui.QPen()
     pen.setCapStyle(QtCore.Qt.PenCapStyle.RoundCap)
-    groups = [(lines, (("#4C72BEDD", .95),))]
+    groups = [(idle_path, (("#4472BEDD", 1),))]
     if selected is not None:
-        groups.append((circuit_lines((selected,)), (("#4443C9FF", 4), ("#EB98EBFF", 1.4))))
-    for segments, layers in groups:
+        groups.append((selected, (("#4E43C9FF", 4), ("#F096F2FF", 1.5))))
+    for path, layers in groups:
         for color, width in layers:
             pen.setWidthF(width)
             pen.setColor(QtGui.QColor(color))
             painter.setPen(pen)
-            painter.drawLines(segments)
+            painter.drawPath(path)
     painter.restore()
 
 
@@ -196,7 +131,7 @@ def paint_ports(painter, routes, hot):
             glow.setColorAt(1, QtGui.QColor("#004BC9FF"))
             painter.setBrush(glow)
             painter.drawEllipse(point, radius, radius)
-        painter.setBrush(QtGui.QColor("#EEFBFF" if active else "#988BD4E9"))
+        painter.setBrush(QtGui.QColor("#EEFBFF" if active else "#668BD4E9"))
         painter.drawEllipse(point, 2 if active else 1.15, 2 if active else 1.15)
     painter.restore()
 

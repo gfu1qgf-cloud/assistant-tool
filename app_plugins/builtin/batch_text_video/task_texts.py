@@ -75,17 +75,18 @@ def record_from_task(task, target_dir, source_sheet=""):
 
 
 @lru_cache(maxsize=1)
-def _read_copy_snapshot(source_bytes, schema_json):
+def _read_copy_snapshot(source_bytes, schema_json, layout_rule=None):
     from model.OdsHelper import ReadTaskOds2
 
     return ReadTaskOds2(None, schema=json.loads(schema_json), return_report=True,
-                        source_bytes=source_bytes, preserve_copy_text=True)
+                        source_bytes=source_bytes, preserve_copy_text=True, layout_rule=layout_rule)
 
 
 def read_sheet_records(path, *, selection_keys=None):
     from model.OdsHelper import MAX_TASK_ODS_BYTES
     from model.TaskReferenceDownloader import task_directory_for
     from model.TaskTableSchema import load_task_table_schema
+    from model.TableRuleLex import active_code
 
     path = Path(path).resolve()
     before = path.stat()
@@ -95,7 +96,8 @@ def read_sheet_records(path, *, selection_keys=None):
     # Keep one recent parse in memory. Read and compare the file contents and
     # schema on every import, including when the UI is reopened on the same file.
     reader = _read_copy_snapshot if len(source_bytes) <= 8 * 1024**2 else _read_copy_snapshot.__wrapped__
-    tasks, parsed_report = reader(source_bytes, schema)
+    rule = active_code("task_read")
+    tasks, parsed_report = reader(source_bytes, schema, rule)
     text_by_row = parsed_report['copy_text']
     records = []
     for task in tasks:
@@ -105,7 +107,8 @@ def read_sheet_records(path, *, selection_keys=None):
         record.update(text_by_row.get(record['source_row'], {}))
         records.append(record)
     after = path.stat()
-    if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
+    if ((before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size)
+            or rule != active_code("task_read")):
         raise ValueError("读取时表格发生了变化，请保存表格后重新导入。")
     return records, copy.deepcopy({key: value for key, value in parsed_report.items() if key != 'copy_text'})
 

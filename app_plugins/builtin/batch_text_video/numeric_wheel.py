@@ -1,5 +1,6 @@
 """Keep wheel gestures for navigation, never for accidental numeric edits."""
-from qt_compat import QtCore, QtGui, QtWidgets
+from qt_compat import QtWidgets
+from model.ComboBoxWheelGuard import ComboBoxWheelGuard
 
 _PREFIX = 'app_plugins.builtin.batch_text_video'
 _SCOPE = '_batch_text_video_numeric_wheel_scope'
@@ -15,43 +16,21 @@ def _protected(widget):
     return False
 
 
-class NumericWheelGuard(QtCore.QObject):
-    def eventFilter(self, watched, event):
-        if event.type() != QtCore.QEvent.Type.Wheel or not isinstance(watched, QtWidgets.QWidget):
-            return False
-        spin = watched
-        while spin is not None and not isinstance(spin, QtWidgets.QAbstractSpinBox):
-            # Qt may deliver the wheel to the spin's editable child first.
-            if spin is not watched and not isinstance(spin, QtWidgets.QLineEdit):
-                return False
-            spin = spin.parentWidget()
-        if spin is None or not _protected(spin): return False
-        event.accept()
-        parent = spin.parentWidget()
-        while parent is not None:
-            if isinstance(parent, QtWidgets.QAbstractScrollArea) and parent.isEnabled():
-                viewport = parent.viewport()
-                position = QtCore.QPointF(viewport.mapFromGlobal(event.globalPosition().toPoint()))
-                forwarded = QtGui.QWheelEvent(position, event.globalPosition(), event.pixelDelta(),
-                    event.angleDelta(), event.buttons(), event.modifiers(), event.phase(),
-                    event.inverted())
-                forwarded.ignore()
-                before = (parent.horizontalScrollBar().value(), parent.verticalScrollBar().value())
-                QtWidgets.QApplication.sendEvent(viewport, forwarded)
-                after = (parent.horizontalScrollBar().value(), parent.verticalScrollBar().value())
-                if before == after and event.angleDelta().isNull() and not event.pixelDelta().isNull():
-                    # Windows styles may ignore a pixel-only touchpad event.
-                    parent.horizontalScrollBar().setValue(before[0]-event.pixelDelta().x())
-                    parent.verticalScrollBar().setValue(before[1]-event.pixelDelta().y())
-                    after = (parent.horizontalScrollBar().value(), parent.verticalScrollBar().value())
-                if before != after: break
-            parent = parent.parentWidget()
-        return True
+class NumericWheelGuard(ComboBoxWheelGuard):
+    """Fallback for stand-alone editor windows opened without the main app."""
+
+    protected_types = (QtWidgets.QAbstractSpinBox,)
+
+    def protects(self, control):
+        return _protected(control)
 
 
 def protect_numeric_wheels(scope=None):
     app = QtWidgets.QApplication.instance()
     if app is None: return None
+    global_guard = getattr(app, 'combo_box_wheel_guard', None)
+    if type(global_guard) is ComboBoxWheelGuard:
+        return global_guard
     if scope is not None: scope.setProperty(_SCOPE, True)
     guard = getattr(app, '_batch_text_video_numeric_wheel_guard', None)
     if guard is None:

@@ -1,5 +1,6 @@
 """Model-aware chat controls. Disabled values are retained, never transmitted."""
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.AIChatCapabilities import capabilities
 from .option_layout import inline_field
 
@@ -23,7 +24,7 @@ class AdvancedOptions(QtCore.QObject):
         self.search_limit.setFixedWidth(160)
         self.search_mode=self.combo((('auto','按需联网'),('required','必须搜索')))
         self.search_mode.setFixedWidth(190)
-        self.note = QtWidgets.QLabel(parent); self.note.setWordWrap(True)
+        self.note = WrappedHint(parent); self.note.setWordWrap(True)
         parent.add_field('Top P',inline_field(parent,self.top_p_enabled,self.top_p))
         parent.add_field('思考等级',self.reasoning)
         parent.add_field('推理模式',self.mode)

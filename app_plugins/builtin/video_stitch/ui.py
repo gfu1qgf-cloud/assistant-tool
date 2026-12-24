@@ -9,6 +9,7 @@ from model.BackgroundTasks import BackgroundTaskHandle, directory_resource
 from .background import run_stitch_job
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .engine import Canceled, export_pair, make_plan, probe, resolve_tools, thumbnail
 
 logger = logging.getLogger(__name__)
@@ -118,7 +119,7 @@ class VideoStitchDialog(QtWidgets.QDialog):
         self.setModal(False)
         self.resize(880, 600)
         layout = QtWidgets.QVBoxLayout(self)
-        tip = QtWidgets.QLabel("原尺寸左右拼接；较矮的一边居中补黑边。以选定视频的时长和帧率为准，另一边短则循环、长则裁掉。", self)
+        tip = WrappedHint("原尺寸左右拼接；较矮的一边居中补黑边。以选定视频的时长和帧率为准，另一边短则循环、长则裁掉。", self)
         tip.setWordWrap(True)
         layout.addWidget(tip)
         columns = QtWidgets.QHBoxLayout()
@@ -136,7 +137,7 @@ class VideoStitchDialog(QtWidgets.QDialog):
             column.addLayout(row)
             frame = FrameLabel(box)
             column.addWidget(frame, 1)
-            info = QtWidgets.QLabel("待选择视频", box)
+            info = WrappedHint("待选择视频", box)
             info.setWordWrap(True)
             column.addWidget(info)
             columns.addWidget(box, 1)
@@ -168,7 +169,7 @@ class VideoStitchDialog(QtWidgets.QDialog):
         self.compatible.setToolTip("关闭后严格保留拼接尺寸；奇数尺寸使用 H.264 4:4:4，部分硬件播放器可能不支持。")
         self.compatible.toggled.connect(self._changed)
         layout.addWidget(self.compatible)
-        self.plan_label = QtWidgets.QLabel("选择两个视频后自动显示首帧和预计成品尺寸。", self)
+        self.plan_label = WrappedHint("选择两个视频后自动显示首帧和预计成品尺寸。", self)
         self.plan_label.setWordWrap(True)
         layout.addWidget(self.plan_label)
         output_row = QtWidgets.QHBoxLayout()
@@ -183,7 +184,7 @@ class VideoStitchDialog(QtWidgets.QDialog):
         self.progress.setRange(0, 100)
         layout.addWidget(self.progress)
         bottom = QtWidgets.QHBoxLayout()
-        self.status = QtWidgets.QLabel("等待视频。", self)
+        self.status = WrappedHint("等待视频。", self)
         self.status.setWordWrap(True)
         bottom.addWidget(self.status, 1)
         self.export = QtWidgets.QPushButton("开始拼接", self)

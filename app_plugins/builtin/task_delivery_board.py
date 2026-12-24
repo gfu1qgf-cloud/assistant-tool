@@ -6,11 +6,12 @@ from datetime import datetime
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 from model.ClipboardHelper import set_internal_clipboard_links, set_internal_clipboard_text
 from model.DeliveryTodoMedia import candidate_folders, thumbnail_bytes, verify_sendable_folders
 from model.DeliveryTodoStore import QUADRANTS
-from model.GoogleDriveHelper import TOKEN_FILE, load_drive_service
+from model.GoogleDriveHelper import load_drive_service
 
 
 MIME_TYPE = "application/x-lzx-delivery-todo"
@@ -142,12 +143,12 @@ class _DetailMediaWorker(QtCore.QRunnable):
             if self.cancelled.is_set():
                 return
             service = None
-            if TOKEN_FILE.is_file() and (missing or (self.verify_folders and candidate_folders(self.items))):
+            folders = candidate_folders(self.items) if self.verify_folders else {}
+            if missing or folders:
                 try:
                     service = load_drive_service()
                 except (Exception, SystemExit):
                     pass
-            folders = candidate_folders(self.items) if self.verify_folders else {}
             if folders and service:
                 try:
                     self.signals.folders_ready.emit(verify_sendable_folders(self.items, service), "")
@@ -371,7 +372,7 @@ class DeliveryBoardWidget(QtWidgets.QWidget):
         layout.addWidget(self.tabs, 1)
 
         footer = QtWidgets.QHBoxLayout()
-        hint = QtWidgets.QLabel("勾选才算完成；完成记录几天后归档。双击或右键查看该管理员当日的视频与链接。")
+        hint = WrappedHint("勾选才算完成；完成记录几天后归档。双击或右键查看该管理员当日的视频与链接。")
         hint.setWordWrap(True)
         footer.addWidget(hint, 1)
         copy_button = QtWidgets.QPushButton("复制链接")
@@ -595,7 +596,7 @@ class DeliveryBoardWidget(QtWidgets.QWidget):
         layout = QtWidgets.QVBoxLayout(dialog)
         layout.addWidget(QtWidgets.QLabel(f"{len(items)} 个视频。双击打开；Ctrl+C 复制所选视频的可点击链接。"))
         can_check_folders = row["kind"] == "send" and not row["stale"] and bool(candidate_folders(items))
-        folder_info = QtWidgets.QLabel(
+        folder_info = WrappedHint(
             "正在核验可发送的文件夹…" if can_check_folders else
             ("需修改、核对或已过期的视频不提供文件夹链接。" if row["kind"] != "send" or row["stale"] else
              "暂无可核验的文件夹，使用单个视频链接。")

@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.BackgroundTasks import directory_resource
 from model.node_workflow.graph import (example_graph, new_node, load_graph, save_graph,
                                        validate, MAX_NODES, migrate_task_ports, _task,
@@ -28,6 +29,7 @@ from .node_catalog import NodePicker, node_category, visible_nodes
 from .node_graph_history import GraphHistory
 from .node_window import NodeWindow
 from .node_annotations import AnnotationItem
+from .wrapped_hint import WrappedHint
 
 
 class NodeWorkspace(QtWidgets.QWidget):
@@ -176,11 +178,11 @@ class NodeWorkspace(QtWidgets.QWidget):
         mode_row.addWidget(self.mode_combo)
         mode_row.addStretch(1)
         root.addLayout(mode_row)
-        self.hint = QtWidgets.QLabel()
+        self.hint = WrappedHint()
         self.hint.setWordWrap(True)
         root.addWidget(self.hint)
         task_row = QtWidgets.QHBoxLayout()
-        self.task_label = QtWidgets.QLabel("尚未载入任务")
+        self.task_label = WrappedHint("尚未载入任务")
         self.task_label.setWordWrap(True)
         task_row.addWidget(self.task_label, 1)
         self.task_button = QtWidgets.QPushButton("使用主程序所选任务")
@@ -205,7 +207,7 @@ class NodeWorkspace(QtWidgets.QWidget):
         root.addWidget(self.results)
         self.host.background_tasks.changed.connect(self.task_record_changed)
         bottom = QtWidgets.QHBoxLayout()
-        self.status = QtWidgets.QLabel()
+        self.status = WrappedHint()
         self.status.setWordWrap(True)
         self.progress = QtWidgets.QProgressBar()
         self.progress.setFixedWidth(130)
@@ -628,12 +630,15 @@ class NodeWorkspace(QtWidgets.QWidget):
         self._preview_button = None
         selected = next((i for i in self.scene.selectedItems() if isinstance(i,NodeItem)),None)
         self.inspected = selected.data["id"] if selected else None
-        content = QtWidgets.QWidget()
+        # Build inside the actual viewport, hidden until the complete inspector
+        # replaces the old one. Constructor-time visibility changes in child
+        # editors must never turn a new inspector into a top-level window.
+        content = QtWidgets.QWidget(self.inspector.viewport())
+        content.hide()
         layout = QtWidgets.QVBoxLayout(content)
         layout.setContentsMargins(6,8,6,8)
         if selected is None:
-            label = QtWidgets.QLabel("点击节点设置参数。\n\n画布按 Tab／右键查找节点；中键移动，滚轮缩放；Alt 点连线添加接点。Ctrl+C/V 复制粘贴，Ctrl+X 剪切，Ctrl+D 复制一份，Ctrl+A 全选；Ctrl+Z 撤销，Ctrl+Y 重做。选择 Begin/End 复制会包含完整循环块。\n\n节点 → Python 原生：流程控制、逻辑判断、列表、字典、JSON、字符串、数学等。循环在“流程控制 → Begin · End 循环块”；条件选择只计算选中的分支。列表索引从 0 开始；取项后用类型转换接回插件。文件菜单有循环与批量分组示例。\n\n节点 → 预览：接上数据后双击查看。文件 → 保存：只填名称，保存在程序工作流库；JSON 导入/导出用于交换副本。关闭面板不取消后台渲染。")
-            label.setWordWrap(True)
+            label = WrappedHint("点击节点设置参数。\n\n画布按 Tab／右键查找节点；中键移动，滚轮缩放；Alt 点连线添加接点。Ctrl+C/V 复制粘贴，Ctrl+X 剪切，Ctrl+D 复制一份，Ctrl+A 全选；Ctrl+Z 撤销，Ctrl+Y 重做。选择 Begin/End 复制会包含完整循环块。\n\n节点 → Python 原生：流程控制、逻辑判断、列表、字典、JSON、字符串、数学等。循环在“流程控制 → Begin · End 循环块”；条件选择只计算选中的分支。列表索引从 0 开始；取项后用类型转换接回插件。文件菜单有循环与批量分组示例。\n\n节点 → 预览：接上数据后双击查看。文件 → 保存：只填名称，保存在程序工作流库；JSON 导入/导出用于交换副本。关闭面板不取消后台渲染。", content)
             layout.addWidget(label)
         else:
             # The graph is authoritative. A scene item may have outlived an
@@ -642,14 +647,12 @@ class NodeWorkspace(QtWidgets.QWidget):
             data = next(node for node in self.graph['nodes'] if node['id'] == selected.data['id'])
             selected.data = data
             definition = self.registry.definitions.get(data['kind'], selected.definition)
-            title = QtWidgets.QLabel(definition.title)
+            title = WrappedHint(definition.title, content)
             title.setStyleSheet("font-weight:600;")
             title.setTextFormat(QtCore.Qt.TextFormat.PlainText)
-            title.setWordWrap(True)
             layout.addWidget(title)
-            description = QtWidgets.QLabel(definition.description)
+            description = WrappedHint(definition.description, content)
             description.setTextFormat(QtCore.Qt.TextFormat.PlainText)
-            description.setWordWrap(True)
             layout.addWidget(description)
             if definition.execution_scope != "any":
                 layout.addWidget(QtWidgets.QLabel("适用模式：" + definition.execution_scope.title()))
@@ -676,33 +679,32 @@ class NodeWorkspace(QtWidgets.QWidget):
                         raise TypeError("插件节点编辑器必须返回 QWidget。")
                     layout.addWidget(editor)
                 except Exception as error:
-                    label = QtWidgets.QLabel("节点设置加载失败：" + str(error))
-                    label.setWordWrap(True)
+                    label = WrappedHint("节点设置加载失败：" + str(error), content)
                     layout.addWidget(label)
                     self.error(error)
             if data['kind'] == 'core.lex':
-                edit = QtWidgets.QPushButton('打开 LEX 工作台…')
+                edit = QtWidgets.QPushButton('打开 LEX 工作台…', content)
                 edit.clicked.connect(lambda _checked=False, node_id=data['id']: self.open_lex(node_id))
                 layout.addWidget(edit)
             for parameter in (() if definition.inspector_factory is not None or data['kind']=='core.lex' else definition.parameters):
                 if (data["kind"] == "core.preview" and parameter.key == "time"
                         and self.scene.port_types.get((data["id"], True, "value")) not in {None, "", "video", "render_plan"}):
                     continue
-                layout.addWidget(QtWidgets.QLabel(parameter.title))
+                layout.addWidget(QtWidgets.QLabel(parameter.title, content))
                 button = None
                 value = data["params"].get(parameter.key,parameter.default)
                 if parameter.kind == 'object':
-                    control = QtWidgets.QLabel('公共结构数据 · 由专用编辑器／接口维护')
-                    control.setWordWrap(True); layout.addWidget(control)
+                    control = WrappedHint('公共结构数据 · 由专用编辑器／接口维护', content)
+                    layout.addWidget(control)
                 elif parameter.kind == "integer":
-                    control = QtWidgets.QSpinBox()
+                    control = QtWidgets.QSpinBox(content)
                     control.setRange(parameter.minimum,parameter.maximum)
                     control.setValue(value if type(value) is int and parameter.minimum <= value <= parameter.maximum else parameter.default)
                     control.valueChanged.connect(self._inspector_callback(
                         lambda value, d=data, k=parameter.key, c=control: self.set_parameter(d, k, value, c)))
                     layout.addWidget(control)
                 elif parameter.kind == "number":
-                    control = QtWidgets.QDoubleSpinBox()
+                    control = QtWidgets.QDoubleSpinBox(content)
                     control.setDecimals(6)
                     control.setRange(parameter.minimum, parameter.maximum)
                     control.setValue(value if type(value) in (int, float) and parameter.minimum <= value <= parameter.maximum
@@ -710,13 +712,13 @@ class NodeWorkspace(QtWidgets.QWidget):
                     control.valueChanged.connect(self._inspector_callback(partial(self.set_parameter,data,parameter.key)))
                     layout.addWidget(control)
                 elif parameter.kind == "multiline":
-                    control = QtWidgets.QPlainTextEdit(str(value))
+                    control = QtWidgets.QPlainTextEdit(str(value), content)
                     control.setMinimumHeight(140)
                     control.textChanged.connect(self._inspector_callback(
                         lambda c=control, d=data, k=parameter.key: self.set_parameter(d, k, c.toPlainText())))
                     layout.addWidget(control)
                 elif parameter.kind == "choice":
-                    control = QtWidgets.QComboBox()
+                    control = QtWidgets.QComboBox(content)
                     for key,text in parameter.choices:
                         control.addItem(text,key)
                     control.setCurrentIndex(max(0,control.findData(value)))
@@ -725,12 +727,12 @@ class NodeWorkspace(QtWidgets.QWidget):
                     layout.addWidget(control)
                 else:
                     row = QtWidgets.QHBoxLayout()
-                    control = QtWidgets.QLineEdit(str(value))
+                    control = QtWidgets.QLineEdit(str(value), content)
                     control.setToolTip(str(value))
                     control.textChanged.connect(self._inspector_callback(partial(self.set_parameter,data,parameter.key)))
                     row.addWidget(control,1)
                     if parameter.kind in {"video_file","subtitle_file","output_file","directory_file","color"}:
-                        button = QtWidgets.QToolButton()
+                        button = QtWidgets.QToolButton(content)
                         button.setText("…")
                         button.clicked.connect(self._inspector_callback(partial(self.choose_parameter,control,parameter.kind)))
                         row.addWidget(button)
@@ -743,16 +745,16 @@ class NodeWorkspace(QtWidgets.QWidget):
                 if locked is not None:
                     layout.addWidget(locked)
             if data["kind"] == "core.import":
-                button = QtWidgets.QPushButton("使用当前所选任务的成品 / 字幕…")
+                button = QtWidgets.QPushButton("使用当前所选任务的成品 / 字幕…", content)
                 button.clicked.connect(self._inspector_callback(partial(self.import_selected_task,data)))
                 layout.addWidget(button)
             if data["kind"] == "core.task":
-                button = QtWidgets.QPushButton("使用主程序所选任务")
+                button = QtWidgets.QPushButton("使用主程序所选任务", content)
                 button.setEnabled(self.is_line_mode())
                 button.clicked.connect(self._inspector_callback(lambda: self.bind_selected_tasks()))
                 layout.addWidget(button)
                 if self.is_line_mode() and self.bound_tasks:
-                    view = QtWidgets.QTreeWidget()
+                    view = QtWidgets.QTreeWidget(content)
                     view.setHeaderLabels(["输出端", "当前值"])
                     values = _task({}, {}, SimpleNamespace(task=self.bound_tasks[0]))
                     for port in definition.output_ports(data['params']):
@@ -771,7 +773,7 @@ class NodeWorkspace(QtWidgets.QWidget):
                 else:
                     values = self.global_preview_snapshot().values()
                     values.update(batch_id="提交执行时生成 · 同批次一致", started_at="提交批次时固定", run_date="提交批次的日期")
-                    view = QtWidgets.QTreeWidget()
+                    view = QtWidgets.QTreeWidget(content)
                     view.setHeaderLabels(["输出端", "首轮示例"])
                     for key, title, _kind in GLOBAL_OUTPUTS:
                         value = values[key]
@@ -785,7 +787,8 @@ class NodeWorkspace(QtWidgets.QWidget):
                     source = self.scene.nodes[edge[0]]
                     layout.addWidget(QtWidgets.QLabel(f"{index}. {source.definition.title}"))
             if self.can_preview_node(data):
-                button = QtWidgets.QPushButton("打开预览内容" if is_preview(data['kind']) else '纯色模拟此效果')
+                button = QtWidgets.QPushButton(
+                    "打开预览内容" if is_preview(data['kind']) else '纯色模拟此效果', content)
                 self._preview_button = button
                 button.setToolTip('执行此节点与上游，在纯色模拟背景上显示效果；不使用真实任务、不导出完整视频。' if self.graph.get('workflow_type') else
                     "执行该节点与上游；使用首项已载入任务，不执行下游导出。可能需要模型分析时间。")
@@ -794,11 +797,13 @@ class NodeWorkspace(QtWidgets.QWidget):
                 layout.addWidget(button)
             messages = [message for node_id,message in self.current_errors if node_id == data["id"]]
             if messages:
-                label = QtWidgets.QLabel("\n".join(messages))
-                label.setWordWrap(True)
+                label = WrappedHint("\n".join(messages), content)
                 label.setStyleSheet("color:#c33442;")
                 layout.addWidget(label)
         layout.addStretch(1)
+        previous = self.inspector.widget()
+        if previous is not None:
+            previous.hide()
         old = self.inspector.takeWidget()
         if old is not None:
             old.deleteLater()

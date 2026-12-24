@@ -7,6 +7,7 @@ from typing import Dict, List, Optional
 
 from app_paths import DATA_ROOT as APP_ROOT
 from model.OfflineMode import require_online
+from model.TaskIdentity import review_sheet_creator
 from model.ReviewSubmissionHistory import (
     canonical_review_link,
     read_review_history,
@@ -302,15 +303,20 @@ def _remote_changed_after_submission(revision: str, submitted_at) -> bool:
         return False
 
 
-def _plan_review_rows(config: Dict, records: List[Dict], values: List[List[str]], header_row: int, headers: List[str]):
-    submitter = config_str(config, "review_sheet_submitter", "")
-    date_col = find_column(headers, config_str(config, "review_sheet_date_column"), [], int(config.get("review_sheet_date_column_index", 1) or 1))
-    submitter_col = find_column(headers, config_str(config, "review_sheet_submitter_column"), [], int(config.get("review_sheet_submitter_column_index", 2) or 2))
-    link_col = find_column(headers, config_str(config, "review_sheet_link_column"), [], int(config.get("review_sheet_link_column_index", 3) or 3))
+def _plan_review_rows(config: Dict, records: List[Dict], values: List[List[str]], header_row: int, headers: List[str],
+                      *, layout=None, history_items=None):
+    submitter = review_sheet_creator(config)
+    if layout is None:
+        date_col = find_column(headers, config_str(config, "review_sheet_date_column"), [], int(config.get("review_sheet_date_column_index", 1) or 1))
+        submitter_col = find_column(headers, config_str(config, "review_sheet_submitter_column"), [], int(config.get("review_sheet_submitter_column_index", 2) or 2))
+        link_col = find_column(headers, config_str(config, "review_sheet_link_column"), [], int(config.get("review_sheet_link_column_index", 3) or 3))
+    else:
+        date_col, submitter_col, link_col = (layout[key] for key in ("date", "submitter", "link"))
 
     max_col = max(date_col, submitter_col, link_col, len(headers), 3)
     versions = _existing_review_versions(values, link_col, header_row)
-    history_items = read_review_history().get("items", {})
+    if history_items is None:
+        history_items = read_review_history().get("items", {})
     today_text = date.today().strftime("%Y-%m-%d")
     rows = []
     submitted = []
@@ -383,6 +389,26 @@ def build_rows(config: Dict, records: List[Dict], values: List[List[str]], heade
     return _plan_review_rows(config, records, values, header_row, headers)[0]
 
 
+def prepare_review_write(config, records, values, *, code, history_items=None):
+    """Same plan for real writes and offline preview; never writes itself."""
+    placement, layout = "top", None
+    if code is None:
+        header_row = find_header_row(values, [config_str(config, "review_sheet_" + key + "_column")
+                                             for key in ("date", "submitter", "link")])
+    else:
+        from model.TableRuleLex import review_layout
+        header_row, layout, placement = review_layout(code, values, config)
+    headers = values[header_row - 1] if header_row else []
+    rows, submitted = _plan_review_rows(config, records, values, header_row, headers,
+                                       layout=layout, history_items=history_items)
+    insert_at = header_row + 1
+    if placement == "bottom":
+        start, count = len(values) + 1, 0
+    else:
+        start, count = choose_write_start_row(values, header_row, len(rows))
+    return rows, submitted, start, count, insert_at
+
+
 def write_review_video_links(config: Dict, records: List[Dict]) -> int:
     if not records:
         return 0
@@ -411,16 +437,10 @@ def write_review_video_links(config: Dict, records: List[Dict]) -> int:
     if not values:
         values = [[]]
 
-    header_row = find_header_row(
-        values,
-        [
-            config_str(config, "review_sheet_date_column"),
-            config_str(config, "review_sheet_submitter_column"),
-            config_str(config, "review_sheet_link_column"),
-        ],
-    )
-    headers = values[header_row - 1] if header_row > 0 and len(values) >= header_row else []
-    rows, submitted_records = _plan_review_rows(config, records, values, header_row, headers)
+    from model.TableRuleLex import active_code
+    code = active_code("review_write")
+    rows, submitted_records, start_row, insert_count, insert_at = prepare_review_write(
+        config, records, values, code=code)
     if not rows:
         # Existing rows are still useful history (for example after the
         # feature is installed on a machine with earlier submissions).
@@ -428,13 +448,22 @@ def write_review_video_links(config: Dict, records: List[Dict]) -> int:
         print("没有新的人工检查链接需要写入表格。")
         return 0
 
-    start_row, insert_count = choose_write_start_row(values, header_row, len(rows))
+    if code is not None:
+        latest = service.spreadsheets().values().get(
+            spreadsheetId=spreadsheet_id, range=read_range,
+            valueRenderOption="FORMULA",
+        ).execute().get("values", []) or [[]]
+        if latest != values or code != active_code("review_write"):
+            raise ValueError("审核表或其 LEX 规则在准备写入期间已改变；本次未写入。")
     if insert_count:
-        insert_at = header_row + 1 if header_row > 0 else 1
         insert_rows(service, spreadsheet_id, sheet_id, insert_at, insert_count)
         start_row = insert_at
 
     end_row = start_row + len(rows) - 1
+    if code is not None and not insert_count and end_row > len(values):
+        # 规则可选择追加到现有数据底部；实际工作表可能连一行空白都没有。
+        from model.TaskSubmissionHelper import ensure_sheet_row_capacity
+        ensure_sheet_row_capacity(service, spreadsheet_id, sheet_id, end_row, growth=1)
     max_cols = max((len(r) for r in rows), default=1)
     max_col_letter = column_to_letter(max_cols)
     write_range = sheet_range(sheet_name, f"A{start_row}:{max_col_letter}{end_row}")

@@ -2,6 +2,7 @@
 import math
 import re
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.AIChatSources import text_with_sources
 from model.ClipboardHelper import set_internal_clipboard_text
 from .rendering import cited_message_html
@@ -103,7 +104,7 @@ class MessageCard(QtWidgets.QFrame):
         self.title = QtWidgets.QLabel(self)
         self.title.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.title.setObjectName('messageTitle')
-        self.model = QtWidgets.QLabel(self)
+        self.model = WrappedHint(self)
         self.model.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.model.setObjectName('muted')
         self.model.setWordWrap(True)
@@ -146,7 +147,7 @@ class MessageCard(QtWidgets.QFrame):
         header.addWidget(self.edit_button)
         tools.addStretch(1)
         layout.addLayout(tools)
-        self.footer = QtWidgets.QLabel(self)
+        self.footer = WrappedHint(self)
         self.footer.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.footer.setWordWrap(True)
         self.footer.setObjectName('muted')
@@ -266,6 +267,8 @@ class Transcript(QtWidgets.QScrollArea):
         self.scroll_timer.timeout.connect(self._restore_scroll)
         self.follow = True
         self.saved_scroll = 0
+        self._pending_match = None
+        self._highlighted_match = None
 
     def near_bottom(self):
         bar = self.verticalScrollBar()
@@ -343,8 +346,51 @@ class Transcript(QtWidgets.QScrollArea):
             card.edit_button.setEnabled(not busy)
 
     def _restore_scroll(self):
+        if self._pending_match is not None:
+            identifier, query = self._pending_match
+            self._pending_match = None
+            card = self.cards.get(identifier)
+            if card is not None:
+                self._reveal_match(card, query)
+                return
         bar = self.verticalScrollBar()
         bar.setValue(bar.maximum() if self.follow else self.saved_scroll)
+
+    def clear_search_match(self):
+        self._pending_match = None
+        card = self.cards.get(self._highlighted_match)
+        if card is not None:
+            card.body.setExtraSelections([])
+        self._highlighted_match = None
+
+    def reveal_search_match(self, identifier, query):
+        self.clear_search_match()
+        self._pending_match = (identifier, query)
+        self.scroll_timer.start(0)
+
+    def _reveal_match(self, card, query):
+        # A search can open a different conversation and rebuild all its
+        # cards in one click. Apply the new size hints before locating a line.
+        self.stack.activate()
+        self.outer.activate()
+        for widget in (self.column, self.content, self.viewport(), self):
+            QtCore.QCoreApplication.sendPostedEvents(widget, QtCore.QEvent.Type.LayoutRequest)
+        cursor = card.body.document().find(query)
+        if cursor.isNull():
+            point = card.mapTo(self.content, QtCore.QPoint())
+        else:
+            selection = QtWidgets.QTextEdit.ExtraSelection()
+            selection.cursor = cursor
+            palette = card.body.palette()
+            selection.format.setBackground(palette.brush(QtGui.QPalette.ColorRole.Highlight))
+            selection.format.setForeground(palette.brush(QtGui.QPalette.ColorRole.HighlightedText))
+            card.body.setExtraSelections([selection])
+            self._highlighted_match = card.row['id']
+            point = card.body.viewport().mapTo(self.content, card.body.cursorRect(cursor).topLeft())
+        self.follow = False
+        bar = self.verticalScrollBar()
+        bar.setValue(point.y() - 28)
+        self.saved_scroll = bar.value()
 
     def update_stream(self, text, markdown):
         card = self.cards.get('stream')

@@ -18,6 +18,7 @@ from model.BackgroundTasks import BackgroundTaskCanceled, BackgroundTaskManager
 from model.OfflineMode import OfflineModeError
 from app_plugins.builtin.ai_model_client.plugin import AIModelClientPlugin
 from app_plugins.builtin.ai_model_client.settings import ClientSettingsPage, default_options
+from PYUI.ai_service_keys_pyui import AIServiceKeysPage
 from app_plugins.builtin.ai_model_client.store import ChatStore, MAX_SOURCE_BYTES
 from app_plugins.builtin.ai_model_client.ui import AIClientDialog, ChatInput, run_chat
 
@@ -599,8 +600,9 @@ class UITests(unittest.TestCase):
     def test_settings_blank_keys_preserved_and_explicit_removal(self):
         self.context.config[KEYS_CONFIG_KEY] = {"mistral": "dpapi:stored", "openrouter": "dpapi:other",
                                                  "groq": "dpapi:groq"}
-        page = ClientSettingsPage(self.context)
+        page = AIServiceKeysPage()
         config = self.context.load_config()
+        page.load_config(config)
         page.update_config(config)
         self.assertEqual(config[KEYS_CONFIG_KEY], self.context.config[KEYS_CONFIG_KEY])
         self.assertEqual(config["gemini_api_keys"], ["synthetic-legacy-keep"])
@@ -609,11 +611,11 @@ class UITests(unittest.TestCase):
         self.assertNotIn("mistral", config[KEYS_CONFIG_KEY])
         self.assertIn("openrouter", config[KEYS_CONFIG_KEY])
         self.assertIn("groq", config[KEYS_CONFIG_KEY])
-        page.widget.deleteLater()
+        page.deleteLater()
     def test_settings_new_key_dpapi_roundtrip_and_legacy_preserved(self):
-        page = ClientSettingsPage(self.context)
-        page.editors['cloudflare'].add_key('synthetic-cloudflare-test','CF测试')
-        page.account.setText("A"*32)
+        page = AIServiceKeysPage()
+        page.load_config(self.context.load_config())
+        page.editors['cloudflare'].add_key('synthetic-cloudflare-test','CF测试', account_id="A"*32)
         config = self.context.load_config()
         page.update_config(config)
         self.assertTrue(config[KEYS_CONFIG_KEY]['cloudflare']['items'][0]['encrypted'].startswith('dpapi:'))
@@ -621,15 +623,16 @@ class UITests(unittest.TestCase):
         self.assertEqual(read_provider_key(config, "cloudflare"), "synthetic-cloudflare-test")
         self.assertEqual(cloudflare_account(config), "a"*32)
         self.assertEqual(config["gemini_api_keys"], self.context.config["gemini_api_keys"])
-        page.widget.deleteLater()
+        page.deleteLater()
     def test_groq_key_settings_roundtrip(self):
-        page = ClientSettingsPage(self.context)
+        page = AIServiceKeysPage()
+        page.load_config(self.context.load_config())
         page.editors['groq'].add_key('synthetic-groq-test-key','Groq测试')
         config = self.context.load_config()
         page.update_config(config)
         self.assertEqual(read_provider_key(config, "groq"), "synthetic-groq-test-key")
         self.assertNotIn("synthetic-groq-test-key", str(config))
-        page.widget.deleteLater()
+        page.deleteLater()
     def test_invalid_account_settings_are_rejected(self):
         page = ClientSettingsPage(self.context)
         page.account.setText("not-token-or-account")

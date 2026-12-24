@@ -9,7 +9,9 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from PYUI.gemini_keys_pyui import GeminiKeysEditor
+from PYUI.ai_service_keys_pyui import AIServiceKeysPage
 from PYUI.settings_navigation import SettingsNavigation
 from qt_compat import QMessageBox
 
@@ -31,6 +33,9 @@ from model.AppTheme import (
     normalize_ui_theme,
 )
 from model.ConfigHotReload import merge_runtime_changes
+from model.DriveUploadQueue import MAX_UPLOAD_WORKERS, UPLOAD_WORKERS_KEY, upload_workers
+from model.TransferConcurrency import FILE_TRANSFER_CONFIG_KEY
+from model.TaskIdentity import DEFAULT_CREATOR_KEY, DEFAULT_CREATOR_LOCATION, migrate_task_identity
 from model.BackgroundTaskSettings import CONFIG_KEY as BACKGROUND_TASKS_CONFIG_KEY
 from model.ExternalResources import CONFIG_KEY as RESOURCE_DIRECTORY_KEY, default_resource_root, validate_resource_root
 from model.TaskFileDrop import KEEP_ARCHIVE_FOLDERS_KEY
@@ -176,7 +181,7 @@ class AudioProfileDialog(QtWidgets.QDialog):
         self.stability_spinbox.setValue(0.35)
         self.voices_edit = QtWidgets.QPlainTextEdit()
         self.voices_edit.setMinimumHeight(130)
-        self.voice_help_label = QtWidgets.QLabel()
+        self.voice_help_label = WrappedHint()
         self.voice_help_label.setWordWrap(True)
         self.voice_help_label.setStyleSheet("color:#666;")
         self.extra_edit = QtWidgets.QPlainTextEdit()
@@ -194,7 +199,7 @@ class AudioProfileDialog(QtWidgets.QDialog):
         form.addRow("其他参数（JSON）：", self.extra_edit)
         layout.addLayout(form)
 
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             "常用参数使用上面的输入框维护；无法识别的新参数会保存在“其他参数”中，"
             "因此以后扩展 JSON 字段也不会在编辑时丢失。",
             self,
@@ -311,11 +316,14 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
             self.chrome_hotkey_help_label.hide()
         self._build_additional_hotkey_editors()
         self._build_appearance_tab()
+        self._build_common_identity_tab()
         self._build_resource_storage_tab()
         self._build_background_tasks_tab()
         self._build_google_accounts_tab()
         self._build_network_tab()
         self._build_gemini_tab()
+        self.ai_service_keys = AIServiceKeysPage(self.settingTabWidget)
+        self.settingTabWidget.addTab(self.ai_service_keys, 'AI 服务密钥')
         self._build_elevenlabs_alignment_settings()
         self._build_flow_guard_tab()
         self.audio_settings = {}
@@ -347,6 +355,22 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         
         # 加载当前配置
         self.load_config()
+
+    def _build_common_identity_tab(self):
+        self.common_identity_tab = QtWidgets.QWidget(self.settingTabWidget)
+        form = QtWidgets.QFormLayout(self.common_identity_tab)
+        self.default_task_creator_edit = QtWidgets.QLineEdit(self.common_identity_tab)
+        self.default_task_creator_edit.setPlaceholderText("与业务表格中的姓名一致，可留空")
+        self.default_task_creator_edit.setToolTip("这是表格中的姓名，不是 Google 账号，也不是成品文件名里的人员代号。")
+        form.addRow("默认任务制作人：", self.default_task_creator_edit)
+        hint = WrappedHint(
+            "每日数量、任务提交表和审核表共用这个姓名。任务表或审核表用不同姓名时，可在任务交付设置单独填写。"
+            "只扫描网盘、本地统计或复制时，不要求填写。",
+            self.common_identity_tab,
+        )
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        self.settingTabWidget.addTab(self.common_identity_tab, "通用资料")
 
     def _build_settings_navigation(self):
         # The generated, empty sorting tab is an obsolete placeholder, not a
@@ -440,6 +464,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         self.load_task_hotkey_edit.setKeySequence(QtGui.QKeySequence(load_task_hotkey))
         self._load_flow_guard_settings(flow_guard_settings)
         self.gemini_keys_editor.load_config(config)
+        self.ai_service_keys.load_config(config)
         theme_index = self.ui_theme_combo.findData(ui_theme)
         self.ui_theme_combo.setCurrentIndex(max(0, theme_index))
         if self.plugin_host is not None:
@@ -447,6 +472,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         self.config_hot_reload_checkbox.setChecked(config.get('config_hot_reload', {}).get('enabled', True))
         self.offline_mode_checkbox.setChecked(offline_setting(config.get(OFFLINE_CONFIG_KEY, False)))
         self.background_task_settings.set_settings(config.get(BACKGROUND_TASKS_CONFIG_KEY))
+        self.background_task_settings.set_transfer_settings(config)
         self.task_drop_keep_archive_folders_checkbox.setChecked(config.get(KEEP_ARCHIVE_FOLDERS_KEY) is True)
         resource_root = config.get(RESOURCE_DIRECTORY_KEY)
         self.external_resource_edit.setText(resource_root if isinstance(resource_root, str) else "")
@@ -454,7 +480,9 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         if self.background_task_settings.invalid:
             self._config_form_baseline[BACKGROUND_TASKS_CONFIG_KEY]=copy.deepcopy(config.get(BACKGROUND_TASKS_CONFIG_KEY))
         self._config_form_baseline[API_KEY_STATUSES_CONFIG_KEY] = copy.deepcopy(self.api_key_statuses)
-        self._config_disk_baseline = data_file(CONFIG_PATH).read_json(encoding='utf-8-sig') if data_file(CONFIG_PATH).exists() else {}
+        self._config_disk_baseline = migrate_task_identity(
+            data_file(CONFIG_PATH).read_json(encoding='utf-8-sig') if data_file(CONFIG_PATH).exists() else {}
+        )
 
     def _build_additional_hotkey_editors(self):
         insert_index = max(0, self.hotkey_layout.count() - 1)
@@ -464,7 +492,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
             self.hotkey_tab,
         )
         self.task_result_hotkey_edit = QtWidgets.QKeySequenceEdit(self.hotkey_tab)
-        self.task_result_hotkey_help_label = QtWidgets.QLabel(
+        self.task_result_hotkey_help_label = WrappedHint(
             '在其他软件中也可直接开始整理与上传；任务正在运行时不会重复启动。',
             self.hotkey_tab,
         )
@@ -475,7 +503,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
             self.hotkey_tab,
         )
         self.load_task_hotkey_edit = QtWidgets.QKeySequenceEdit(self.hotkey_tab)
-        self.load_task_hotkey_help_label = QtWidgets.QLabel(
+        self.load_task_hotkey_help_label = WrappedHint(
             '按主界面当前的任务路径和目标日期重新加载任务列表。',
             self.hotkey_tab,
         )
@@ -558,7 +586,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         )
         layout.addWidget(self.flow_guard_new_page_checkbox)
 
-        help_label = QtWidgets.QLabel(
+        help_label = WrappedHint(
             "仅处理标题中包含“Google Flow”的 Chrome 窗口。每一项都可以设为"
             "“保持原样”；Flow 会根据模式和模型只显示兼容选项，当前不可用的目标"
             "会跳过。发生自动修正时，会在主程序日志和系统通知中留下记录。",
@@ -670,7 +698,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         button_layout.addStretch()
         self.gridLayout_2.addWidget(button_widget, 1, 0)
 
-        help_label = QtWidgets.QLabel(
+        help_label = WrappedHint(
             "双击配置可查看或修改。这里保存的名称应与本地任务表格中的语音参数完全一致。",
             self.tab_3,
         )
@@ -931,6 +959,13 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         form.addRow('Drive 父目录：', self.task_result_drive_folder_edit)
         form.addRow('指定上传日期：', self.task_result_upload_date_edit)
         form.addRow('指定上传批次：', self.task_result_upload_slot_combo)
+        self.task_result_upload_workers_spin = QtWidgets.QSpinBox(scroll_content)
+        self.task_result_upload_workers_spin.setRange(1, MAX_UPLOAD_WORKERS)
+        self.task_result_upload_workers_spin.setSuffix(' 路')
+        self.task_result_upload_workers_spin.setToolTip(
+            '默认 3 路，1 路为串行。适用于下次提交的任务交付和简易上传的本地文件。'
+            '同名和跨批次覆盖、网盘链接复制及直链转存仍按顺序处理。')
+        form.addRow('同时上传文件数：', self.task_result_upload_workers_spin)
 
         form.addRow(self._section_label('上传历史与版本', scroll_content))
         self.task_result_upload_history_checkbox = QtWidgets.QCheckBox(
@@ -975,24 +1010,31 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         self.daily_quantity_sheet_url_edit.setToolTip(
             '每日数量统计目标表；只写日期下 12/18/24 点的分类数字格，不修改定额与合计。'
         )
-        self.task_result_submission_creator_edit.setToolTip(
-            '每日数量统计会沿用这里的制作人名称；不另建一份容易不一致的姓名设置。'
-        )
+        for editor in (self.task_result_submission_creator_edit, self.task_result_review_submitter_edit):
+            editor.setToolTip(f'仅在这张表需要不同姓名时填写；留空使用「{DEFAULT_CREATOR_LOCATION}」。')
+
+        def update_identity_placeholders(name):
+            hint = f'留空使用：{name.strip()}' if name.strip() else '留空使用「通用资料」中的默认任务制作人'
+            self.task_result_submission_creator_edit.setPlaceholderText(hint)
+            self.task_result_review_submitter_edit.setPlaceholderText(hint)
+
+        self.default_task_creator_edit.textChanged.connect(update_identity_placeholders)
+        update_identity_placeholders(self.default_task_creator_edit.text())
         self.task_result_creator_marker_edit = QtWidgets.QLineEdit()
         form.addRow('', self.task_result_review_sheet_checkbox)
         form.addRow('审核表格链接：', self.task_result_review_sheet_url_edit)
-        form.addRow('审核提交人：', self.task_result_review_submitter_edit)
+        form.addRow('审核表专用提交人：', self.task_result_review_submitter_edit)
         form.addRow('', self.task_result_review_monitor_checkbox)
         form.addRow('审核检查间隔：', self.task_result_review_monitor_minutes_spinbox)
         form.addRow('', self.task_result_submission_sheet_checkbox)
         form.addRow('任务表格链接：', self.task_result_submission_sheet_url_edit)
-        form.addRow('任务制作人：', self.task_result_submission_creator_edit)
+        form.addRow('任务表专用制作人：', self.task_result_submission_creator_edit)
         form.addRow('每日数量表格：', self.daily_quantity_sheet_url_edit)
         form.addRow('', self.daily_quantity_auto_write_checkbox)
         form.addRow('文件名制作人标记：', self.task_result_creator_marker_edit)
 
-        note = QtWidgets.QLabel(
-            '“整理任务结果”按钮始终处理主界面当前选择的日期。Google 授权文件、Token 和历史提交日志已随功能迁移，首次授权失效时浏览器会重新登录。',
+        note = WrappedHint(
+            '“整理任务结果”使用主界面所选日期。网盘账号在「任务交付 → Google 账号」或每日数量窗口的「网盘账号…」选择，凭据由程序统一管理。',
             scroll_content,
         )
         note.setWordWrap(True)
@@ -1022,7 +1064,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         title = self._section_label('任务表格结构', self.task_schema_tab)
         layout.addWidget(title)
 
-        description = QtWidgets.QLabel(
+        description = WrappedHint(
             '配置本地任务登记 ODS 的表头别名、缺失字段默认值，以及“整理任务结果”'
             '回写 Google 任务表格时使用的字段。表格以后改列名或移动列，只需在这里调整。',
             self.task_schema_tab,
@@ -1030,7 +1072,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         description.setWordWrap(True)
         layout.addWidget(description)
 
-        self.task_schema_status_label = QtWidgets.QLabel(self.task_schema_tab)
+        self.task_schema_status_label = WrappedHint(self.task_schema_tab)
         self.task_schema_status_label.setWordWrap(True)
         self.task_schema_status_label.setStyleSheet('color:#555;')
         layout.addWidget(self.task_schema_status_label)
@@ -1052,7 +1094,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         )
         layout.addWidget(self.edit_task_schema_nodes_button)
 
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             '高级配置保存在程序根目录 config.json 的 task_table_schema 中。通常直接使用上面的图形界面即可。',
             self.task_schema_tab,
         )
@@ -1063,7 +1105,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         drop_layout = QtWidgets.QVBoxLayout(drop_group)
         self.task_drop_keep_archive_folders_checkbox = QtWidgets.QCheckBox('保留压缩包的文件夹结构', drop_group)
         drop_layout.addWidget(self.task_drop_keep_archive_folders_checkbox)
-        drop_hint = QtWidgets.QLabel(
+        drop_hint = WrappedHint(
             '默认不勾选：文件直接解到目标任务目录，不带包名和包内文件夹。'
             '勾选后则解到与压缩包同名的子目录，并保留里面的文件夹。', drop_group,
         )
@@ -1174,6 +1216,8 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         return result
 
     def _load_task_result_config(self, config):
+        config = migrate_task_identity(config)
+        self.default_task_creator_edit.setText(task_result_config_str(config, DEFAULT_CREATOR_KEY))
         self.task_result_run_export_checkbox.setChecked(task_result_config_bool(config, 'run_export', True))
         self.task_result_run_upload_checkbox.setChecked(task_result_config_bool(config, 'run_upload', True))
         self.task_result_only_changed_checkbox.setChecked(task_result_config_bool(config, 'upload_only_changed_files', True))
@@ -1218,6 +1262,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         self.task_result_drive_folder_edit.setText(task_result_config_str(config, 'drive_parent_folder_id'))
         self.task_result_upload_date_edit.setText(task_result_config_str(config, 'upload_date_override'))
         self._set_combo_data(self.task_result_upload_slot_combo, task_result_config_str(config, 'upload_slot_override'))
+        self.task_result_upload_workers_spin.setValue(upload_workers(config))
         self.task_result_upload_history_checkbox.setChecked(
             task_result_config_bool(config, 'video_upload_history_enabled', True)
         )
@@ -1338,6 +1383,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
             'drive_parent_folder_id': self.task_result_drive_folder_edit.text().strip(),
             'upload_date_override': self.task_result_upload_date_edit.text().strip(),
             'upload_slot_override': self.task_result_upload_slot_combo.currentData(),
+            UPLOAD_WORKERS_KEY: self.task_result_upload_workers_spin.value(),
             'video_upload_history_enabled': self.task_result_upload_history_checkbox.isChecked(),
             'video_upload_history_retention_days': self.task_result_upload_history_days_spinbox.value(),
             'video_upload_replace_old_enabled': self.task_result_replace_old_checkbox.isChecked(),
@@ -1462,6 +1508,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
     def get_config(self):
         """获取界面中的配置"""
         config = {
+            DEFAULT_CREATOR_KEY: self.default_task_creator_edit.text().strip(),
             'elevenlabs_api_keys': self.get_api_keys(),
             PREFERENCES: normalize_preferences(self._api_key_preferences, self.get_api_keys()),
             'elevenlabs_alignment_key_id': getattr(self, '_legacy_alignment_key_id', ''),
@@ -1482,6 +1529,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
             ),
             'config_hot_reload': {'enabled': self.config_hot_reload_checkbox.isChecked()},
             BACKGROUND_TASKS_CONFIG_KEY: self.background_task_settings.settings(),
+            FILE_TRANSFER_CONFIG_KEY: self.background_task_settings.transfer_settings(),
             KEEP_ARCHIVE_FOLDERS_KEY: self.task_drop_keep_archive_folders_checkbox.isChecked(),
             OFFLINE_CONFIG_KEY: self.offline_mode_checkbox.isChecked(),
             RESOURCE_DIRECTORY_KEY: self.external_resource_edit.text().strip(),
@@ -1496,6 +1544,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
             )
         config.update(self._get_task_result_config())
         config.update(self.gemini_keys_editor.get_config())
+        self.ai_service_keys.update_config(config)
         if self.plugin_host is not None:
             self.plugin_host.update_settings_config(config)
         return config
@@ -1523,10 +1572,10 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         self.elevenlabs_probe_button = QtWidgets.QPushButton('只读检测选中 Key（未选则全部）', group)
         self.elevenlabs_probe_button.clicked.connect(self._probe_selected_api_keys)
         form.addRow(self.elevenlabs_probe_button)
-        self.elevenlabs_probe_note = QtWidgets.QLabel('添加后自动进行只读检测；语音和逐词对齐共用上方清单，无需指定对齐 Key。', group)
+        self.elevenlabs_probe_note = WrappedHint('添加后自动进行只读检测；语音和逐词对齐共用上方清单，无需指定对齐 Key。', group)
         self.elevenlabs_probe_note.setWordWrap(True)
         form.addRow(self.elevenlabs_probe_note)
-        note = QtWidgets.QLabel('普通 Key 的生成／对齐权限无法通过只读接口一次查全，未确认的标为“待确认”；实际使用后自动记录并跳过缺权限的 Key。'
+        note = WrappedHint('普通 Key 的生成／对齐权限无法通过只读接口一次查全，未确认的标为“待确认”；实际使用后自动记录并跳过缺权限的 Key。'
             '\n检测不会生成样本或上传音频。新 ELE 音频自带时间戳，不额外调用对齐；现有音频对齐需上传并消耗额度。'
             '动态字幕另存，原 SRT 保持不变。', group)
         note.setWordWrap(True); form.addRow(note)
@@ -1578,7 +1627,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
             '下次启动使用离线安全模式', self.network_tab,
         )
         layout.addWidget(self.offline_mode_checkbox)
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             '保存后重启生效，不会在任务中途切断连接。\n\n'
             '离线模式拦截 Python 网络连接与 DNS、常用 Qt 联网调用、云端 API '
             '以及外部浏览器启动；暂停审核监视、表格监视和网盘同步。\n'
@@ -1615,7 +1664,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         row.addWidget(reset)
         form.addRow("卷外资源目录：", row)
         layout.addLayout(form)
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             "留空使用默认位置：" + str(default_resource_root())
             + "\n\n只保存可重新下载的公开模型等资源。密钥、项目、素材和抠像结果不随此设置移动。"
               "\n保存后重启生效；目录不可用时提示，不会写回密盘。", self.resource_storage_tab)
@@ -1664,7 +1713,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         self.config_hot_reload_checkbox.setToolTip('不会强制重载 AI 模型或重启正在工作的线程；其他设置提示重启。')
         form.addRow('配置热更新：', self.config_hot_reload_checkbox)
         layout.addLayout(form)
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             "浅色模式是默认值，可避免 Windows 深色外观与旧界面颜色混用。"
             "更改后点击“确定”即可立即应用。",
             self.appearance_tab,
@@ -1685,6 +1734,8 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
             else:
                 config = {}
             
+            config = migrate_task_identity(config)
+
             # 更新API key
             new_config = self.get_config()
             local_statuses = prune_api_key_statuses(
@@ -1724,8 +1775,15 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         """确定按钮点击事件"""
         if not self._validate_resource_storage():
             return
+        delivery_form = self._get_task_result_config()
+        delivery_baseline = self._config_form_baseline
+
+        def delivery_fields_changed(*keys):
+            return any(delivery_form.get(key) != delivery_baseline.get(key) for key in keys)
+
         if (
-            self.task_result_run_upload_checkbox.isChecked()
+            delivery_fields_changed('run_upload', 'drive_parent_folder_id')
+            and self.task_result_run_upload_checkbox.isChecked()
             and not self.task_result_drive_folder_edit.text().strip()
         ):
             self.settingTabWidget.setCurrentWidget(self.task_result_tab)
@@ -1733,7 +1791,8 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
             QMessageBox.warning(self, '缺少上传目录', '启用 Google Drive 上传时，必须填写父目录链接或 ID。')
             return
         if (
-            self.task_result_run_upload_checkbox.isChecked()
+            delivery_fields_changed('run_upload', 'enable_video_review_detection', 'review_folder_name')
+            and self.task_result_run_upload_checkbox.isChecked()
             and self.task_result_detection_checkbox.isChecked()
             and not self.task_result_review_folder_edit.text().strip()
         ):
@@ -1742,7 +1801,9 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
             QMessageBox.warning(self, '缺少目录名称', '启用视频检测时，必须填写人工检查目录名称。')
             return
         if (
-            self.task_result_run_upload_checkbox.isChecked()
+            delivery_fields_changed('run_upload', 'task_submission_sheet_enabled',
+                                    'task_submission_creator_marker')
+            and self.task_result_run_upload_checkbox.isChecked()
             and self.task_result_submission_sheet_checkbox.isChecked()
             and not self.task_result_creator_marker_edit.text().strip()
         ):
@@ -1752,7 +1813,8 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
             return
         has_override_date = bool(self.task_result_upload_date_edit.text().strip())
         has_override_slot = bool(self.task_result_upload_slot_combo.currentData())
-        if has_override_date != has_override_slot:
+        if (delivery_fields_changed('upload_date_override', 'upload_slot_override')
+                and has_override_date != has_override_slot):
             self.settingTabWidget.setCurrentWidget(self.task_result_tab)
             QMessageBox.warning(self, '上传批次不完整', '指定上传批次时，日期和批次必须同时设置；否则两项都留空使用自动判断。')
             return
@@ -1821,12 +1883,19 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         self.elevenlabs_key_probe.stop()
         super().reject()
     
+    def focus_ai_service_keys(self, provider):
+        self.ai_service_keys.select_provider(provider)
+        self.settingTabWidget.setCurrentWidget(self.ai_service_keys)
+
     @staticmethod
-    def get_settings(parent=None, plugin_host=None, focus_daily_quantity=False, focus_offline=False):
+    def get_settings(parent=None, plugin_host=None, focus_daily_quantity=False, focus_offline=False,
+                     focus_ai_provider=None):
         """静态方法：显示设置对话框并返回配置"""
         dialog = MainSettingDialog(parent, plugin_host=plugin_host)
         if focus_offline:
             dialog.settingTabWidget.setCurrentWidget(dialog.network_tab)
+        if focus_ai_provider is not None:
+            dialog.focus_ai_service_keys(focus_ai_provider)
         if focus_daily_quantity:
             dialog.settingTabWidget.setCurrentWidget(dialog.task_result_tab)
             dialog.daily_quantity_sheet_url_edit.setFocus()

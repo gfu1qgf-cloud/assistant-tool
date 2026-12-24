@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 
 from qt_compat import QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 from model.image_retrieval.encoder import MODEL_SPECS
 from model.image_retrieval.settings import normalize_model_settings
@@ -40,7 +41,7 @@ class SmartImageSearchSettingsPage:
     def __init__(self, parent=None):
         self.widget = QtWidgets.QWidget(parent)
         layout = QtWidgets.QVBoxLayout(self.widget)
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             "智能搜图只为下方配置的图片库建立本地索引，不自动包含程序库存或人物素材。"
             "首次使用才下载中文模型。"
             "Base 保留原索引；Large 和 336 各自建立独立索引，切回旧模型无需重建。"

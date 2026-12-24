@@ -1,5 +1,6 @@
 """Paste, inspect and explicitly accept segments for one chosen reference image."""
 from qt_compat import QtCore,QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .prompt_segments import parse_segments
 
 
@@ -7,7 +8,7 @@ class PromptImportDialog(QtWidgets.QDialog):
     def __init__(self,image,parent=None):
         super().__init__(parent);self.setWindowTitle('识别多段提示词');self.resize(1080,740);self.segments=[]
         layout=QtWidgets.QVBoxLayout(self)
-        note=QtWidgets.QLabel(f'全部段落使用：{image}\n每段默认10秒；标题秒数仅作参考，加入清单后可逐条修改。',self)
+        note=WrappedHint(f'全部段落使用：{image}\n每段默认10秒；标题秒数仅作参考，加入清单后可逐条修改。',self)
         note.setTextFormat(QtCore.Qt.TextFormat.PlainText);note.setWordWrap(True);layout.addWidget(note)
         split=QtWidgets.QSplitter(self)
         self.source=QtWidgets.QPlainTextEdit(self);self.source.setPlaceholderText('在这里粘贴整份提示词。支持“第1段｜8秒”、Segment 1、重复的视频描述／台词标签等格式。')
@@ -16,7 +17,7 @@ class PromptImportDialog(QtWidgets.QDialog):
         self.list=QtWidgets.QListWidget(self);side.addWidget(self.list,1)
         self.preview=QtWidgets.QPlainTextEdit(self);self.preview.setReadOnly(True);side.addWidget(self.preview,2)
         split.addWidget(right);layout.addWidget(split,1)
-        self.status=QtWidgets.QLabel('识别只在本机拆分文本，不调用模型、不提交生成。',self)
+        self.status=WrappedHint('识别只在本机拆分文本，不调用模型、不提交生成。',self)
         self.status.setWordWrap(True);self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText);layout.addWidget(self.status)
         row=QtWidgets.QHBoxLayout();parse=QtWidgets.QPushButton('识别／重新识别',self);parse.clicked.connect(self.parse)
         row.addWidget(parse);row.addStretch()

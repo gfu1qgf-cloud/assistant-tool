@@ -2,10 +2,13 @@ import time
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.AIProviderKeys import _dpapi
 from .gpu import HOST, NON_TERMINABLE, RELEASED, check_key, management_job
+from .deploy import deploy_environment
 from .idle_release import IdleRelease, release_if_idle
 from .launch import boot_5090, public_line, read_receipt, refresh_launch
+from .ltx_models import LICENSE_URL, TOKEN_URL, check_token, verify_access
 
 
 class GpuPanel(QtWidgets.QWidget):
@@ -15,11 +18,13 @@ class GpuPanel(QtWidgets.QWidget):
         self.policy = None
         self.action = None
         self.keyfile = plugin.context.storage.file("management-key.dpapi")
+        self.hf_file = plugin.context.storage.file("huggingface-token.dpapi")
         self.launch_file = plugin.context.storage.file("launch-pending.json")
         self.polls_left = 0
         self.launch_block = ""
+        self.instances_stale = False
         layout = QtWidgets.QVBoxLayout(self)
-        note = QtWidgets.QLabel("按 Packet 控制台文档，普通 Pod 点 Stop 仍计 GPU 费，Terminate 才释放 GPU 并清空临时盘。"
+        note = WrappedHint("按 Packet 控制台文档，普通 Pod 点 Stop 仍计 GPU 费，Terminate 才释放 GPU 并清空临时盘。"
                                 "持久卷独立计费；插件不会购买或删除持久卷。")
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -40,6 +45,26 @@ class GpuPanel(QtWidgets.QWidget):
         self.refresh_button = QtWidgets.QPushButton("查库存与实例")
         self.refresh_button.clicked.connect(lambda: self._submit("refresh"))
         key_row.addWidget(self.refresh_button)
+        model_row = QtWidgets.QHBoxLayout()
+        layout.addLayout(model_row)
+        model_links = QtWidgets.QLabel(f'模型下载授权：<a href="{LICENSE_URL}">开通模型</a> · <a href="{TOKEN_URL}">获取只读 Token</a>')
+        model_links.setOpenExternalLinks(True)
+        model_row.addWidget(model_links)
+        self.hf_token = QtWidgets.QLineEdit()
+        self.hf_token.setEchoMode(QtWidgets.QLineEdit.EchoMode.Password)
+        self.hf_token.setMaxLength(253)
+        self.hf_token.setPlaceholderText("Hugging Face 只读 Token")
+        model_row.addWidget(self.hf_token, 1)
+        self.hf_save = QtWidgets.QPushButton("验证并加密记住")
+        self.hf_save.clicked.connect(lambda: self._submit("model_save"))
+        model_row.addWidget(self.hf_save)
+        self.hf_forget = QtWidgets.QPushButton("移除")
+        self.hf_forget.setToolTip("仅删除本机 Hugging Face Token，不影响 Packet 管理 Key 或实例")
+        self.hf_forget.clicked.connect(self._forget_hf)
+        model_row.addWidget(self.hf_forget)
+        self.hf_status = WrappedHint("开机前会重新检查模型下载权限；已运行实例的查询和终止不依赖这个 Token。")
+        self.hf_status.setWordWrap(True)
+        layout.addWidget(self.hf_status)
         layout.addWidget(QtWidgets.QLabel("GPU · 实时库存与费率"))
         self.offers = self._table(("GPU", "显存", "可用数量", "美元/小时", "报价状态"))
         self.offers.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
@@ -56,7 +81,7 @@ class GpuPanel(QtWidgets.QWidget):
         self.clear_boot = QtWidgets.QPushButton("解除开机核对…")
         self.clear_boot.clicked.connect(self._clear_boot)
         launch_row.addWidget(self.clear_boot)
-        storage_note = QtWidgets.QLabel("持久卷公开参考价：$0.10/GB/月（50 GB ≈ $5，100 GB ≈ $10）。按地区实际报价为准，本次开机不买卷。")
+        storage_note = WrappedHint("持久卷公开参考价：$0.10/GB/月（50 GB ≈ $5，100 GB ≈ $10）。按地区实际报价为准，本次开机不买卷。")
         storage_note.setWordWrap(True)
         layout.addWidget(storage_note)
         layout.addWidget(QtWidgets.QLabel("已创建实例"))
@@ -71,6 +96,10 @@ class GpuPanel(QtWidgets.QWidget):
         self.ssh = QtWidgets.QPushButton("填入 SSH 连接")
         self.ssh.clicked.connect(self._ssh)
         buttons.addWidget(self.ssh)
+        self.prepare = QtWidgets.QPushButton("安装 ComfyUI + LTX")
+        self.prepare.setToolTip("仅向所选、已核对 SSH 指纹且使用专用公钥的实例发送本次模型下载所需的只读 Token，不在实例保存。")
+        self.prepare.clicked.connect(self._prepare)
+        buttons.addWidget(self.prepare)
         self.copy_public = QtWidgets.QPushButton("复制专用公钥")
         self.copy_public.clicked.connect(self._copy_public)
         buttons.addWidget(self.copy_public)
@@ -91,7 +120,7 @@ class GpuPanel(QtWidgets.QWidget):
         self.disarm.clicked.connect(self.stop_policy)
         idle_row.addWidget(self.disarm)
         idle_row.addStretch()
-        self.release_status = QtWidgets.QLabel("默认关闭；只在本程序运行期间管理一台明确指定的实例。")
+        self.release_status = WrappedHint("默认关闭；只在本程序运行期间管理一台明确指定的实例。")
         self.release_status.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.release_status.setWordWrap(True)
         layout.addWidget(self.release_status)
@@ -102,7 +131,7 @@ class GpuPanel(QtWidgets.QWidget):
         self.launch_timer.setSingleShot(True)
         self.launch_timer.setInterval(8000)
         self.launch_timer.timeout.connect(self._poll_boot)
-        self.status = QtWidgets.QLabel("只读查询不会启动实例。")
+        self.status = WrappedHint("只读查询不会启动实例。")
         self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
@@ -111,6 +140,13 @@ class GpuPanel(QtWidgets.QWidget):
                 self.key.setText(check_key(_dpapi(self.keyfile.read_bytes(), decrypt=True).decode("ascii")))
         except (OSError, RuntimeError, ValueError):
             self.status.setText("无法解密本机保存的 Key，请重新在本机输入。")
+        try:
+            if self.hf_file.exists():
+                self.hf_token.setText(check_token(_dpapi(self.hf_file.read_bytes(), decrypt=True).decode("ascii")))
+                self.hf_status.setText("已加载本机加密保存的模型授权，开机前会重新验证。")
+        except (OSError, RuntimeError, ValueError):
+            self.hf_status.setText("无法解密本机保存的模型授权，请重新输入 Hugging Face 只读 Token。")
+        self.hf_token.textChanged.connect(lambda _: self.update_buttons())
         self.update_buttons()
 
     @property
@@ -144,6 +180,21 @@ class GpuPanel(QtWidgets.QWidget):
         except (OSError, RuntimeError, ValueError):
             self.status.setText("本机加密副本无法移除；请先在控制台撤销该 Key。")
 
+    def _forget_hf(self):
+        try:
+            self.hf_file.unlink(missing_ok=True)
+            self.hf_token.clear()
+            self.hf_status.setText("已移除本机模型授权副本。如需令 Token 失效，请在 Hugging Face 撤销。")
+        except (OSError, RuntimeError, ValueError):
+            self.hf_status.setText("本机加密副本无法移除；可前往 Hugging Face 撤销该 Token。")
+
+    def _has_model_token(self):
+        try:
+            check_token(self.hf_token.text().strip())
+            return True
+        except RuntimeError:
+            return False
+
     def _selected(self):
         row = self.instances.currentRow()
         item = self.instances.item(row, 0)
@@ -151,12 +202,18 @@ class GpuPanel(QtWidgets.QWidget):
 
     def update_buttons(self):
         active = not self.busy
+        model_token = self._has_model_token()
         self.key.setEnabled(active)
         self.save.setEnabled(active)
         self.forget.setEnabled(active)
         self.refresh_button.setEnabled(active)
-        row = self._selected()
+        self.hf_token.setEnabled(active)
+        self.hf_save.setEnabled(active and model_token)
+        self.hf_forget.setEnabled(active)
+        row = None if self.instances_stale else self._selected()
         self.ssh.setEnabled(active and bool(row))
+        self.prepare.setEnabled(active and self.plugin.task is None and model_token and bool(
+            row and row["status"] in {"running", "active"}))
         self.terminate.setEnabled(active and self.plugin.task is None and bool(
             row and row["status"] != "—" and row["status"] not in NON_TERMINABLE))
         self.arm.setEnabled(active and self.plugin.task is None and bool(row and row["status"] in {"running", "active"}))
@@ -168,14 +225,16 @@ class GpuPanel(QtWidgets.QWidget):
             pending = True
         quote = self.pool.currentData()
         self.pool.setEnabled(active)
-        self.boot.setEnabled(active and self.plugin.task is None and not pending and not self.launch_block
+        self.boot.setEnabled(active and self.plugin.task is None and model_token and not pending and not self.launch_block
                              and bool(quote and quote["stock"]))
-        self.boot.setToolTip(self.launch_block)
+        self.boot.setToolTip(self.launch_block or ("" if model_token else "先输入模型下载授权，避免租卡后不能下载。"))
         self.clear_boot.setVisible(pending)
         self.clear_boot.setEnabled(active)
 
     def _key_changed(self, _):
         self.launch_block = ""
+        self.instances_stale = False
+        self.instances.setToolTip("")
         self.pool.clear()
         self.pool.addItem("请先查询 RTX 5090 报价", None)
         self.offers.setRowCount(0)
@@ -196,7 +255,8 @@ class GpuPanel(QtWidgets.QWidget):
         prompt.setText(f"1 × RTX 5090（32 GB） · {quote['region']}\n"
                        f"报价：${cents/100:.2f}/小时，钱包需至少 ${quote['hold']/100:.2f}。\n"
                        f"可用数量：{quote['stock']}。按用时计费，终止才释放 GPU。\n"
-                       "不会安装账户级公钥或购买存储。开机后可复制新生成的公钥，通过网页终端仅添加到这个实例。")
+                       "只有模型权限复核通过才会开机。不会安装账户级公钥或购买存储。"
+                       "核对实例 SSH 后，点「安装 ComfyUI + LTX」即可部署，不用在终端再次输入 Token。")
         prompt.setStandardButtons(QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.Cancel)
         proceed = prompt.button(QtWidgets.QMessageBox.StandardButton.Yes)
         proceed.setText("确认开机")
@@ -311,6 +371,15 @@ class GpuPanel(QtWidgets.QWidget):
         if row := self._selected():
             self._submit("ssh", row["id"])
 
+    def _prepare(self):
+        row = self._selected()
+        if not row or not self.prepare.isEnabled():
+            return
+        try:
+            self._submit("deploy", row["id"], profile=self.plugin.dialog._profile())
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.status.setText(str(exc))
+
     def _terminate(self):
         row = self._selected()
         if not row or self.plugin.task is not None or self.busy or row["status"] in NON_TERMINABLE | {"—"}:
@@ -325,35 +394,54 @@ class GpuPanel(QtWidgets.QWidget):
     def _submit(self, action, identifier=None, *, profile=None):
         if self.busy:
             return
+        one_use, model_use = [], []
         try:
-            one_use = [check_key(self.key.text().strip())]
+            if action != "model_save":
+                one_use.append(check_key(self.key.text().strip()))
+            if action in {"boot", "model_save", "deploy"}:
+                model_use.append(check_token(self.hf_token.text().strip()))
             receipt = self.plugin.receipt if action == "idle_terminate" else None
             launch_file = self.launch_file
+            hf_file = self.hf_file
+
             def runner(payload, ctx):
+                if action == "model_save":
+                    token = model_use.pop()
+                    verify_access(token, ctx)
+                    hf_file.write_bytes(_dpapi(token.encode("ascii")))
+                    return {"model_saved": True}
+                if action == "deploy":
+                    return deploy_environment(one_use.pop(), payload["id"], payload["profile"], model_use.pop(), ctx)
                 if action == "idle_terminate":
                     return release_if_idle(one_use.pop(), payload, ctx, receipt)
                 if action == "boot":
-                    return boot_5090(one_use.pop(), payload["profile"], ctx, launch_file)
+                    return boot_5090(one_use.pop(), payload["profile"], ctx, launch_file, model_token=model_use.pop())
                 if action == "refresh":
                     return refresh_launch(one_use.pop(), payload, ctx, launch_file)
                 return management_job(action, one_use.pop(), payload, ctx)
             self.handle = self.plugin.context.submit_background_task(
                 title={"refresh": "Packet.ai · 查询 GPU 库存", "ssh": "Packet.ai · 查询 SSH 地址",
                        "terminate": "Packet.ai · 请求终止实例", "idle_terminate": "Packet.ai · 复核并尝试空闲释放",
-                       "boot": "Packet.ai · 开机 RTX 5090"}[action],
+                       "boot": "Packet.ai · 核对模型权限并开机 RTX 5090",
+                       "model_save": "Packet.ai · 验证模型下载权限",
+                       "deploy": "Packet.ai · 安装 ComfyUI 和 LTX‑2.5"}[action],
                 runner=runner, payload={"id": identifier, "profile": profile}, kind="network", retryable=False)
             self.action = action
             self.handle.completed.connect(self._result)
+            if action in {"model_save", "boot", "deploy"}:
+                self.handle.progressChanged.connect(lambda stage, _percent: self.status.setText(stage))
             if action == "idle_terminate":
                 self.handle.failed.connect(self._release_failed)
             elif action == "boot":
                 self.handle.failed.connect(self._boot_failed)
             else:
                 self.handle.failed.connect(self.status.setText)
-            self.handle.finished.connect(lambda: self._finished(one_use))
+            self.handle.finished.connect(lambda: self._finished(one_use, model_use))
             self.status.setText("已加入后台任务。")
             self.plugin.dialog.refresh()
         except (OSError, RuntimeError, ValueError) as exc:
+            one_use.clear()
+            model_use.clear()
             if action == "idle_terminate":
                 self._release_failed(str(exc))
             else:
@@ -372,8 +460,9 @@ class GpuPanel(QtWidgets.QWidget):
         except (OSError, ValueError, RuntimeError):
             pass
 
-    def _finished(self, one_use):
+    def _finished(self, one_use, model_use):
         one_use.clear()
+        model_use.clear()
         self.handle = self.action = None
         self.plugin.dialog.refresh()
         if self.polls_left > 0:
@@ -388,7 +477,12 @@ class GpuPanel(QtWidgets.QWidget):
         return table.item(row, 0)
 
     def _result(self, data):
-        if "offers" in data:
+        if data.get("model_saved") is True:
+            self.hf_status.setText("官方权重下载权限已验证，已为当前 Windows 用户加密保存。")
+            self.status.setText("模型下载授权可用；没有租用 GPU。")
+        elif data.get("model_deployed") is True:
+            self.status.setText("ComfyUI 和官方 LTX‑2.5 权重已就绪；未向公网开放端口。")
+        elif "offers" in data:
             self.launch_block = data.get("launch_block") or data.get("instance_error") or data.get("quote_error") or ""
             self.offers.setRowCount(0)
             for offer in data["offers"]:
@@ -396,10 +490,13 @@ class GpuPanel(QtWidgets.QWidget):
                 self._row(self.offers, (offer["name"], f"{vram} GB" if vram else "—", "—" if stock is None else stock,
                                        f"${cents / 100:.2f}" if cents is not None else "—",
                                        offer.get("status", "—")))
-            self.instances.setRowCount(0)
-            for row in data["instances"]:
-                self._row(self.instances, (row["id"], row["name"], row["gpu"], row["status"])).setData(
-                    QtCore.Qt.ItemDataRole.UserRole, row)
+            self.instances_stale = bool(data.get("instance_error"))
+            self.instances.setToolTip("查询失败：以下是上次结果，不代表当前状态或已经停费。" if self.instances_stale else "")
+            if not self.instances_stale:
+                self.instances.setRowCount(0)
+                for row in data["instances"]:
+                    self._row(self.instances, (row["id"], row["name"], row["gpu"], row["status"])).setData(
+                        QtCore.Qt.ItemDataRole.UserRole, row)
             errors = [f"{label}：{data[key]}" for key, label in (("instance_error", "实例列表"), ("quote_error", "5090 报价"))
                       if data.get(key)]
             self.status.setText("；".join(errors) or self.launch_block or data.get("quote_status")

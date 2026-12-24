@@ -1,4 +1,4 @@
-"""Move explicitly dropped local files into one bound task directory."""
+"""Move or copy explicitly dropped local files into one bound task directory."""
 import errno
 import os
 from pathlib import Path
@@ -6,7 +6,7 @@ import shutil
 import stat
 
 from model.AppDataStorage import application_storage, data_directory, data_file, data_io
-from model.BackgroundTasks import BackgroundTaskResultError
+from model.BackgroundTasks import BackgroundTaskCanceled, BackgroundTaskResultError
 from model.InventoryArchive import ARCHIVE_ERRORS, decode_archive, finish_download, suffix as archive_suffix
 from model.TaskReferenceDownloader import safe_path_component, task_directory_for
 
@@ -18,7 +18,7 @@ def task_drop_directory(project, task_type, task_id):
     root = Path(project).resolve()
     expected = root / safe_path_component(task_type, "任务类型") / safe_path_component(task_id, "任务序号")
     if task_directory_for(root, task_type, task_id) != expected:
-        raise ValueError("任务目录被链接到其他位置，未移动文件。")
+        raise ValueError("任务目录被链接到其他位置，未处理文件。")
     return expected
 
 
@@ -28,7 +28,7 @@ def _stamp(info):
 
 def _same_file(path, initial):
     if _stamp(path.lstat()) != _stamp(initial):
-        raise ValueError("拖入的源文件已变化，原件保留。")
+        raise ValueError("源文件已变化，原件保留。")
 
 
 def _rename_file(source, target):
@@ -60,19 +60,42 @@ def _publish(source, root, name, verify, check, next_numbers=None):
             return target
         except FileExistsError:
             continue
-    raise ValueError("同名文件过多，未移动源文件。")
+    raise ValueError("同名文件过多，未写入目标目录。")
 
 
-def _move_file(source, root, initial, verify, check):
-    _same_file(source, initial)
+def _move_file(source, root, initial, verify, check, *, output_name=None):
+    name = source.name if output_name is None else output_name
+
+    def verify_source():
+        verify()
+        _same_file(source, initial)
+
     try:
-        return _publish(source, root, source.name, verify, check), ""
+        return _publish(source, root, name, verify_source, check), ""
     except OSError as error:
         if error.errno != errno.EXDEV and getattr(error, "winerror", None) != 17:
             raise
 
-    # Cross-volume drops copy into a private staging folder first. Never
-    # remove the source until the complete file is published in the target.
+    target, published_stamp = _copy_and_publish(source, root, name, initial, verify, check)
+    try:
+        check()
+        verify_source()
+        if _stamp(target.lstat()) != published_stamp:
+            raise ValueError("目标文件已变化。")
+        data_file(source).unlink()
+    except (OSError, ValueError, BackgroundTaskCanceled) as error:
+        return target, f"已放到任务目录，未删除原件：{error}"
+    return target, ""
+
+
+def _copy_and_publish(source, root, name, initial, verify, check):
+    # Do not publish a visible file until the entire copy has succeeded.
+    def verify_source():
+        verify()
+        _same_file(source, initial)
+
+    check()
+    verify_source()
     if shutil.disk_usage(root).free < initial.st_size:
         raise OSError("任务目录所在磁盘空间不足，原件保留。")
     application_storage().check_capacity(root, initial.st_size)
@@ -90,16 +113,106 @@ def _move_file(source, root, initial, verify, check):
         if copied != initial.st_size:
             raise OSError("未完整写入，原件保留。")
         os.utime(staged, ns=(initial.st_atime_ns, initial.st_mtime_ns))
-        _same_file(source, initial)
-        target = _publish(staged, root, source.name, verify, check)
-    try:
-        check()
-        verify()
-        _same_file(source, initial)
-        data_file(source).unlink()
-    except (OSError, ValueError) as error:
-        return target, f"已放到任务目录，未删除原件：{error}"
-    return target, ""
+        published_stamp = _stamp(staged.lstat())
+        return _publish(staged, root, name, verify_source, check), published_stamp
+
+
+def local_resource_source(value):
+    source = Path(value)
+    if not source.is_absolute():
+        raise ValueError("只接收本地文件。")
+    initial = source.lstat()
+    if (not stat.S_ISREG(initial.st_mode) or source.suffix.casefold() in {".lnk", ".url"}
+            or getattr(initial, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)):
+        raise ValueError("只接收普通文件，不接收文件夹、快捷方式或占位文件。")
+    return source, initial
+
+
+def local_file_stamp(value):
+    """Capture the identity of a local file offered in a read-only preview."""
+    _, info = local_resource_source(value)
+    return _stamp(info)
+
+
+def move_previewed_file(source, destination, stamp, verify, check):
+    """Use the same non-overwriting move as task file drop, with a pinned source."""
+    source, initial = local_resource_source(source)
+    if _stamp(initial) != tuple(stamp):
+        raise ValueError("视频在预览后已变化；请重新预览，原件保留。")
+    return _move_file(source, Path(destination), initial, verify, check)
+
+
+def validate_resource_filename(name):
+    if (not name or not name.strip() or name.endswith((".", " "))
+            or any(ord(char) < 32 or char in '<>:"/\\|?*' for char in name)):
+        raise ValueError("请输入有效的单个文件名，不要包含目录、系统保留字符或末尾空格。")
+    # Apply Windows filename rules even when running source tests elsewhere.
+    device = name.split(".", 1)[0].rstrip().upper()
+    if (device in {"AUX", "CON", "NUL", "PRN", "CONIN$", "CONOUT$"}
+            or len(device) == 4 and device[:3] in {"COM", "LPT"} and device[3] in "123456789¹²³"):
+        raise ValueError("这是系统保留名称，请换一个文件名。")
+    return name
+
+
+def run_local_resource_assignment(payload, context):
+    project = Path(payload["project_root"])
+    if not project.is_absolute() or not project.is_dir() or project.resolve() != project:
+        raise ValueError("已加载的项目目录不可用，未移动文件。")
+    project_info = project.stat()
+    jobs = payload["assignments"]
+    paths, failures = [], []
+    moved = already = 0
+    for index, job in enumerate(jobs, 1):
+        context.check_canceled()
+        root = Path(job["target_dir"])
+        display = f"{Path(job['source']).name} → 任务 {job['task_id']}"
+        context.report(f"{index}/{len(jobs)} · {display}", (index - 1) * 100 // len(jobs))
+
+        def verify():
+            current = project.stat()
+            if (current.st_dev, current.st_ino) != (project_info.st_dev, project_info.st_ino):
+                raise ValueError("已加载的项目目录已被替换，未继续移动。")
+            if project.resolve() != project or task_drop_directory(project, job["task_type"], job["task_id"]) != root:
+                raise ValueError("任务目录已变化，未移动文件。")
+
+        try:
+            source, initial = local_resource_source(job["source"])
+            stamp = job.get("source_stamp")
+            if stamp is not None and _stamp(initial) != tuple(stamp):
+                raise ValueError("源文件在加入列表后已变化，请重新添加；未移动文件。")
+            source = source.resolve(strict=True)
+            name = validate_resource_filename(job["output_name"])
+            verify()
+            note = ""
+            if source == root / name:
+                already += 1
+                target = source
+            else:
+                data_directory(root).ensure()
+                target, note = _move_file(
+                    source, root, initial, verify, context.check_canceled, output_name=name)
+                moved += int(not note)
+            paths.append(str(target))
+            if note:
+                failures.append(f"{display}：{target}；{note}")
+                context.log(failures[-1])
+            else:
+                context.log(f"{display}：{target}")
+        except (OSError, ValueError, RuntimeError) as error:
+            failures.append(f"{display}：{error}")
+            context.log(failures[-1])
+    context.check_canceled()
+    summary = f"本地资源：已移动 {moved} 项，已在目标目录 {already} 项"
+    if failures:
+        summary += f"；{len(failures)} 项未完成移动，请查看详情"
+    for key, label in (("unassigned_tasks", "个任务未分配"), ("extra_files", "个多余文件未处理")):
+        if payload.get(key):
+            summary += f"；{payload[key]} {label}"
+    context.log(summary)
+    result = {"summary": summary, "paths": paths, "failures": failures}
+    if failures:
+        raise BackgroundTaskResultError(summary, result)
+    return result
 
 
 def _unpack_flat(archive, root, verify, check):
@@ -136,22 +249,24 @@ def run_task_file_drop(payload, context):
     project = Path(payload["project_root"])
     root = Path(payload["task_dir"])
     if not project.is_absolute() or not root.is_absolute() or not project.is_dir():
-        raise ValueError("已加载的项目目录不可用，未移动文件。")
+        raise ValueError("已加载的项目目录不可用，未处理文件。")
     task_type, task_id = payload["task_type"], payload["task_id"]
     project_info = project.stat()
 
     def verify():
         current = project.stat()
         if (current.st_dev, current.st_ino) != (project_info.st_dev, project_info.st_ino):
-            raise ValueError("已加载的项目目录已被替换，未继续移动文件。")
+            raise ValueError("已加载的项目目录已被替换，未继续处理文件。")
         if project.resolve() != project or task_drop_directory(project, task_type, task_id) != root:
-            raise ValueError("任务目录已变化，未继续移动文件。")
+            raise ValueError("任务目录已变化，未继续处理文件。")
 
     verify()
     paths, notes, failures = [], [], []
-    moved = extracted = already = 0
+    transferred = extracted = already = 0
     sources = payload["sources"]
     keep_folders = payload.get("keep_archive_folders") is True
+    copy_files = payload.get("copy_files") is True
+    action = "复制" if copy_files else "移入"
     seen = set()
     for index, value in enumerate(sources, 1):
         context.check_canceled()
@@ -163,16 +278,22 @@ def run_task_file_drop(payload, context):
             initial = source.lstat()
             if (not stat.S_ISREG(initial.st_mode) or source.suffix.casefold() in {".lnk", ".url"}
                     or getattr(initial, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)):
-                raise ValueError("只接收普通文件，文件夹、快捷链接和占位文件未移动。")
+                raise ValueError("只接收普通文件，不接收文件夹、快捷链接和占位文件。")
             source = source.resolve(strict=True)
             if source in seen:
                 continue
             seen.add(source)
             verify()
-            if source.parent != root:
+            if copy_files:
+                data_directory(root).ensure()
+                # Extraction may consume the archive in the task directory.
+                # Even if source is already there, extract only a separate copy.
+                target, _ = _copy_and_publish(source, root, source.name, initial, verify, context.check_canceled)
+                transferred += 1
+            elif source.parent != root:
                 data_directory(root).ensure()
                 target, note = _move_file(source, root, initial, verify, context.check_canceled)
-                moved += 1
+                transferred += 1
                 if note:
                     notes.append(f"{source.name}：{note}")
             else:
@@ -196,9 +317,9 @@ def run_task_file_drop(payload, context):
         except (OSError, ValueError, RuntimeError) as error:
             failures.append(f"{source.name}：{error}")
     context.check_canceled()
-    summary = f"任务 {task_id}：移入 {moved} 项，解压 {extracted} 包，已在目录中 {already} 项"
+    summary = f"任务 {task_id}：{action} {transferred} 项，解压 {extracted} 包，已在目录中 {already} 项"
     if failures or notes:
-        summary += f"；{len(failures)} 项未移入，{len(notes)} 项请查看详情"
+        summary += f"；{len(failures)} 项未{action}，{len(notes)} 项请查看详情"
     result = {"summary": summary, "paths": paths, "failures": failures, "notes": notes}
     for line in (*notes, *failures):
         context.log(line)

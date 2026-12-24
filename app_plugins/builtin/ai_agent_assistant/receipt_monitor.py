@@ -1,6 +1,7 @@
 """GUI-owned scheduler; networking and file I/O run only in host workers."""
 from qt_compat import QtCore
 from model.OfflineMode import is_offline
+from model.TransferConcurrency import transfer_limits
 from .delivery import run_receipts,RECEIPT_PROGRESS_PREFIX
 from .tasks import spreadsheet_id
 from .lifecycle import reclaim, watch_finished, stop_watch
@@ -130,11 +131,14 @@ class ReceiptMonitor(QtCore.QObject):
             except ValueError: drive = None  # Public single-file downloads need no login.
             self.manual_notice = bool(manual)
             self._allow_incomplete=bool(allow_incomplete)
+            config_loader = getattr(self.plugin.context, 'load_config', None)
+            workers = transfer_limits(config_loader() if callable(config_loader) else {})['agent']
             self.handle = self.plugin.context.submit_background_task(title='AI Agent · 检查并收取成品',
                 runner=run_receipts, payload={'root': str(self.plugin.context.storage.path),
                     'ui_generation': self.plugin.notices.generation,
                     'allow_incomplete': bool(allow_incomplete),
                     'sheets_authorization': sheets, 'drive_authorization': drive,
+                    'download_workers': workers,
                     'ids': list(ids) if ids is not None else None,
                     'directories': list(directories) if directories is not None else None, 'force': bool(force)},
                 kind='network', execution='parallel', retryable=False,

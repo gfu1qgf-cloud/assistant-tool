@@ -1,4 +1,5 @@
 import copy
+import weakref
 import difflib
 import html
 import logging
@@ -7,7 +8,8 @@ import shutil
 import time
 from pathlib import Path
 
-from qt_compat import QtCore, QtGui, QtWidgets
+from qt_compat import QtCore, QtGui, QtWidgets, is_qobject_deleted
+from PYUI.wrapped_hint import WrappedHint
 from model.FileLocations import open_file_location
 
 from .engine import (
@@ -17,6 +19,7 @@ from .engine import (
     refresh_renamed_task_signatures,
     save_analysis_reports,
     select_duplicate_group_clip,
+    set_smart_video_clip_included,
     set_smart_video_missing_review,
     smart_video_export_blockers,
     smart_video_extra_clip_findings,
@@ -24,6 +27,7 @@ from .engine import (
     smart_video_task_review_decision,
 )
 from .timeline_review import SmartVideoTimelineReview
+from .review_style import blocker_style, dialog_intro, style_dialog, surface
 from .renaming import (
     apply_video_rename_plan,
     build_video_rename_plan,
@@ -121,20 +125,41 @@ class SmartVideoSourceDialog(QtWidgets.QDialog):
         self._changing_checks = False
         self._source_items = [[] for _job in self.jobs]
         self._directory_items = {}
+        self._visible_sources = []
+        self._expanded_before_search = None
         self.setWindowTitle("智能剪辑：选择视频片段")
         self.resize(900, 560)
 
         layout = QtWidgets.QVBoxLayout(self)
-        note = QtWidgets.QLabel(
-            "程序会按每个视频实际朗读的文案位置重新排序，不依赖文件名或当前列表顺序。"
-            "按原有目录结构选择，可整组勾选文件夹；取消勾选不属于本任务的文件。"
-            "双击文件可先用系统默认播放器查看。原视频不会被覆盖。",
+        note = WrappedHint(
+            "勾选需要分析的素材，双击视频可预览。分析会按朗读内容排序。",
             self,
         )
         note.setWordWrap(True)
         if notice:
             note.setText(note.text() + "\n\n" + str(notice))
-        layout.addWidget(note)
+        dialog_intro(layout, "选择视频片段", note)
+
+        selection_bar = QtWidgets.QHBoxLayout()
+        self.source_search = QtWidgets.QLineEdit(self)
+        self.source_search.setPlaceholderText("搜索文件名、目录或任务编号")
+        self.source_search.setClearButtonEnabled(True)
+        self.source_search.setToolTip("Ctrl+F 搜索。筛选只改变显示，可用“仅选匹配”快速更新整批选择。")
+        selection_bar.addWidget(self.source_search, 1)
+        self.check_visible_button = QtWidgets.QPushButton("勾选可见", self)
+        self.uncheck_visible_button = QtWidgets.QPushButton("取消可见勾选", self)
+        for button, state in ((self.check_visible_button, QtCore.Qt.Checked),
+                              (self.uncheck_visible_button, QtCore.Qt.Unchecked)):
+            button.setAutoDefault(False)
+            button.clicked.connect(lambda _checked=False, value=state: self._set_visible_sources_checked(value))
+            selection_bar.addWidget(button)
+        self.only_matches_button = QtWidgets.QPushButton("仅选匹配", self)
+        self.only_matches_button.setAutoDefault(False)
+        self.only_matches_button.setToolTip("勾选所有匹配视频，同时取消其他视频的勾选。")
+        self.only_matches_button.clicked.connect(
+            lambda: self._set_visible_sources_checked(QtCore.Qt.Checked, only=True))
+        selection_bar.addWidget(self.only_matches_button)
+        layout.addLayout(selection_bar)
 
         self.tree = QtWidgets.QTreeWidget(self)
         self.tree.setColumnCount(3)
@@ -197,13 +222,106 @@ class SmartVideoSourceDialog(QtWidgets.QDialog):
             parent=self,
         )
         buttons.button(QtWidgets.QDialogButtonBox.Ok).setText("开始分析")
+        buttons.button(QtWidgets.QDialogButtonBox.Ok).setObjectName("editorPrimary")
+        buttons.button(QtWidgets.QDialogButtonBox.Cancel).setText("取消")
         expand_button = buttons.addButton("展开全部", QtWidgets.QDialogButtonBox.ButtonRole.ActionRole)
         collapse_button = buttons.addButton("收起目录", QtWidgets.QDialogButtonBox.ButtonRole.ActionRole)
         expand_button.clicked.connect(self.tree.expandAll)
         collapse_button.clicked.connect(self._collapse_directories)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        footer = QtWidgets.QHBoxLayout()
+        self.source_selection_count = QtWidgets.QLabel(self)
+        footer.addWidget(self.source_selection_count, 1)
+        footer.addWidget(buttons)
+        layout.addLayout(footer)
+        self.source_search.textChanged.connect(self._filter_sources)
+        search_shortcut = QtGui.QShortcut(QtGui.QKeySequence("Ctrl+F"), self)
+        search_shortcut.activated.connect(self.source_search.setFocus)
+        self._filter_sources()
+        style_dialog(self, layout)
+
+    def _filter_sources(self, text=""):
+        terms = text.casefold().split()
+        visible = []
+        groups = [self.tree.topLevelItem(index) for index in range(self.tree.topLevelItemCount())]
+        if terms and self._expanded_before_search is None:
+            self._expanded_before_search = [
+                (item, item.isExpanded()) for item in [*groups, *self._directory_items.values()]
+            ]
+        self.tree.setUpdatesEnabled(False)
+        try:
+            for root in groups:
+                index = root.data(0, QtCore.Qt.UserRole)[1]
+                self._filter_source_group(root, f"{root.text(0)} {self.jobs[index].get('task_id', '')}".casefold(),
+                                          terms, visible)
+            if not terms and self._expanded_before_search is not None:
+                for item, expanded in self._expanded_before_search:
+                    item.setExpanded(expanded)
+                self._expanded_before_search = None
+        finally:
+            self.tree.setUpdatesEnabled(True)
+        self._visible_sources = visible
+        self._update_source_count()
+
+    def _filter_source_group(self, node, task_text, terms, visible):
+        data = node.data(0, QtCore.Qt.UserRole)
+        if data and data[0] == "source":
+            matches = all(term in f"{task_text} {data[3].casefold()}" for term in terms)
+            node.setHidden(not matches)
+            if matches:
+                visible.append(node)
+            return matches
+        child_matches = [self._filter_source_group(node.child(i), task_text, terms, visible)
+                         for i in range(node.childCount())]
+        matches = not terms or any(child_matches)
+        node.setHidden(not matches)
+        if terms and matches:
+            node.setExpanded(True)
+        return matches
+
+    def _update_source_count(self):
+        selected = sum(item.checkState(0) == QtCore.Qt.Checked
+                       for items in self._source_items for item in items)
+        shown_selected = sum(item.checkState(0) == QtCore.Qt.Checked for item in self._visible_sources)
+        text = f"已选 {selected} 个视频"
+        filtered = bool(self.source_search.text().strip())
+        self.check_visible_button.setText("勾选匹配" if filtered else "全选素材")
+        self.uncheck_visible_button.setText("取消匹配勾选" if filtered else "全部取消勾选")
+        self.only_matches_button.setVisible(filtered)
+        if filtered:
+            text += f" · 匹配 {len(self._visible_sources)} 个"
+            if selected > shown_selected:
+                text += f" · 含 {selected - shown_selected} 个隐藏"
+        self.source_selection_count.setText(text)
+        self.check_visible_button.setEnabled(shown_selected < len(self._visible_sources))
+        self.uncheck_visible_button.setEnabled(shown_selected > 0)
+        self.only_matches_button.setEnabled(bool(self._visible_sources) and (
+            shown_selected < len(self._visible_sources) or selected != shown_selected))
+
+    @staticmethod
+    def _sync_source_parent(parent):
+        states = [parent.child(index).checkState(0) for index in range(parent.childCount())
+                  if parent.child(index).data(0, QtCore.Qt.UserRole)]
+        if states:
+            parent.setCheckState(0, states[0] if all(state == states[0] for state in states)
+                                 else QtCore.Qt.PartiallyChecked)
+
+    def _set_visible_sources_checked(self, state, *, only=False):
+        with QtCore.QSignalBlocker(self.tree):
+            if only:
+                for items in self._source_items:
+                    for item in items:
+                        item.setCheckState(0, QtCore.Qt.Unchecked)
+            for item in self._visible_sources:
+                item.setCheckState(0, state)
+            for index in range(self.tree.topLevelItemCount()):
+                root = self.tree.topLevelItem(index)
+                groups = [item for item in self._descendants(root) if item.childCount()]
+                for item in reversed(groups):
+                    self._sync_source_parent(item)
+                self._sync_source_parent(root)
+        self._update_source_count()
 
     def _source_parent(self, job_index, job, task_item, source):
         directory = source.absolute().parent
@@ -267,20 +385,11 @@ class SmartVideoSourceDialog(QtWidgets.QDialog):
                         child.setCheckState(0, state)
             parent = item.parent()
             while parent is not None:
-                states = [
-                    parent.child(index).checkState(0)
-                    for index in range(parent.childCount())
-                    if parent.child(index).data(0, QtCore.Qt.UserRole)
-                ]
-                if states and all(state == QtCore.Qt.Checked for state in states):
-                    parent.setCheckState(0, QtCore.Qt.Checked)
-                elif states and all(state == QtCore.Qt.Unchecked for state in states):
-                    parent.setCheckState(0, QtCore.Qt.Unchecked)
-                else:
-                    parent.setCheckState(0, QtCore.Qt.PartiallyChecked)
+                self._sync_source_parent(parent)
                 parent = parent.parent()
         finally:
             self._changing_checks = False
+        self._update_source_count()
 
     def _open_item(self, item, _column):
         data = item.data(0, QtCore.Qt.UserRole)
@@ -344,13 +453,14 @@ class SmartVideoPendingDialog(QtWidgets.QDialog):
         self.resize(1050, 560)
 
         layout = QtWidgets.QVBoxLayout(self)
-        note = QtWidgets.QLabel(
+        style_dialog(self, layout)
+        note = WrappedHint(
             "这里保留了上次没有处理的缺段任务，以及选择暂缓生成的任务。"
             "选择任务后可重新加载视频并分析；双击可打开任务目录。",
             self,
         )
         note.setWordWrap(True)
-        layout.addWidget(note)
+        dialog_intro(layout, "待处理任务", note)
 
         self.tree = QtWidgets.QTreeWidget(self)
         self.tree.setColumnCount(5)
@@ -396,6 +506,7 @@ class SmartVideoPendingDialog(QtWidgets.QDialog):
         open_button = QtWidgets.QPushButton("打开任务目录", self)
         remove_button = QtWidgets.QPushButton("移除所选记录", self)
         reanalyze_button = QtWidgets.QPushButton("重新加载视频并分析", self)
+        reanalyze_button.setObjectName("editorPrimary")
         close_button = QtWidgets.QPushButton("关闭", self)
         open_button.clicked.connect(self.open_selected_directory)
         remove_button.clicked.connect(lambda: self.choose_action("remove"))
@@ -461,6 +572,7 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
         save_breath_defaults=None,
         reanalyze_task=None,
         workflow_services=None,
+        export_current_task=None,
     ):
         super().__init__(parent)
         self.bundle = copy.deepcopy(bundle)
@@ -473,16 +585,19 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
         self._task_refresh_generation = 0
         self._task_refresh_applied = False
         self._closing = False
+        self._export_current_callback = export_current_task
+        self._single_exports = {}
+        self._submitting_single = False
+        self._finished_exports = QtCore.QTimer(self)
+        self._finished_exports.setSingleShot(True)
+        self._finished_exports.timeout.connect(self._remove_exported_tasks)
         self.setWindowTitle("智能剪辑：视频与文案核对")
         self.resize(1480, 860)
 
         layout = QtWidgets.QVBoxLayout(self)
-        # Keep controls reachable at 1280x820 with actual system fonts loaded;
-        # an empty offscreen font database previously hid this height overflow.
-        layout.setContentsMargins(8, 6, 8, 6)
-        layout.setSpacing(4)
+        style_dialog(self, layout)
         summary = self.bundle.get("summary", {})
-        label = QtWidgets.QLabel(
+        label = WrappedHint(
             "共 {clip_count} 个片段：通过 {green_count}，需核对 {orange_count}，"
             "严重异常 {pink_count}，确认缺段 {missing_count} 段，"
             "识别边界待核对 {unverified_count} 处。"
@@ -499,29 +614,29 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
         )
         label.setWordWrap(True)
         self.summary_label = label
-        layout.addWidget(label)
-        self.task_refresh_status = QtWidgets.QLabel("可点击任务旁的刷新，重新选择当前任务的视频片段。", self)
+        review_header = dialog_intro(layout, "智能剪辑", label, summary_only=True)
+        self.task_refresh_status = WrappedHint("可点击任务旁的刷新，重新选择当前任务的视频片段。", self)
         self.task_refresh_status.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.task_refresh_status.setWordWrap(True)
         self.task_refresh_status.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
-        self.task_refresh_status.setStyleSheet("color:#536b86")
+        self.task_refresh_status.setObjectName("editorMuted")
         self.task_refresh_status.setVisible(callable(reanalyze_task))
         layout.addWidget(self.task_refresh_status)
 
-        self.blocker_banner = QtWidgets.QLabel(self)
+        self.blocker_banner = WrappedHint(self)
         self.blocker_banner.setWordWrap(True)
         self.blocker_banner.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
-        self.blocker_banner.setStyleSheet(
-            "QLabel { background:#B3261E; color:white; border-radius:4px; "
-            "padding:6px; font-weight:600; }"
-        )
-        layout.addWidget(self.blocker_banner)
-
+        self.blocker_banner.setStyleSheet(blocker_style(True))
+        blocker_header = QtWidgets.QHBoxLayout()
+        blocker_header.addWidget(self.blocker_banner, 1)
+        self.blocker_controls = QtWidgets.QWidget(self)
+        blocker_header.addWidget(self.blocker_controls)
+        layout.addLayout(blocker_header)
         self.blocker_panel = QtWidgets.QWidget(self)
         blocker_layout = QtWidgets.QVBoxLayout(self.blocker_panel)
         blocker_layout.setContentsMargins(0, 0, 0, 0)
-        blocker_toolbar = QtWidgets.QHBoxLayout()
-        blocker_toolbar.addWidget(QtWidgets.QLabel("阻碍导出：", self))
+        blocker_toolbar = QtWidgets.QHBoxLayout(self.blocker_controls)
+        blocker_toolbar.setContentsMargins(0, 0, 0, 0)
         self.blocker_filter_combo = QtWidgets.QComboBox(self)
         self.blocker_filter_combo.addItem("全部阻碍", "all")
         self.blocker_filter_combo.addItem("疑似多余片段", "extra_clip")
@@ -529,16 +644,16 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
         blocker_toolbar.addWidget(self.blocker_filter_combo)
         self.blocker_count_label = QtWidgets.QLabel(self)
         blocker_toolbar.addWidget(self.blocker_count_label)
-        blocker_toolbar.addStretch(1)
         self.locate_blocker_button = QtWidgets.QPushButton("定位", self)
         self.exclude_blocker_button = QtWidgets.QPushButton("排除此片段", self)
         self.approve_blocker_button = QtWidgets.QPushButton("确认保留", self)
+        self.approve_blocker_button.setObjectName("editorAction")
         self.exclude_blocker_button.setToolTip("只从本次成片排除所选多余片段，不删除原文件。")
         self.approve_blocker_button.setToolTip("请先试听；确认此片段确实需要保留后，解除它的导出阻碍。")
         for button in (self.locate_blocker_button, self.exclude_blocker_button, self.approve_blocker_button):
             blocker_toolbar.addWidget(button)
-        blocker_layout.addLayout(blocker_toolbar)
         self.blocker_tree = QtWidgets.QTreeWidget(self)
+        self.blocker_tree.setObjectName("editorBlockers")
         self.blocker_tree.setColumnCount(3)
         self.blocker_tree.setHeaderLabels(["问题", "任务", "具体片段 / 缺失原文（点击定位）"])
         self.blocker_tree.setRootIsDecorated(False)
@@ -611,7 +726,7 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
         clip_detail = QtWidgets.QWidget(self.detail_tabs)
         clip_detail_layout = QtWidgets.QVBoxLayout(clip_detail)
         clip_detail_layout.setContentsMargins(7, 7, 7, 7)
-        self.detail_title = QtWidgets.QLabel("请在上方选择一个视频片段", clip_detail)
+        self.detail_title = WrappedHint("请在上方选择一个视频片段", clip_detail)
         self.detail_title.setWordWrap(True)
         self.detail_title.setStyleSheet("font-weight:600;")
         clip_detail_layout.addWidget(self.detail_title)
@@ -746,11 +861,14 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
         self.main_splitter.addWidget(self.detail_tabs)
         self.main_splitter.setSizes([330, 420])
         self.review_mode_tabs = QtWidgets.QTabWidget(self)
+        self.review_mode_tabs.setObjectName("editorModes")
+        self.review_mode_tabs.tabBar().setObjectName("editorModeBar")
         self.timeline_review = SmartVideoTimelineReview(
             self.bundle,
             self.review_mode_tabs,
             save_subtitle_defaults=save_subtitle_defaults,
             save_breath_defaults=save_breath_defaults,
+            import_services=workflow_services,
         )
         self.timeline_tab_index = self.review_mode_tabs.addTab(
             self.timeline_review, "时间线核对"
@@ -776,7 +894,7 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
         self.review_mode_tabs.currentChanged.connect(self._review_mode_changed)
         layout.addWidget(self.review_mode_tabs, 1)
 
-        hint = QtWidgets.QLabel(
+        hint = WrappedHint(
             "双击“视频片段”可播放原视频。识别内容只用于校时和核对；"
             "最终 SRT 使用“任务正确文案”。点击取消不会丢失分析报告，下次会复用识别缓存。",
             self,
@@ -785,20 +903,28 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
         hint.setStyleSheet("color:#666;")
         layout.addWidget(hint)
 
+        footer = surface(QtWidgets.QWidget(self), "editorFooter")
+        footer_layout = QtWidgets.QVBoxLayout(footer)
+        footer_layout.setContentsMargins(9, 4, 9, 4)
+        footer_layout.setSpacing(4)
         export_row = QtWidgets.QHBoxLayout()
-        export_row.addWidget(QtWidgets.QLabel("导出方式：", self))
+        export_label = QtWidgets.QLabel("导出方式", self)
+        export_label.setObjectName("editorSectionTitle")
+        export_row.addWidget(export_label)
         self.export_mode_combo = QtWidgets.QComboBox(self)
+        self.export_mode_combo.addItem("导出到达芬奇", "resolve")
         self.export_mode_combo.addItem("合并视频 + SRT", "joined")
         self.export_mode_combo.addItem("导出分段视频（不拼接）", "segments")
         self.export_mode_combo.addItem("仅导出 SRT", "srt_only")
         self.export_mode_combo.addItem("仅导出合并视频（无字幕）", "video_only")
         self.export_mode_combo.setToolTip(
+            "达芬奇：使用核对后的原素材和保留区间，选择目标时间线后自动放置。\n"
             "分段模式按核对后的顺序，每个保留的原视频输出一个编号 MP4；应用气口和手动裁切。"
             "不合并不同片段、不生成 SRT、不改原视频。\n"
             "仅 SRT：按当前核对后的顺序、裁切和气口导出字幕，不生成视频，不重新识别；视频后处理不适用。\n"
             "仅导出合并视频：输出一条完整 MP4，保留剪辑与接缝补画面，不加载字幕模型、不生成 SRT。"
         )
-        self.export_mode_combo.setCurrentIndex(max(0, self.export_mode_combo.findData(self.bundle.get("settings", {}).get("export_mode", "joined"))))
+        self.export_mode_combo.setCurrentIndex(max(0, self.export_mode_combo.findData(self.bundle.get("settings", {}).get("export_mode", "resolve"))))
         export_row.addWidget(self.export_mode_combo)
         from .seam_cover_ui import SeamCoverControls
         self.seam_cover_controls = SeamCoverControls(self.bundle.get("settings", {}), self, compact=True)
@@ -808,8 +934,19 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
         export_row.addWidget(self.postprocess_controls, 1)
         export_row.addStretch(1)
 
-        layout.addLayout(export_row)
+        footer_layout.addLayout(export_row)
         button_layout = QtWidgets.QHBoxLayout()
+        self.export_readiness = WrappedHint(self)
+        self.export_readiness.setObjectName("editorMuted")
+        self.export_readiness.setWordWrap(True)
+        button_layout.addWidget(self.export_readiness, 1)
+        self.next_blocker_button = QtWidgets.QPushButton("下一处阻碍", self)
+        self.next_blocker_button.setObjectName("editorAction")
+        self.next_blocker_button.setAutoDefault(False)
+        self.next_blocker_button.setToolTip("依次定位仍阻碍导出的问题（F7）")
+        self.next_blocker_button.clicked.connect(self._cycle_export_blocker)
+        self.next_blocker_button.hide()
+        button_layout.addWidget(self.next_blocker_button)
         self.track_editor_button = QtWidgets.QPushButton("口播精剪／多轨…", self)
         self.track_editor_button.setAutoDefault(False)
         self.track_editor_button.setToolTip("编辑当前任务：按实际识别词精剪，或加入独立的视频、音频、图片、文字和字幕轨。")
@@ -817,7 +954,9 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
         self.track_editor_button.setEnabled(bool(self.bundle.get("tasks")))
         self._track_editor_services = workflow_services
         button_layout.addWidget(self.track_editor_button)
-        button_layout.addStretch(1)
+        self._last_located_blocker = None
+        blocker_shortcut = QtGui.QShortcut(QtGui.QKeySequence("F7"), self)
+        blocker_shortcut.activated.connect(self.next_blocker_button.click)
         open_button = QtWidgets.QPushButton("打开所选视频", self)
         self.rename_videos_button = QtWidgets.QPushButton("按顺序命名原视频…", self)
         self.rename_videos_button.setToolTip(
@@ -829,6 +968,13 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
         self.save_review_button = save_button
         cancel_button = QtWidgets.QPushButton("取消", self)
         self.export_button = QtWidgets.QPushButton("确认并生成视频与 SRT", self)
+        self.export_current_button = QtWidgets.QPushButton("后台导出当前任务", self)
+        self.export_current_button.setAutoDefault(False)
+        self.export_current_button.setVisible(callable(export_current_task))
+        self.export_current_button.clicked.connect(self._export_current_task)
+        self.single_export_status = WrappedHint(parent=self)
+        self.single_export_status.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        self.single_export_status.hide()
         self.export_button.setDefault(True)
         open_button.clicked.connect(self.open_selected_video)
         self.rename_videos_button.clicked.connect(self.rename_source_videos)
@@ -840,10 +986,13 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
         self.export_mode_combo.currentIndexChanged.connect(lambda _index: self._refresh_export_blockers())
         button_layout.addWidget(save_button)
         button_layout.addWidget(cancel_button)
+        button_layout.addWidget(self.export_current_button)
         button_layout.addWidget(self.export_button)
-        layout.addLayout(button_layout)
+        footer_layout.addLayout(button_layout)
+        layout.addWidget(footer)
+        layout.addWidget(self.single_export_status)
         from .review_layout import arrange_review_footer
-        arrange_review_footer(self, layout, (open_button, report_button, copy_report_button, save_button, cancel_button), hint)
+        arrange_review_footer(self, review_header, (open_button, report_button, copy_report_button, save_button, cancel_button), hint)
         label.setToolTip(label.text())
         label.setText("共 {clip_count} 个片段 · 通过 {green_count} · 需核对 {orange_count} · 严重异常 {pink_count}".format(
             clip_count=summary.get("clip_count", 0), green_count=summary.get("green_count", 0),
@@ -871,6 +1020,9 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
         elif self.table.rowCount():
             self.table.setCurrentCell(0, self.COL_FILE)
         self.review_mode_tabs.setCurrentIndex(self.timeline_tab_index)
+        self.timeline_review.task_combo.currentIndexChanged.connect(self._update_current_export_button)
+        self.table.currentCellChanged.connect(self._update_current_export_button)
+        self.review_mode_tabs.currentChanged.connect(self._update_current_export_button)
         if self._export_blockers:
             self._locate_selected_blocker()
 
@@ -901,6 +1053,7 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
         self.track_editor_button.setEnabled(not running and bool(self.bundle.get("tasks")))
         self.main_splitter.setEnabled(not running)
         self.blocker_panel.setEnabled(not running)
+        self.blocker_controls.setEnabled(not running)
         self.rename_videos_button.setEnabled(not running)
         self.save_review_button.setEnabled(not running)
         self.postprocess_controls.setEnabled(not running)
@@ -1111,9 +1264,16 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
                 self.blocker_tree.addTopLevelItem(item)
         finally:
             self.blocker_tree.blockSignals(False)
-        self.blocker_tree.setFixedHeight(30 + 25 * max(1, min(2, len(visible))))
+        row_height = self.blocker_tree.sizeHintForRow(0)
+        visible_rows = max(1, min(2, len(visible)))
+        self.blocker_tree.setFixedHeight(
+            self.blocker_tree.header().sizeHint().height()
+            + max(row_height, self.blocker_tree.fontMetrics().height() + 2) * visible_rows
+            + 2 * self.blocker_tree.frameWidth()
+        )
         self.blocker_count_label.setText(f"显示 {len(visible)} / 共 {len(self._export_blockers)} 项")
         self.blocker_panel.setVisible(bool(self._export_blockers))
+        self.blocker_controls.setVisible(bool(self._export_blockers))
         self._update_blocker_actions()
 
     def _update_blocker_actions(self, *_args):
@@ -1127,8 +1287,21 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
         block = self._selected_export_blocker()
         if block is None:
             return
+        self._last_located_blocker = self._blocker_key(block)
         self.review_mode_tabs.setCurrentIndex(self.timeline_tab_index)
         self.timeline_review.select_export_blocker(block)
+
+    def _cycle_export_blocker(self):
+        if not self._export_blockers or self._task_refresh_running:
+            return
+        # The footer navigates the complete queue, including categories hidden
+        # by the separate problem-list filter.
+        self.blocker_filter_combo.setCurrentIndex(self.blocker_filter_combo.findData("all"))
+        keys = [self._blocker_key(block) for block in self._export_blockers]
+        last = self._last_located_blocker
+        index = (keys.index(last) + 1) % len(keys) if last in keys else 0
+        self.blocker_tree.setCurrentItem(self.blocker_tree.topLevelItem(index))
+        self._locate_selected_blocker()
 
     def _exclude_selected_blocker(self):
         block = self._selected_export_blocker()
@@ -1566,17 +1739,18 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
 
     def _apply_current_include_states(self):
         for row in range(self.table.rowCount()):
-            clip = self._clip_for_row(row)
             item = self.table.item(row, self.COL_INCLUDE)
-            if clip is not None and item is not None:
-                clip["included"] = item.checkState() == QtCore.Qt.Checked
+            if item is not None:
+                task_index, clip_index = item.data(QtCore.Qt.UserRole)
+                task = self.bundle["tasks"][task_index]
+                set_smart_video_clip_included(task, clip_index, item.checkState() == QtCore.Qt.Checked)
 
     def _refresh_export_blockers(self, select_tab=False):
         self._apply_current_include_states()
-        srt_only = self.export_mode_combo.currentData() == "srt_only"
+        mode = self.export_mode_combo.currentData()
         export_label = {"srt_only": "确认并导出 SRT", "segments": "确认并导出分段视频",
-                        "video_only": "确认并导出视频"}.get(self.export_mode_combo.currentData(), "确认并生成视频与 SRT")
-        self.postprocess_controls.setEnabled(not self._task_refresh_running and not srt_only)
+                        "video_only": "确认并导出视频", "resolve": "确认并选择达芬奇位置"}.get(mode, "确认并生成视频与 SRT")
+        self.postprocess_controls.setEnabled(not self._task_refresh_running and mode not in ("srt_only", "resolve"))
         self.seam_cover_controls.setEnabled(not self._task_refresh_running and self.export_mode_combo.currentData() in ("joined", "video_only"))
         missing_findings = smart_video_missing_findings(self.bundle)
         extra_findings = smart_video_extra_clip_findings(self.bundle)
@@ -1656,7 +1830,8 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
         blocked = bool(blockers)
         unresolved_missing = sum(item.get("kind") != "extra_clip" for item in blockers)
         unresolved_extra = len(blockers) - unresolved_missing
-        self.export_button.setEnabled(not blocked and not self._task_refresh_running)
+        self.export_button.setEnabled(not blocked and not self._task_refresh_running
+                                      and not self._single_exports and bool(self.bundle.get("tasks")))
         self.export_button.setToolTip(
             "请先处理缺段和疑似多余片段。" if blocked else ""
         )
@@ -1664,15 +1839,21 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
             index for index, task in enumerate(self.bundle.get("tasks", []))
             if smart_video_task_review_decision(task) == "skipped"
         }
+        blocked_tasks = {item["task_index"] for item in blockers}
+        ready_count = len(self.bundle.get("tasks", [])) - len(skipped_tasks | blocked_tasks)
+        self.export_readiness.setText(
+            f"待处理 {len(blocked_tasks)} 个任务 · {len(blockers)} 处阻碍"
+            f" · 无阻碍 {ready_count} · 已跳过 {len(skipped_tasks)}"
+            if blockers else f"可导出 {ready_count} 个任务 · 已跳过 {len(skipped_tasks)}"
+        )
+        self.next_blocker_button.setVisible(blocked)
+        self.next_blocker_button.setEnabled(blocked and not self._task_refresh_running)
         self.blocker_banner.setVisible(bool(findings or skipped_tasks))
         if blocked:
             self.export_button.setText(export_label)
-            self.blocker_banner.setStyleSheet(
-                "QLabel { background:#B3261E; color:white; border-radius:4px; "
-                "padding:10px; font-weight:600; }"
-            )
+            self.blocker_banner.setStyleSheet(blocker_style(True))
             self.blocker_banner.setText(
-                f"⛔ 不能导出：缺段 {unresolved_missing} 个，多余片段 {unresolved_extra} 个。点击下方问题定位并处理。"
+                f"不能导出  ·  缺段 {unresolved_missing} 个  ·  多余片段 {unresolved_extra} 个"
             )
             self.blocker_banner.setToolTip("多余片段可排除或确认保留；若整个任务口播或素材有误，可直接跳过当前任务，让其余任务继续生成。")
             if select_tab:
@@ -1682,10 +1863,7 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
                 item.get("task_index") for item in findings
                 if item.get("review_decision") == "approved"
             }
-            self.blocker_banner.setStyleSheet(
-                "QLabel { background:#7A5A00; color:white; border-radius:4px; "
-                "padding:10px; font-weight:600; }"
-            )
+            self.blocker_banner.setStyleSheet(blocker_style(False))
             self.blocker_banner.setText(
                 f"人工核对已完成：缺段通过 {len(approved_tasks)} 个任务，"
                 f"本次暂缓 {len(skipped_tasks)} 个任务，"
@@ -1704,6 +1882,7 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
             self.export_button.setText("保存暂缓并结束")
             self.export_button.setToolTip("本次所有任务均暂缓，保存待处理记录后结束，不生成视频。")
         self._refresh_problem_rows()
+        self._update_current_export_button()
         return blockers
 
     def _set_missing_decision(self, decision):
@@ -2129,7 +2308,7 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
             return
         QtWidgets.QMessageBox.information(self, "视频命名", f"已命名 {len(plan)} 个原视频。")
 
-    def collect(self, skipping_task_index=None):
+    def collect(self, skipping_task_index=None, *, only_task_index=None):
         self.timeline_review.apply_pending_subtitle_settings()
         self.bundle.setdefault("settings", {})["export_mode"] = self.export_mode_combo.currentData()
         self.bundle["settings"].update(self.postprocess_controls.selection())
@@ -2142,6 +2321,8 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
             clip = self._clip_for_row(row)
             include_item = self.table.item(row, self.COL_INCLUDE)
             task_index, _clip_index = include_item.data(QtCore.Qt.UserRole)
+            if only_task_index is not None and task_index != only_task_index:
+                continue
             # A task-level skip must also be possible while other tasks have
             # unfinished table drafts. Export still collects those normally.
             if skipping_task_index is not None and task_index != skipping_task_index:
@@ -2177,6 +2358,182 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
                 raise ValueError(f"第 {row + 1} 行：{error}") from error
         return self.bundle
 
+    def _current_export_index(self):
+        if self.review_mode_tabs.currentIndex() == self.advanced_tab_index:
+            item = self.table.item(self.table.currentRow(), self.COL_INCLUDE)
+            index = item.data(QtCore.Qt.UserRole)[0] if item is not None else None
+        else:
+            index = self.timeline_review.task_combo.currentData()
+        return index if type(index) is int and 0 <= index < len(self.bundle["tasks"]) else None
+
+    def _update_current_export_button(self, *_args):
+        if not callable(self._export_current_callback):
+            self.export_current_button.setEnabled(False)
+            return
+        from .review_reanalysis import task_identity
+        index = self._current_export_index()
+        enabled = index is not None and not self._task_refresh_running and not self._submitting_single
+        if enabled:
+            task = self.bundle["tasks"][index]
+            enabled = (bool(task.get("task_dir")) and task_identity(task) not in self._single_exports
+                       and smart_video_task_review_decision(task) != "skipped")
+        self.export_current_button.setEnabled(enabled)
+
+    def _single_export_message(self, message):
+        self.single_export_status.setText(message[:200])
+        self.single_export_status.setToolTip(message)
+        self.single_export_status.show()
+
+    def _task_table_draft(self, task_index):
+        columns = (self.COL_ORDER, self.COL_START, self.COL_END, self.COL_EXPECTED)
+        return tuple(
+            (item.checkState(), *(self.table.item(row, column).text() for column in columns))
+            for row in range(self.table.rowCount())
+            if (item := self.table.item(row, self.COL_INCLUDE)).data(QtCore.Qt.UserRole)[0] == task_index
+        )
+
+    def _export_current_task(self):
+        from .review_reanalysis import task_identity
+        index = self._current_export_index()
+        if index is None or not self.export_current_button.isEnabled():
+            return
+        self._submitting_single = True
+        self._update_current_export_button()
+        try:
+            self.collect(only_task_index=index)
+            task = self.bundle["tasks"][index]
+            key = task_identity(task)
+            label = str(task.get("label") or task.get("task_id") or "当前任务")
+            bundle = copy.deepcopy({**self.bundle, "tasks": [task]})
+            bundle["resolve_skipped_ids"] = [
+                str(other.get("task_id") or "") for other in self.bundle["tasks"]
+                if other.get("task_dir") and Path(other["task_dir"]).parent == Path(task["task_dir"]).parent
+                and smart_video_task_review_decision(other) == "skipped"
+            ]
+            if smart_video_task_review_decision(task) == "skipped":
+                raise ValueError("请先清除当前任务的跳过决定。")
+            self._validate_export_selection(bundle)
+            blockers = smart_video_export_blockers(bundle)
+            if blockers:
+                raise ValueError(format_smart_video_export_blockers(blockers))
+            save_analysis_reports(bundle)
+            draft = self._task_table_draft(index)
+            handle = self._export_current_callback(bundle, review=self)
+            if handle is None:
+                return
+            self._single_exports[key] = {"task": bundle["tasks"][0], "draft": draft, "label": label}
+            self.export_button.setEnabled(False)
+            self._single_export_message(f"{label} 已加入后台导出。")
+        except (OSError, TypeError, ValueError, RuntimeError) as error:
+            self._single_export_message(str(error))
+            return
+        finally:
+            self._submitting_single = False
+            self._update_current_export_button()
+
+        dialog = weakref.ref(self)
+        result = {}
+
+        def completed(value):
+            nonlocal result
+            result = value
+
+        def finished():
+            handle.completed.disconnect(completed)
+            handle.finished.disconnect(finished)
+            view = dialog()
+            if view is not None and not is_qobject_deleted(view) and not view._closing:
+                view._finish_single_export(key, handle.manager.get(handle.task_id), result or {})
+
+        handle.completed.connect(completed)
+        handle.finished.connect(finished)
+
+    def _finish_single_export(self, key, state, result):
+        entry = self._single_exports[key]
+        rows = result.get("rows", ())
+        files = result.get("completed", ())
+        placed = len(rows) == 1 and rows[0].get("state") == "placed" and not rows[0].get("recovery_unconfirmed")
+        published = len(files) == 1 and files[0].get("status") != "skipped"
+        if state["status"] == "succeeded" and (published or placed):
+            entry["summary"] = result.get("summary", "")
+            self._finished_exports.start(0)
+            return
+        del self._single_exports[key]
+        skipped = result.get("skipped") or files
+        message = state.get("error") or (skipped[0].get("message") if skipped else None) or "本次未生成成品。"
+        self._single_export_message(f"{entry['label']} 保留在列表。{message}")
+        self._refresh_export_blockers()
+
+    def _remove_exported_tasks(self):
+        from .review_reanalysis import task_identity
+        if self._closing:
+            return
+        if (self._task_refresh_running or self._submitting_single or
+                QtWidgets.QApplication.activeModalWidget() not in (None, self) or
+                self.table.state() == QtWidgets.QAbstractItemView.State.EditingState):
+            self._finished_exports.start(250)
+            return
+        completed = {key: entry for key, entry in self._single_exports.items() if "summary" in entry}
+        removed = set()
+        for index, task in enumerate(self.bundle["tasks"]):
+            entry = completed.get(task_identity(task)) if task.get("task_dir") else None
+            if entry is None:
+                continue
+            if task == entry["task"] and self._task_table_draft(index) == entry["draft"]:
+                removed.add(index)
+                self._single_export_message(f"{entry['label']} 已完成并移出列表。{entry['summary']}")
+            else:
+                self._single_export_message(f"{entry['label']} 已导出提交时的版本，之后的修改仍在列表中。{entry['summary']}")
+        for key in completed:
+            del self._single_exports[key]
+        if removed:
+            self._remove_task_rows(removed)
+        self._refresh_export_blockers()
+
+    def _remove_task_rows(self, removed):
+        from .review_reanalysis import analysis_summary
+        tasks = self.bundle["tasks"]
+        retained = [index for index in range(len(tasks)) if index not in removed]
+        remap = {old: new for new, old in enumerate(retained)}
+        timeline = self.timeline_review
+        previous = timeline.task_index
+        same_task = previous in remap
+        playing = same_task and timeline.player.is_playing()
+        anchor = timeline._manual_delete_anchor
+        self.bundle["tasks"] = [tasks[index] for index in retained]
+        summary = self.bundle["summary"] = analysis_summary(self.bundle)
+        with QtCore.QSignalBlocker(self.table):
+            for row in reversed(range(self.table.rowCount())):
+                item = self.table.item(row, self.COL_INCLUDE)
+                index, clip = item.data(QtCore.Qt.UserRole)
+                if index in removed:
+                    self.table.removeRow(row)
+                else:
+                    item.setData(QtCore.Qt.UserRole, (remap[index], clip))
+        self._load_clip_detail(self.table.currentRow())
+        self.summary_label.setText("共 {clip_count} 个片段 · 通过 {green_count} · 需核对 {orange_count} · 严重异常 {pink_count}".format(**summary))
+        timeline.task_index = remap.get(previous, min(previous, len(retained) - 1))
+        timeline.refresh(self.bundle, preserve_time=same_task)
+        if same_task and timeline.task_combo.currentData() == remap[previous]:
+            if anchor is not None:
+                timeline._manual_delete_anchor = (remap[previous], *anchor[1:])
+                timeline._update_breath_control_state()
+            if playing:
+                timeline._seek_output(timeline.output_position, autoplay=True)
+
+    def _validate_export_selection(self, bundle):
+        from .advanced_timeline import require_layer_export
+        export_tasks = [task for task in bundle.get("tasks", [])
+                        if smart_video_task_review_decision(task) != "skipped"]
+        mode = self.export_mode_combo.currentData()
+        require_layer_export(export_tasks, mode)
+        self.postprocess_controls.selection(validate=bool(export_tasks) and mode not in ("srt_only", "resolve"))
+        self.seam_cover_controls.selection(validate=bool(export_tasks) and mode in ("joined", "video_only"))
+        if not bundle.get("tasks") or (export_tasks and not any(
+            clip.get("included", True) for task in export_tasks for clip in task.get("clips", [])
+        )):
+            raise ValueError("至少保留一个需要生成的片段。")
+
     def save_review(self):
         if self._task_refresh_running:
             return
@@ -2191,23 +2548,15 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
         )
 
     def accept(self):
+        if self._single_exports:
+            self._single_export_message("已有任务在后台导出。其他任务可以继续逐项提交。")
+            return
         if self._task_refresh_running:
             QtWidgets.QMessageBox.information(self, "当前任务正在刷新", "请等待分析完成或取消刷新后，再确认导出。")
             return
         try:
             bundle = self.collect()
-            export_tasks = [task for task in bundle.get("tasks", [])
-                            if smart_video_task_review_decision(task) != "skipped"]
-            from .advanced_timeline import require_layer_export
-            require_layer_export(export_tasks, self.export_mode_combo.currentData())
-            self.postprocess_controls.selection(validate=bool(export_tasks) and self.export_mode_combo.currentData() != "srt_only")
-            self.seam_cover_controls.selection(validate=bool(export_tasks) and self.export_mode_combo.currentData() in ("joined", "video_only"))
-            if not bundle.get("tasks") or (export_tasks and not any(
-                clip.get("included", True)
-                for task in export_tasks
-                for clip in task.get("clips", [])
-            )):
-                raise ValueError("至少保留一个需要生成的片段。")
+            self._validate_export_selection(bundle)
             blockers = smart_video_export_blockers(bundle)
             if blockers:
                 save_analysis_reports(bundle)
@@ -2247,6 +2596,8 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
         reanalyze_task=None,
         on_closed_bundle=None,
         workflow_services=None,
+        default_destination=None,
+        export_current_task=None,
     ):
         dialog = cls(
             bundle,
@@ -2255,7 +2606,12 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
             save_breath_defaults=save_breath_defaults,
             reanalyze_task=reanalyze_task,
             workflow_services=workflow_services,
+            export_current_task=export_current_task,
         )
+        if default_destination is not None:
+            index = dialog.export_mode_combo.findData(default_destination)
+            if index >= 0:
+                dialog.export_mode_combo.setCurrentIndex(index)
         if callable(getattr(workflow_services, "open_workflow_editor", None)):
             from .postprocess_ui import exec_review
             accepted = exec_review(dialog) == QtWidgets.QDialog.Accepted
@@ -2274,6 +2630,7 @@ class SmartVideoExportResultDialog(QtWidgets.QDialog):
         self.setWindowTitle("智能剪辑完成")
         self.resize(900, 480)
         layout = QtWidgets.QVBoxLayout(self)
+        style_dialog(self, layout)
         completed = result.get("completed", [])
         failed = result.get("failed", [])
         skipped = result.get("skipped", [])
@@ -2285,7 +2642,7 @@ class SmartVideoExportResultDialog(QtWidgets.QDialog):
             + ("失败详情已写入程序日志。" if failed else ""),
             self,
         )
-        layout.addWidget(label)
+        dialog_intro(layout, "导出结果", label)
         tree = QtWidgets.QTreeWidget(self)
         tree.setColumnCount(4)
         tree.setHeaderLabels(["任务", "状态", "视频 / 原因", "SRT"])

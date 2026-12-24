@@ -5,6 +5,10 @@ import os
 import stat as stat_module
 from pathlib import Path
 
+BOOTSTRAP = 'storage_bootstrap.json'
+PROFILE_INDEX = 'storage_profiles.json'
+STARTUP_METADATA = frozenset({BOOTSTRAP, PROFILE_INDEX})
+
 PRIVATE_DIRECTORIES = (
     'PluginData', 'AIModelClient', 'BatchTextVideo', 'CookingAssistant', 'config',
     'NodeWorkflows', 'SmartImageSearch', 'SmartMusicSearch', 'SmartVideoSearch',
@@ -55,6 +59,8 @@ def catalog(program_root):
     records = []
     for path in root.iterdir():
         name = path.name
+        if name.casefold() in STARTUP_METADATA:
+            continue
         if path.is_file() and (name.endswith(('.json', '.jsonl', '.sqlite3', '.db'))
                 or '.json.bak' in name) and name != 'config.example.json':
             records.append(DataLocation(str(no_reparse(path, root)), name))

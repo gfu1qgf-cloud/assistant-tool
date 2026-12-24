@@ -7,7 +7,7 @@ from .settings import CONFIG_KEY, SmartSearchSettingsPage, normalize_video_setti
 class SmartSearchPlugin:
     plugin_id = 'smart_search'
     display_name = '智能搜索'
-    version = '2.0'
+    version = '2.1'
     required_api_version = 1
 
     def __init__(self):

@@ -1,6 +1,7 @@
 """Object selection for paragraph flow; uses the current layer catalog only."""
 import copy
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .text_wrap import DEFAULTS, SIDES, supported, targetable
 
 
@@ -41,7 +42,7 @@ class TextWrapProperties(QtWidgets.QWidget):
         form.addRow('环绕方式', self.side)
         form.addRow('与控件间距', self.gap)
         root.addLayout(form)
-        self.info = QtWidgets.QLabel()
+        self.info = WrappedHint()
         self.info.setWordWrap(True)
         self.info.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         root.addWidget(self.info)

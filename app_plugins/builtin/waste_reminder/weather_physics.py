@@ -9,6 +9,13 @@ def charge_fraction(held_seconds):
     return max(0.0, min(1.0, (held_seconds - .12) / (1.2 - .12)))
 
 
+def aim_direction(dx, dy):
+    distance = math.hypot(dx, dy)
+    if distance < 6:  # Ignore the small movements that happen during a click.
+        return None
+    return dx / distance, dy / distance
+
+
 @dataclass
 class Ball:
     x: float
@@ -42,18 +49,23 @@ class BallWorld:
     def active(self):
         return bool(self.balls or self.sparks)
 
-    def spawn(self, x, y, bounds, *, held_seconds=0.0):
+    def spawn(self, x, y, bounds, *, held_seconds=0.0, drag=(0.0, 0.0)):
         if len(self.balls) >= 8:
             return False
         left, top, right, bottom = bounds
         if right - left < 16 or bottom - top < 16:
             return False
         power = charge_fraction(held_seconds)
-        # Launch inward and down so a charge near the edge isn't wasted.
-        direction = 1 if x <= (left + right) / 2 else -1
+        direction = aim_direction(*drag)
+        if direction is None:
+            inward = 1 if x <= (left + right) / 2 else -1
+            vx, vy = inward * 420, 260
+        else:
+            speed = math.hypot(420, 260)
+            vx, vy = direction[0] * speed, direction[1] * speed
         self.balls.append(Ball(max(left + 8, min(right - 8, x)),
                                max(top + 8, min(bottom - 8, y)),
-                               vx=direction * 420 * power, vy=260 * power))
+                               vx=vx * power, vy=vy * power))
         return True
 
     @staticmethod
@@ -104,6 +116,9 @@ class BallWorld:
                 elif ball.x > right - ball.radius:
                     ball.x = right - ball.radius
                     ball.vx = -abs(ball.vx) * .4
+                if ball.y < top + ball.radius:
+                    ball.y = top + ball.radius
+                    ball.vy = abs(ball.vy) * .4
                 contact = None
                 for (ax, ay), (bx, by) in surfaces:
                     if (ball.x + ball.radius < min(ax, bx) or ball.x - ball.radius > max(ax, bx)

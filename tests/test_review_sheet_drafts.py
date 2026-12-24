@@ -133,6 +133,55 @@ class ReviewSheetDraftTests(unittest.TestCase):
         finally:
             dialog.close()
 
+    def test_new_video_revision_scrolls_to_top_but_does_not_change_clipboard_format(self):
+        self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        today = date.today()
+        yesterday = today - timedelta(days=1)
+        record = upload("same-link", name="同一成品.mp4", modifiedTime=f"{yesterday}T10:00:00Z")
+        drafts.stage_review_drafts(CONFIG, [record], today=yesterday)
+        drafts.stage_review_drafts(CONFIG, [upload(f"initial-{i:02}") for i in range(19)], today=today)
+        dialog = ReviewDraftDialog(lambda: CONFIG)
+        try:
+            dialog.show()
+            self.app.processEvents()
+            dialog.table.scrollToBottom()
+            self.assertGreater(dialog.table.verticalScrollBar().value(), 0)
+            drafts.stage_review_drafts(CONFIG, [{**record, "modifiedTime": f"{today}T18:56:00Z",
+                                                "action": "updated_previous_batch"}], today=today)
+            before = self.path.read_bytes()
+            dialog.refresh()
+            self.assertEqual(dialog.table.rowCount(), 20)
+            self.assertEqual(dialog.table.item(0, 2).text(), "【更新】同一成品.mp4")
+            self.assertEqual(dialog.table.verticalScrollBar().value(), 0)
+            self.assertEqual(self.path.read_bytes(), before)
+            with patch("app_plugins.builtin.task_delivery_review_drafts.set_internal_clipboard_text") as clipboard:
+                dialog.copy_all_button.click()
+            copied = clipboard.call_args.args[0].splitlines()
+            self.assertTrue(copied[0].endswith('"initial-00.mp4")'))
+            self.assertEqual(copied[-1], f'{today}\t提交人\t=HYPERLINK("https://drive.google.com/file/d/same-link/view","同一成品.mp4")')
+        finally:
+            dialog.close()
+
+    def test_refresh_keeps_historical_selection_and_shows_today_pending_count(self):
+        self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        today = date.today()
+        yesterday = today - timedelta(days=1)
+        drafts.stage_review_drafts(CONFIG, [upload("old")], today=yesterday)
+        dialog = ReviewDraftDialog(lambda: CONFIG)
+        try:
+            dialog.day.setCurrentIndex(dialog.day.findData(yesterday.isoformat()))
+            drafts.stage_review_drafts(CONFIG, [upload("new")], today=today)
+            dialog.refresh()
+            self.assertEqual(dialog.day.currentData(), yesterday.isoformat())
+            self.assertEqual(dialog.today_button.text(), "回到今天（1 条待填）")
+            self.assertFalse(dialog.today_button.isHidden())
+            dialog.today_button.click()
+            self.assertEqual(dialog.day.currentData(), today.isoformat())
+            self.assertTrue(dialog.today_button.isHidden())
+            self.assertEqual(dialog.table.item(0, 2).text(), "new.mp4")
+        finally:
+            dialog.close()
+
     def test_clipboard_protects_formula_like_people_names(self):
         drafts.stage_review_drafts({"task_submission_creator": "=9\n\t+1"}, [upload("id")], today=NOW)
         tsv = drafts.review_drafts_tsv(drafts.review_drafts())

@@ -1,5 +1,6 @@
 """Non-visual audio component cards, separate from canvas layers."""
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .component_ui import Combo
 from .custom_pools import pool_choices
 from .audio_sources import AUDIO_ROLES, VOICE_MODES
@@ -61,7 +62,7 @@ class AudioSourceCard(QtWidgets.QFrame):
         if volume is not None:
             form.addRow("音量 %" if kind == "voice" else "无人声时音量 %", volume)
         layout.addLayout(form)
-        self.info = QtWidgets.QLabel()
+        self.info = WrappedHint()
         self.info.setWordWrap(True)
         self.info.setMinimumWidth(0)
         layout.addWidget(self.info)

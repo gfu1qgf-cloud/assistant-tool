@@ -1,6 +1,7 @@
 """One final encoding from a deferred filter plan, with cooperative cancellation."""
 
 from model.AppDataStorage import data_io, data_file, data_directory
+from model.MediaEncoding import run_nvenc_encode
 import json
 from contextlib import ExitStack, contextmanager
 import math
@@ -18,7 +19,7 @@ from .contracts import RenderPlan, VideoTimeline, VideoComposition, SubtitleTrac
 from .operations import bind_operations
 from .scope import initialize_execution
 from .video_stream import VideoStream, normalize_plan
-from .encoding import output_filters, mux_args, video_encoder_args, audio_encoder_args, summary as encoding_summary
+from .encoding import output_filters, mux_args, video_encoder_args, audio_encoder_args, nvenc_codec, summary as encoding_summary
 
 
 def resolve_tools(configured=""):
@@ -203,7 +204,7 @@ def timeline_source(video, ffprobe):
     return command, filters, len(paths)
 
 
-def timeline_command(video, ffmpeg, ffprobe, chain, target, encoding=None):
+def timeline_command(video, ffmpeg, ffprobe, chain, target, encoding=None, *, nvenc=False):
     """Decode each source once, trim/concat/filter, then encode the final once."""
     inputs, filters, count = timeline_source(video, ffprobe)
     command = [ffmpeg, "-n", "-nostdin", "-hide_banner", "-loglevel", "error", "-progress", "pipe:1"] + inputs
@@ -212,7 +213,7 @@ def timeline_command(video, ffmpeg, ffprobe, chain, target, encoding=None):
     script = Path(target).parent / "filters.txt"
     data_file(script).write_text_direct(";\n".join(filters), encoding="utf-8")
     command += ["-filter_complex_threads", "2", "-/filter_complex", str(script), "-map", "[final]",
-                '-threads', '2'] + video_encoder_args(encoding)
+                '-threads', '2'] + video_encoder_args(encoding, nvenc=nvenc)
     if video.has_audio:
         command += ['-map', '[audio]'] + audio_encoder_args(encoding, timeline=True)
     return command + mux_args(encoding) + [str(target)]
@@ -262,6 +263,74 @@ def render_directory(parent, context):
                     time.sleep(.1)
 
 
+def _run_render_process(command, directory, destination, video, duration, context, started):
+    from model.MediaStorage import require_media_output
+
+    log_path = Path(directory) / "render.log"
+    feeder, feed_errors = None, []
+    with ExitStack() as stack:
+        # Trusted compilers may provide bounded, deferred media feeds.
+        # Start them only now, after plan preparation and before Popen.
+        factory = getattr(context, 'deferred_input_factory', None)
+        deferred = stack.enter_context(factory(command)) if callable(factory) else None
+        if deferred is not None: command = deferred.args
+        writer = stack.enter_context(data_io.open(log_path, "wb"))
+        reader = stack.enter_context(data_io.open(log_path, "rb"))
+        media_reader = (stack.enter_context(context.media.open_reader(video))
+                        if video.storage not in {"file", "timeline", "composition"} else None)
+        process = subprocess.Popen(command, cwd=directory,
+            stdin=subprocess.PIPE if media_reader is not None else subprocess.DEVNULL,
+            stdout=writer, stderr=writer, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if media_reader is not None:
+            def feed():
+                try:
+                    while True:
+                        context.check_canceled()
+                        data = media_reader.read(64 * 1024)
+                        if not data: break
+                        process.stdin.write(data)
+                except BaseException as error:
+                    feed_errors.append(error)
+                finally:
+                    try: process.stdin.close()
+                    except OSError: pass
+            feeder = threading.Thread(target=feed, daemon=True)
+            feeder.start()
+        try:
+            while process.poll() is None:
+                context.check_canceled()
+                if deferred is not None: deferred.check()
+                require_media_output(destination)
+                if time.monotonic() - started > 86400:
+                    raise TimeoutError("节点渲染超过 24 小时，已停止。")
+                for value in re.findall(r"out_time_us=(\d+)", reader.read(8 * 1024**2 + 1).decode("utf-8", "replace")):
+                    context.report("统一渲染中", min(99, int(int(value) / 1e6 / duration * 100)))
+                if log_path.stat().st_size > 8 * 1024 * 1024:
+                    raise RuntimeError("媒体处理日志异常过大，已停止。")
+                time.sleep(.1)
+            context.check_canceled()
+            if log_path.stat().st_size > 8 * 1024**2:
+                raise RuntimeError("媒体处理日志异常过大，已停止。")
+            reader.seek(0)
+            output = reader.read(8 * 1024**2).decode("utf-8", "replace")
+            if process.returncode:
+                raise RuntimeError("FFmpeg 渲染失败：" + output[-2000:])
+            if feeder is not None:
+                feeder.join(timeout=5)
+                if feeder.is_alive():
+                    raise RuntimeError("媒体传输线程未正常结束。")
+                if feed_errors:
+                    raise feed_errors[0]
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
+            if media_reader is not None:
+                media_reader.close()
+            if feeder is not None:
+                feeder.join(timeout=5)
+
+
 def render_plan(plan, context, configured=""):
     if not isinstance(plan, RenderPlan):
         raise TypeError("结算器只接受 RenderPlan。")
@@ -282,87 +351,31 @@ def render_plan(plan, context, configured=""):
     with render_directory(destination.parent, context) as directory:
         chain = compile_filters(plan, directory, context, video_info=info)
         chain = output_filters(chain, plan.encoding)
-        target = Path(directory) / "result.mp4"
-        if isinstance(plan.video, VideoComposition):
-            from .source_composition import composition_command
-            command = composition_command(plan.video, ffmpeg, ffprobe, chain, target, context, plan.encoding)
-        elif isinstance(plan.video, VideoTimeline):
-            command = timeline_command(plan.video, ffmpeg, ffprobe, chain, target, plan.encoding)
-        else:
-            from .filter_graph import file_filter_options
-            command = [ffmpeg, "-n", "-nostdin", "-hide_banner", "-loglevel", "error",
-                       "-progress", "pipe:1", "-i", plan.video.path if plan.video.storage == "file" else "pipe:0"]
-            options = file_filter_options(chain, command, directory)
-            command += options + ['-map', '0:a?'] + video_encoder_args(plan.encoding) + audio_encoder_args(plan.encoding)
-            command += mux_args(plan.encoding) + [str(target)]
         if plan.encoding is not None:
             context.log('实际编码设置：' + encoding_summary(plan.encoding))
             if plan.encoding.audio == 'copy' and isinstance(plan.video, (VideoTimeline, VideoComposition)) and info['audio']:
                 context.log('拼接／混合音轨经过滤镜，不能直接复制编码；本次使用AAC重新编码音频。')
         context.log("节点渲染：" + " → ".join(op.title for op in plan.operations) + "；一次视频编码。")
-        log_path = Path(directory) / "render.log"
-        feeder, feed_errors = None, []
-        with ExitStack() as stack:
-            # Trusted compilers may provide bounded, deferred media feeds.
-            # Start them only now, after plan preparation and before Popen.
-            factory = getattr(context, 'deferred_input_factory', None)
-            deferred = stack.enter_context(factory(command)) if callable(factory) else None
-            if deferred is not None: command = deferred.args
-            writer = stack.enter_context(data_io.open(log_path, "wb"))
-            reader = stack.enter_context(data_io.open(log_path, "rb"))
-            media_reader = (stack.enter_context(context.media.open_reader(plan.video))
-                            if plan.video.storage not in {"file", "timeline", "composition"} else None)
-            process = subprocess.Popen(command, cwd=directory,
-                stdin=subprocess.PIPE if media_reader is not None else subprocess.DEVNULL,
-                stdout=writer, stderr=writer, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            if media_reader is not None:
-                def feed():
-                    try:
-                        while True:
-                            context.check_canceled()
-                            data = media_reader.read(64 * 1024)
-                            if not data: break
-                            process.stdin.write(data)
-                    except BaseException as error:
-                        feed_errors.append(error)
-                    finally:
-                        try: process.stdin.close()
-                        except OSError: pass
-                feeder = threading.Thread(target=feed, daemon=True)
-                feeder.start()
-            try:
-                while process.poll() is None:
-                    context.check_canceled()
-                    if deferred is not None: deferred.check()
-                    require_media_output(destination)
-                    if time.monotonic() - started > 86400:
-                        raise TimeoutError("节点渲染超过 24 小时，已停止。")
-                    for value in re.findall(r"out_time_us=(\d+)", reader.read(8 * 1024**2 + 1).decode("utf-8", "replace")):
-                        context.report("统一渲染中", min(99, int(int(value) / 1e6 / info["duration"] * 100)))
-                    if log_path.stat().st_size > 8 * 1024 * 1024:
-                        raise RuntimeError("媒体处理日志异常过大，已停止。")
-                    time.sleep(.1)
-                context.check_canceled()
-                if log_path.stat().st_size > 8 * 1024**2:
-                    raise RuntimeError("媒体处理日志异常过大，已停止。")
-                reader.seek(0)
-                output = reader.read(8 * 1024**2).decode("utf-8", "replace")
-                if process.returncode:
-                    raise RuntimeError("FFmpeg 渲染失败：" + output[-2000:])
-                if feeder is not None:
-                    feeder.join(timeout=5)
-                    if feeder.is_alive():
-                        raise RuntimeError("媒体传输线程未正常结束。")
-                    if feed_errors:
-                        raise feed_errors[0]
-            finally:
-                if process.poll() is None:
-                    process.kill()
-                    process.wait(timeout=10)
-                if media_reader is not None:
-                    media_reader.close()
-                if feeder is not None:
-                    feeder.join(timeout=5)
+
+        def encode(nvenc):
+            target = Path(directory) / ("result_nvenc.mp4" if nvenc else "result.mp4")
+            if isinstance(plan.video, VideoComposition):
+                from .source_composition import composition_command
+                command = composition_command(plan.video, ffmpeg, ffprobe, chain, target, context, plan.encoding, nvenc=nvenc)
+            elif isinstance(plan.video, VideoTimeline):
+                command = timeline_command(plan.video, ffmpeg, ffprobe, chain, target, plan.encoding, nvenc=nvenc)
+            else:
+                from .filter_graph import file_filter_options
+                command = [ffmpeg, "-n", "-nostdin", "-hide_banner", "-loglevel", "error",
+                           "-progress", "pipe:1", "-i", plan.video.path if plan.video.storage == "file" else "pipe:0"]
+                options = file_filter_options(chain, command, directory)
+                command += options + ['-map', '0:a?'] + video_encoder_args(plan.encoding, nvenc=nvenc) + audio_encoder_args(plan.encoding)
+                command += mux_args(plan.encoding) + [str(target)]
+            _run_render_process(command, directory, destination, plan.video, info["duration"], context, started)
+            return target
+
+        target = run_nvenc_encode(ffmpeg, encode, codec=nvenc_codec(plan.encoding),
+                                  cancel=getattr(context, "is_canceled", None), report=context.log)
         context.check_canceled()
         verify_resource(plan.video, context)
         for operation in plan.operations:

@@ -157,7 +157,7 @@ class PermissionTests(unittest.TestCase):
             if client.key == KEYS[0]:
                 raise ApiError(401, 'missing_permissions')
             return [b'complete audio']
-        with patch('model.AudioHelper.ElevenLabs', side_effect=lambda api_key: SimpleNamespace(key=api_key)) as factory:
+        with patch('model.AudioHelper.ElevenLabs', side_effect=lambda api_key, **_: SimpleNamespace(key=api_key)) as factory:
             self.assertTrue(_save_audio_with_api_keys(KEYS, str(target), generate,
                 api_key_status_config=self.config, progress_callback=lambda _: None))
         self.assertEqual(factory.call_count, 2)

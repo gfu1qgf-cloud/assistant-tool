@@ -1,6 +1,7 @@
 """Global palette management and the same random-colour chooser at every field."""
 import copy
 from qt_compat import QtCore,QtGui,QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .palette_library import PaletteLibrary,canonical,new_palette
 from .palette_rules import KEY,normalize,set_rule
 
@@ -26,7 +27,7 @@ class PaletteManager(QtWidgets.QDialog):
         for label,slot in (('＋选择一种颜色',self.add_color),('新建套餐',self.add),('复制套餐',self.duplicate),('删除套餐',self.remove)):
             button=QtWidgets.QPushButton(label);button.setAutoDefault(False);button.clicked.connect(slot);row.addWidget(button)
         self.list.setToolTip('套餐跨项目共用。修改或删除套餐后，已应用的颜色会保留。')
-        self.error=QtWidgets.QLabel();self.error.setWordWrap(True);root.addWidget(self.error)
+        self.error=WrappedHint();self.error.setWordWrap(True);root.addWidget(self.error)
         buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Save|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Save).setText('保存套餐')
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Cancel).setText('取消')
@@ -102,7 +103,7 @@ class PaletteChoice(QtWidgets.QDialog):
         add=QtWidgets.QPushButton('＋选一种颜色');add.setAutoDefault(False);add.clicked.connect(self.add_color);row.addWidget(add)
         manage=QtWidgets.QPushButton('管理我的颜色套餐…');manage.setAutoDefault(False);manage.clicked.connect(self.manage);row.addWidget(manage)
         self.mode.setToolTip('每条成片的取色固定。渐变和多层色板保持原有色位数量。')
-        self.error=QtWidgets.QLabel();self.error.setWordWrap(True);root.addWidget(self.error)
+        self.error=WrappedHint();self.error.setWordWrap(True);root.addWidget(self.error)
         buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setText('应用')
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Cancel).setText('取消')

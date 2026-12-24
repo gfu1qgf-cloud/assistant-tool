@@ -58,10 +58,15 @@ def video_encoding_args(encoder, *, preview=False, cache=False, workers=1, quali
     if encoder == 'qsv':
         return ['-c:v', 'h264_qsv', '-preset', 'medium', '-global_quality',
                 value]
-    # CQ and CRF are different controls; do not claim numerically identical quality.
-    return ['-c:v', 'h264_nvenc', '-preset', 'p5', '-tune', 'hq', '-rc', 'vbr',
-            '-cq', value, '-b:v', '0',
-            '-spatial-aq', '1', '-aq-strength', '8']
+    return nvenc_video_args(cq=value)
+
+
+def nvenc_video_args(codec='h264', *, preset='p5', cq=19, rate_args=None):
+    encoder = {'h264': 'h264_nvenc', 'hevc': 'hevc_nvenc'}[codec]
+    if rate_args is None:
+        # CQ and CRF are different controls even when using the same number.
+        rate_args = ['-rc', 'vbr', '-cq', str(cq), '-b:v', '0', '-spatial-aq', '1', '-aq-strength', '8']
+    return ['-c:v', encoder, '-preset', preset, '-tune', 'hq', *rate_args]
 
 
 def encoder_label(encoder):
@@ -86,23 +91,28 @@ def hardware_error(error):
         'qsv', 'mfx', 'libvpl', 'onevpl'))
 
 
-def _probe_hardware(ffmpeg, encoder, cancel=None):
+def _is_canceled(cancel):
+    return bool(cancel and (cancel() if callable(cancel) else cancel.is_set()))
+
+
+def _probe_hardware(ffmpeg, encoder, cancel=None, *, codec='h264'):
     path = Path(ffmpeg).resolve()
     stat = path.stat()
-    key = str(path), stat.st_size, stat.st_mtime_ns, encoder
+    key = str(path), stat.st_size, stat.st_mtime_ns, encoder, codec
     with _LOCK:
         cached = _PROBES.get(key)
         if cached and time.monotonic()-cached[0] < (300 if cached[1] else 30):
             return cached[1:]
+    encoding = nvenc_video_args(codec) if encoder == 'nvenc' and codec != 'h264' else video_encoding_args(encoder)
     args = [str(path), '-nostdin', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
             '-i', 'color=c=blue:s=320x240:r=30:d=0.1', '-frames:v', '3', '-an',
-            *video_encoding_args(encoder), '-pix_fmt', video_pixel_format(encoder), '-f', 'null', '-']
+            *encoding, '-pix_fmt', video_pixel_format(encoder), '-f', 'null', '-']
     process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     started = time.monotonic()
     try:
         while True:
-            if cancel and cancel.is_set():
+            if _is_canceled(cancel):
                 raise InterruptedError('已取消硬件编码检测。')
             try:
                 stdout, stderr = process.communicate(timeout=.1)
@@ -121,12 +131,41 @@ def _probe_hardware(ffmpeg, encoder, cancel=None):
     return value
 
 
-def probe_nvenc(ffmpeg, cancel=None):
-    return _probe_hardware(ffmpeg, 'nvenc', cancel)
+def probe_nvenc(ffmpeg, cancel=None, *, codec='h264'):
+    return _probe_hardware(ffmpeg, 'nvenc', cancel, codec=codec)
 
 
 def probe_qsv(ffmpeg, cancel=None):
     return _probe_hardware(ffmpeg, 'qsv', cancel)
+
+
+def run_nvenc_encode(ffmpeg, encode, *, codec='h264', cancel=None, report=None):
+    """Run an unpublished encode or group, restarting it on CPU after a GPU error."""
+    if codec is None:
+        return encode(False)
+    if _is_canceled(cancel):
+        raise InterruptedError('已取消视频编码。')
+    try:
+        available, detail = probe_nvenc(ffmpeg, cancel, codec=codec)
+    except InterruptedError:
+        raise
+    except OSError as error:
+        available, detail = False, str(error)
+    if available:
+        if report:
+            report('视频编码：NVIDIA NVENC')
+        try:
+            return encode(True)
+        except RuntimeError as error:
+            if not hardware_error(error) or _is_canceled(cancel):
+                raise
+            detail = str(error)
+    if _is_canceled(cancel):
+        raise InterruptedError('已取消视频编码。')
+    if report:
+        reason = next((line for line in detail.splitlines() if hardware_error(line)), detail)
+        report('NVENC 视频编码不可用，切换 CPU。' + (f' {reason[:240]}' if reason else ''))
+    return encode(False)
 
 
 class HardwareEncoderUnavailable(RuntimeError):

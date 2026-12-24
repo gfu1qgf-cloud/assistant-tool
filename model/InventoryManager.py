@@ -15,6 +15,9 @@ from pathlib import Path
 from typing import Dict, Optional
 
 from app_paths import APP_ROOT, DATA_ROOT
+from model.GoogleDriveHelper import load_drive_service
+from model.InventoryDownloadPool import DOWNLOAD_WORKERS, DriveDownloadClients, FileProgress, completed_downloads
+from model.TransferConcurrency import file_workers
 from model.MaterialDuplicateIndex import MaterialDuplicateIndex
 from model.MaterialSourceDownloader import (
     DownloadError,
@@ -149,10 +152,13 @@ def inventory_summary(items, now=None):
 
 
 class InventoryStore:
-    def __init__(self, path=None, material_root=None, *, auto_extract=True, archive_canceled=None):
+    def __init__(self, path=None, material_root=None, *, auto_extract=True, archive_canceled=None,
+                 download_progress=None, download_workers=DOWNLOAD_WORKERS):
         self.path = data_file(path or DEFAULT_INVENTORY_STATE_FILE).path
         self.auto_extract = auto_extract is not False
         self.archive_canceled = archive_canceled
+        self.download_progress = download_progress
+        self.download_workers = file_workers("inventory", download_workers)
         if material_root is None:
             material_root = (
                 DEFAULT_MATERIAL_LIBRARY_ROOT
@@ -345,16 +351,35 @@ class InventoryStore:
     def list_materials(self):
         return self.load()["materials"]
 
-    def validate_material_name(self, name, *, state=None):
+    def validate_material_name(self, name, *, state=None, excluding_id=None):
         """Read-only preflight, also reused inside the final write transaction."""
         name = str(name or "").strip()
         if not name:
             raise ValueError("素材名称不能为空")
         state = self.load() if state is None else state
-        if any(item["name"].casefold() == name.casefold()
+        if any(item["id"] != excluding_id and item["name"].casefold() == name.casefold()
                for item in state["materials"]):
             raise MaterialNameConflictError(f"已经有同名素材：{name}")
         return name
+
+    def rename_material(self, material_id, name):
+        """Rename the catalog entry without moving its directory or changing its ID."""
+        with self.lock:
+            state = self.load()
+            material = next((item for item in state["materials"] if item["id"] == material_id), None)
+            if material is None:
+                raise KeyError("找不到要重命名的素材")
+            name = self.validate_material_name(name, state=state, excluding_id=material_id)
+            if name != material["name"]:
+                material["name"] = name
+                material["updated_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+                for person in state["people"]:
+                    for source in person["sources"]:
+                        if (source["type"] == "material_library" and source["value"] == material_id
+                                and not source.get("removed_original")):
+                            source["label"] = name
+                self._write(state)
+            return material
 
     def touch_material(self, material_id):
         """Record a successful monitored download as a material update."""
@@ -859,7 +884,68 @@ class InventoryStore:
         self, sources, staging_dir, progress_callback=None, download_checkpoint=None,
     ):
         duplicate_index = None
+        parallel = len(sources) > 1 and all(item["type"] == "google_drive" for item in sources)
+        dedup_lock = threading.RLock()
+
+        def download_directory(index):
+            if download_checkpoint is not None:
+                return download_checkpoint / f"source-{index}"
+            return staging_dir / f".drive-source-{index}"
+
+        def download_error(error):
+            if download_checkpoint is not None and any(
+                path.is_file() for path in download_checkpoint.rglob("*")
+            ):
+                raise DownloadError(
+                    f"{error}。已下载部分保存在 {download_checkpoint}；"
+                    "使用相同名称和来源再次提交即可继续。"
+                ) from error
+            if download_checkpoint is not None:
+                self._clear_download_checkpoint(download_checkpoint)
+            raise error
+
+        def build_index():
+            roots = [self.material_root, staging_dir]
+            if download_checkpoint is not None:
+                roots.append(download_checkpoint)
+            return MaterialDuplicateIndex(roots)
+
+        def transfer(index, item, **options):
+            folder = download_directory(index)
+            data_directory(folder).ensure(parents=True, exist_ok=download_checkpoint is not None)
+            return download_google_drive_source(
+                item["value"], folder, progress_callback=progress_callback,
+                duplicate_index=duplicate_index, reuse_existing=download_checkpoint is not None,
+                **({"cancelled": self.archive_canceled} if self.archive_canceled is not None else {}),
+                **options,
+            )
+
+        if parallel:
+            duplicate_index = build_index()
+            meter = FileProgress(len(sources), "库存网盘来源已处理", progress_callback, self.download_progress)
+            errors = []
+            with DriveDownloadClients(load_drive_service) as clients:
+                def transfer_source(job):
+                    index, item = job
+                    # Nested Drive folders stay serial here: the *whole* import
+                    # must use at most the configured limit, not that many per link.
+                    return transfer(index, item, workers=1, dedup_lock=dedup_lock,
+                                    service_factory=clients.get)
+
+                for _item, _result, error in completed_downloads(enumerate(sources, 1),
+                        transfer_source, workers=min(self.download_workers, len(sources)),
+                        cancelled=self.archive_canceled):
+                    if error is not None:
+                        errors.append(error)
+                    meter.advance()
+            if self.archive_canceled and self.archive_canceled():
+                download_error(InterruptedError("库存下载已取消"))
+            if errors:
+                download_error(errors[0])
+
         for index, source_info in enumerate(sources, 1):
+            if self.archive_canceled and self.archive_canceled():
+                download_error(InterruptedError("库存下载已取消"))
             if progress_callback is not None:
                 progress_callback(
                     f"正在处理来源 {index}/{len(sources)}：{source_info['label']}"
@@ -875,36 +961,15 @@ class InventoryStore:
                     duplicate_index.register_tree(target)
                 continue
 
-            if download_checkpoint is not None:
-                download_dir = download_checkpoint / f"source-{index}"
-                data_directory(download_dir).ensure(parents=True, exist_ok=True)
-            else:
-                download_dir = staging_dir / f".drive-source-{index}"
-                data_directory(download_dir).ensure()
-            if duplicate_index is None:
-                roots = [self.material_root, staging_dir]
-                if download_checkpoint is not None:
-                    roots.append(download_checkpoint)
-                duplicate_index = MaterialDuplicateIndex(roots)
-            try:
-                download_google_drive_source(
-                    source_info["value"],
-                    download_dir,
-                    progress_callback=progress_callback,
-                    duplicate_index=duplicate_index,
-                    reuse_existing=download_checkpoint is not None,
-                )
-            except Exception as error:
-                if download_checkpoint is not None and any(
-                    path.is_file() for path in download_checkpoint.rglob("*")
-                ):
-                    raise DownloadError(
-                        f"{error}。已下载部分保存在 {download_checkpoint}；"
-                        "使用相同名称和来源再次提交即可继续。"
-                    ) from error
-                if download_checkpoint is not None:
-                    self._clear_download_checkpoint(download_checkpoint)
-                raise
+            download_dir = download_directory(index)
+            if not parallel:
+                if duplicate_index is None:
+                    duplicate_index = build_index()
+                try:
+                    transfer(index, source_info, workers=self.download_workers,
+                             **({"file_progress": self.download_progress} if self.download_progress else {}))
+                except Exception as error:
+                    download_error(error)
             for downloaded in list(download_dir.iterdir()):
                 if downloaded.name.endswith((".part", ".resume.json", ".complete.json")):
                     continue
@@ -938,6 +1003,8 @@ class InventoryStore:
                 duplicate_index.register_tree(target)
             if download_checkpoint is None:
                 data_directory(download_dir).remove()
+        if self.archive_canceled and self.archive_canceled():
+            download_error(InterruptedError("库存下载已取消"))
 
     @staticmethod
     def _remove_material_path(path):
@@ -1400,7 +1467,7 @@ class InventoryStore:
                     {
                         "type": "material_library",
                         "value": material["id"],
-                        "label": material["name"],
+                        "label": curr_materials_by_id[material["id"]]["name"],
                         "original_path": str(source_path.resolve()),
                         "removed_original": bool(remove_originals),
                     }

@@ -30,6 +30,12 @@ def complete_config():
 
 
 class RequirementTests(unittest.TestCase):
+    def test_default_creator_satisfies_both_optional_cloud_sheets(self):
+        config = complete_config()
+        config.update(default_task_creator="默认姓名", task_submission_creator="",
+                      review_sheet_submitter="", review_sheet_auto_write=True)
+        self.assertEqual(missing_delivery_fields(config), {})
+
     def test_complete_configuration_needs_nothing(self):
         self.assertEqual(missing_delivery_fields(complete_config()), {})
 

@@ -58,6 +58,40 @@ class IndexTests(unittest.TestCase):
 
     def tearDown(self): self.temp.cleanup()
 
+    def test_ranked_pages_only_validate_requested_videos_and_skip_stale_rows(self):
+        paths = [self.library / f'{number}.mp4' for number in range(6)]
+        for number, path in enumerate(paths):
+            path.write_bytes(bytes([number]))
+        with self.index._connect() as db:
+            for number, path in enumerate(paths):
+                stat = path.stat()
+                db.execute('INSERT INTO videos VALUES (?,?,?,?,?,?,?)',
+                           (str(path), stat.st_size, stat.st_mtime_ns, 10, self.encoder.model_id, '', 0))
+                for hit in range(5):
+                    vector = np.array([1 - (number * 5 + hit) / 100, 0, 0], dtype='<f4')
+                    db.execute('INSERT INTO frames VALUES (?,?,?,?)',
+                               (str(path), hit, vector.tobytes(), ''))
+        db.close()
+        paths[0].unlink()
+        ranking = self.index.rank([1, 0, 0], self.encoder.model_id, allowed_roots=[self.library])
+        original_resolve = Path.resolve
+        checked = []
+        def track(path, *args, **kwargs):
+            checked.append(path)
+            return original_resolve(path, *args, **kwargs)
+        with patch.object(Path, 'resolve', track):
+            first, offset = ranking.page(0, 2)
+        self.assertEqual(checked, paths[:3])
+        self.assertEqual([row['path'] for row in first], [str(path) for path in paths[1:3]])
+        self.assertEqual([len(row['hits']) for row in first], [4, 4])
+        paths[3].write_bytes(b'changed')
+        with self.assertRaises(Canceled):
+            ranking.page(offset, 2, canceled=lambda: True)
+        last, final_offset = ranking.page(offset, 2)
+        self.assertEqual([row['path'] for row in last], [str(path) for path in paths[4:]])
+        self.assertEqual(final_offset, len(ranking))
+        self.assertEqual(first + last, self.index.search([1, 0, 0], self.encoder.model_id))
+
     def sync(self, paths=None, cancel=lambda: False):
         with patch('model.video_retrieval.index.video_duration', return_value=6), \
              patch('model.video_retrieval.index.extract_frame', side_effect=synthetic_frame):
@@ -172,6 +206,42 @@ class GuiTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         cls.app.setQuitOnLastWindowClosed(False)
+
+    def test_video_search_first_page_and_more_use_worker_and_same_ranking(self):
+        with tempfile.TemporaryDirectory() as directory:
+            index = VideoSearchIndex(Path(directory) / 'index')
+            with index._connect() as db:
+                for number in range(23):
+                    path = Path(directory) / f'{number:02}.mp4'
+                    path.write_bytes(b'video')
+                    stat = path.stat()
+                    db.execute('INSERT INTO videos VALUES (?,?,?,?,?,?,?)',
+                               (str(path), stat.st_size, stat.st_mtime_ns, 10, Encoder.model_id, '', 0))
+                    db.execute('INSERT INTO frames VALUES (?,?,?,?)',
+                               (str(path), 1, np.array([0, 0, 1], dtype='<f4').tobytes(), ''))
+            db.close()
+            panel = VideoSearchPanel({'library_roots': [directory], 'result_limit': 20},
+                                     Mock(), index=index, encoder=Encoder())
+            def wait():
+                end = time.monotonic() + 5
+                while panel.is_busy() and time.monotonic() < end:
+                    self.app.processEvents()
+                    time.sleep(.01)
+                self.assertFalse(panel.is_busy())
+            try:
+                panel.query.setText('蓝色')
+                panel.search()
+                wait()
+                self.assertEqual(panel.results.count(), 20, panel.status.text())
+                self.assertFalse(panel.more.isHidden())
+                with patch.object(index, 'rank', side_effect=AssertionError('Unexpected second ranking')):
+                    panel.more.click()
+                    wait()
+                self.assertEqual(panel.results.count(), 23)
+                self.assertTrue(panel.more.isHidden())
+            finally:
+                panel.shutdown()
+                panel.deleteLater()
 
     def test_combined_registration_is_one_plugin_one_menu_one_settings(self):
         plugin = SmartSearchPlugin(); context = Mock()

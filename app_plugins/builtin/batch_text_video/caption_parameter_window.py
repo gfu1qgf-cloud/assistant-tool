@@ -3,6 +3,7 @@ import copy
 import math
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .caption_styles import apply_style, effects, COLOR_KEYS, colors
 from .caption_effect_ui import EFFECT_LABELS
 from .color_ui import EffectColorEditor
@@ -156,7 +157,7 @@ class CaptionParameterWindow(QtWidgets.QDialog):
         self.setModal(False)
         self.resize(1180, 690)
         root = QtWidgets.QVBoxLayout(self)
-        self.title = QtWidgets.QLabel(); self.title.setWordWrap(True)
+        self.title = WrappedHint(); self.title.setWordWrap(True)
         self.title.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         heading_font=QtGui.QFont(self.font());heading_font.setPointSizeF(heading_font.pointSizeF()+2);heading_font.setBold(True)
         self.title.setFont(heading_font);root.addWidget(self.title)
@@ -188,7 +189,7 @@ class CaptionParameterWindow(QtWidgets.QDialog):
         self.splitter.addWidget(self.table)
         self.details=QtWidgets.QWidget();self.details.setMinimumWidth(240)
         detail=QtWidgets.QVBoxLayout(self.details);detail.setContentsMargins(16,8,8,8)
-        self.detail_title=QtWidgets.QLabel('选择一项参数');self.detail_title.setWordWrap(True)
+        self.detail_title=WrappedHint('选择一项参数');self.detail_title.setWordWrap(True)
         self.detail_title.setTextFormat(QtCore.Qt.TextFormat.PlainText);self.detail_title.setFont(heading_font)
         detail.addWidget(self.detail_title)
         self.detail_kind=QtWidgets.QLabel();detail.addWidget(self.detail_kind)
@@ -198,12 +199,12 @@ class CaptionParameterWindow(QtWidgets.QDialog):
             card=QtWidgets.QVBoxLayout(frame)
             caption=QtWidgets.QLabel(title);card.addWidget(caption)
             preview=QtWidgets.QLabel();card.addWidget(preview)
-            value=QtWidgets.QLabel();value.setWordWrap(True);value.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+            value=WrappedHint();value.setWordWrap(True);value.setTextFormat(QtCore.Qt.TextFormat.PlainText)
             value.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
             card.addWidget(value);detail.addWidget(frame)
             self.detail_values.append((caption,preview,value))
         detail.addWidget(QtWidgets.QLabel('参数位置'))
-        self.detail_path=QtWidgets.QLabel();self.detail_path.setWordWrap(True)
+        self.detail_path=WrappedHint();self.detail_path.setWordWrap(True)
         self.detail_path.setTextFormat(QtCore.Qt.TextFormat.PlainText);detail.addWidget(self.detail_path)
         self.edit_button=QtWidgets.QPushButton('修改当前值');self.edit_button.setAutoDefault(False)
         self.edit_button.clicked.connect(self.edit_current);detail.addWidget(self.edit_button)
@@ -219,8 +220,8 @@ class CaptionParameterWindow(QtWidgets.QDialog):
         self.splitter.setStretchFactor(0,1);self.splitter.setStretchFactor(1,0)
         root.addWidget(self.splitter,1)
         self.setToolTip('双击当前值可修改，双击参数名或位置可定位。回车应用，Esc取消。')
-        self.status = QtWidgets.QLabel(); self.status.setWordWrap(True); root.addWidget(self.status)
-        self.edit_error=QtWidgets.QLabel();self.edit_error.setWordWrap(True)
+        self.status = WrappedHint(); self.status.setWordWrap(True); root.addWidget(self.status)
+        self.edit_error=WrappedHint();self.edit_error.setWordWrap(True)
         self.edit_error.setStyleSheet('color:#b91c1c;');self.edit_error.hide();root.addWidget(self.edit_error)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Close)
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Close).setText('关闭')

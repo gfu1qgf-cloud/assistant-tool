@@ -8,6 +8,7 @@ import time
 import uuid
 
 from qt_compat import QtWidgets, QtGui, QtCore
+from PYUI.wrapped_hint import WrappedHint
 from qt_compat import Qt
 from qt_compat import QListWidgetItem, QMessageBox, QInputDialog
 
@@ -29,6 +30,7 @@ class ChromeRunnerDialog(QtWidgets.QDialog,Ui_ChromeRunnerDialog):
         self.next_profile_index = 0
         self.iterator_profile_directories = []
         self._saved_next_profile_directory = None
+        self._last_iterator_directory = None
         self.active_iterator_group_id = None
         self.profile_groups = []
         self.selected_group_id = None
@@ -41,6 +43,14 @@ class ChromeRunnerDialog(QtWidgets.QDialog,Ui_ChromeRunnerDialog):
 
         self.run_btn.clicked.connect(self.launch_selected_profiles)
         self.run_next_btn.clicked.connect(self.start_selected_iterator)
+        self.previous_iterator_btn = QtWidgets.QPushButton('启动上一个', self)
+        self.previous_iterator_btn.setToolTip('在已保存的队列中往回走一项，不改变分组或选中项。')
+        self.previous_iterator_btn.clicked.connect(self.launch_previous_profile)
+        self.horizontalLayout.insertWidget(1, self.previous_iterator_btn)
+        self.next_iterator_btn = QtWidgets.QPushButton('启动下一个', self)
+        self.next_iterator_btn.setToolTip('继续已保存的队列，不以当前选中项重建队列。')
+        self.next_iterator_btn.clicked.connect(self.launch_next_profile)
+        self.horizontalLayout.insertWidget(2, self.next_iterator_btn)
         self.reset_iterator_btn.clicked.connect(self.reset_iterator)
         self.add_web_btn.clicked.connect(self.add_website)
         self.edit_web_btn.clicked.connect(self.edit_website)
@@ -683,7 +693,7 @@ class ChromeRunnerDialog(QtWidgets.QDialog,Ui_ChromeRunnerDialog):
         dialog.setWindowTitle(f"管理分组成员 - {group['name']}")
         dialog.resize(590, 650)
         layout = QtWidgets.QVBoxLayout(dialog)
-        hint = QtWidgets.QLabel(
+        hint = WrappedHint(
             '可以直接勾选 Profile，也可以加入多个子分组。启动顺序为：'
             '直接 Profile → 各子分组；重复的 Profile 只启动一次。',
             dialog,
@@ -846,6 +856,8 @@ class ChromeRunnerDialog(QtWidgets.QDialog,Ui_ChromeRunnerDialog):
             group_directories != self.iterator_profile_directories
             or self.active_iterator_group_id != group['id']
         ):
+            if self.active_iterator_group_id != group['id']:
+                self._last_iterator_directory = None
             self.iterator_profile_directories = group_directories
             self.active_iterator_group_id = group['id']
             next_directory = str(group.get('next_profile_directory') or '')
@@ -985,6 +997,8 @@ class ChromeRunnerDialog(QtWidgets.QDialog,Ui_ChromeRunnerDialog):
         self._saved_next_profile_directory = (
             str(next_directory) if next_directory else None
         )
+        last_directory = state.get('last_profile_directory')
+        self._last_iterator_directory = last_directory if isinstance(last_directory, str) else None
         active_group_id = state.get('source_group_id')
         self.active_iterator_group_id = (
             str(active_group_id) if active_group_id else None
@@ -1001,6 +1015,7 @@ class ChromeRunnerDialog(QtWidgets.QDialog,Ui_ChromeRunnerDialog):
         config[self.iterator_config_key] = {
             'next_index': self.next_profile_index,
             'next_profile_directory': next_directory,
+            'last_profile_directory': self._last_iterator_directory,
             'selected_profile_directories': self.iterator_profile_directories,
             'source_group_id': self.active_iterator_group_id,
         }
@@ -1166,6 +1181,7 @@ class ChromeRunnerDialog(QtWidgets.QDialog,Ui_ChromeRunnerDialog):
             )
             return
         self.next_profile_index = 0
+        self._last_iterator_directory = None
         self.save_iterator_state()
         self.update_iterator_status('迭代进度已重置')
 
@@ -1254,11 +1270,19 @@ class ChromeRunnerDialog(QtWidgets.QDialog,Ui_ChromeRunnerDialog):
             self.active_iterator_group_id = None
             self.next_profile_index = 0
             self._saved_next_profile_directory = selected_directories[0]
+            self._last_iterator_directory = None
             self.save_iterator_state()
         return self.launch_next_profile()
 
     def launch_next_profile(self):
         """只在已保存的选中队列中启动下一项，并持久化位置。"""
+        return self._launch_iterator_profile(1)
+
+    def launch_previous_profile(self):
+        """从最近一次成功启动的位置反向走，下一次正向可返回该位置。"""
+        return self._launch_iterator_profile(-1)
+
+    def _launch_iterator_profile(self, direction):
         iterator_profiles = self.get_iterator_profiles()
         if not iterator_profiles:
             QMessageBox.warning(
@@ -1269,21 +1293,34 @@ class ChromeRunnerDialog(QtWidgets.QDialog,Ui_ChromeRunnerDialog):
             )
             return None
 
-        self.next_profile_index %= len(iterator_profiles)
+        count = len(iterator_profiles)
+        self.next_profile_index %= count
         original_index = self.next_profile_index
+        backwards = direction < 0
+        start = original_index
+        scan_count = count
+        if backwards:
+            last = next((i for i, profile in enumerate(iterator_profiles)
+                         if profile['directory'] == self._last_iterator_directory), None)
+            start = (original_index if last is None else last) - 1
+            if last is not None and count > 1:
+                scan_count -= 1  # Do not reopen the current Profile when no other candidate is available.
         predicate = getattr(self, 'profile_skip_reason', None)
         skipped = []
         try:
             factory = getattr(self, 'profile_skip_factory', None)
             if callable(factory): predicate = factory()
-            for offset in range(len(iterator_profiles)):
-                current_index = (original_index + offset) % len(iterator_profiles)
+            for offset in range(scan_count):
+                current_index = (start + direction * offset) % count
                 candidate = iterator_profiles[current_index]
                 reason = predicate(candidate) if callable(predicate) else ''
                 if not reason: break
                 skipped.append((candidate, reason))
             else:
-                self.update_iterator_status(f'本轮{len(skipped)}个账号均因Flow账号不可用或积分不足跳过，未启动浏览器；具体原因见提示')
+                self.update_iterator_status(
+                    f'没有可回退的账号，已跳过 {len(skipped)} 个，未启动浏览器；具体原因见提示'
+                    if backwards else
+                    f'本轮{len(skipped)}个账号均因Flow账号不可用或积分不足跳过，未启动浏览器；具体原因见提示')
                 self.status_label.setToolTip('\n'.join(f'{p["name"]}（{p["directory"]}）：{reason}' for p,reason in skipped))
                 return None
         except Exception as error:
@@ -1292,17 +1329,18 @@ class ChromeRunnerDialog(QtWidgets.QDialog,Ui_ChromeRunnerDialog):
         profile = iterator_profiles[current_index]
         success, error = self.launch_profile(profile)
         if not success:
-            if current_index != original_index:
+            if not backwards and current_index != original_index:
                 self.next_profile_index = current_index
                 self.save_iterator_state()
             QMessageBox.critical(self, '错误', f'启动失败: {error}')
             self.update_iterator_status('启动失败，迭代位置未推进')
             return None
 
-        self.next_profile_index = (current_index + 1) % len(iterator_profiles)
-        wrapped = self.next_profile_index == 0
+        self._last_iterator_directory = profile['directory']
+        self.next_profile_index = (current_index + 1) % count
+        wrapped = not backwards and self.next_profile_index == 0
         self.save_iterator_state()
-        message = f"已启动：{profile['name']}"
+        message = f"{'已回退并启动' if backwards else '已启动'}：{profile['name']}"
         if skipped:
             message += f'；已跳过{len(skipped)}个Flow不可用／积分不足账号'
         self.status_label.setToolTip('\n'.join(f'{p["name"]}（{p["directory"]}）：{reason}' for p,reason in skipped))

@@ -6,8 +6,9 @@ from pathlib import Path
 from qt_compat import QtCore,QtGui,QtWidgets
 from model.ClipboardHelper import set_internal_clipboard_text
 from model.DailyQuantitySelection import run_selection
-from model.DailyQuantityStats import _scope_key
+from model.DailyQuantityStats import _cloud_sheet_id, _scope_key
 from model.QtThreadLifecycle import thread_is_active
+from model.TaskIdentity import default_task_creator
 
 
 class QuantityOverviewTable(QtWidgets.QTableWidget):
@@ -81,8 +82,8 @@ class DailyQuantitySelectionController(QtCore.QObject):
 
     def _same_scope(self,config,root):
         current,current_root=self._current_scope()
-        return (_scope_key(config,root),str(config.get('task_submission_creator') or '').strip())==(
-            _scope_key(current,current_root),str(current.get('task_submission_creator') or '').strip())
+        return (_scope_key(config,root),default_task_creator(config))==(
+            _scope_key(current,current_root),default_task_creator(current))
 
     def submit(self,request):
         if self.is_busy():return
@@ -91,9 +92,10 @@ class DailyQuantitySelectionController(QtCore.QObject):
             self.dialog.status.setText('当前统计／清单读取尚未结束，请完成后再提交所选数值。');return
         try:
             config,root=self._current_scope()
+            _cloud_sheet_id(config)
             previous=self.plugin.daily_quantity_dialog_scope
-            if previous and (_scope_key(previous[0],previous[1]),previous[0].get('task_submission_creator'))!=(
-                    _scope_key(config,root),config.get('task_submission_creator')):
+            if previous and (_scope_key(previous[0],previous[1]),default_task_creator(previous[0]))!=(
+                    _scope_key(config,root),default_task_creator(config)):
                 raise ValueError('表格、制作人或任务目录已改变，请重新打开每日数量窗口再提交。')
             if not Path(root).is_dir():raise ValueError('任务根目录不可用，请先核对目录。')
             self.payload={'action':'prepare','config':dict(config),'root':root,'cells':copy.deepcopy(request['cells'])}

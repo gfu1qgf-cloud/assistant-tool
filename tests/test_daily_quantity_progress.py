@@ -215,21 +215,38 @@ class QuantityProgressUiTests(unittest.TestCase):
         config = {"daily_quantity_sheet_url": "one-id"}
         plugin.context = types.SimpleNamespace(parent_widget=parent, load_config=lambda: dict(config), log=Mock())
         plugin.controller = Mock()
+        from qt_compat import QtTest
+        def wait_for_result():
+            for _ in range(200):
+                if plugin.daily_quantity_view_thread is None:
+                    break
+                QtTest.QTest.qWait(5)
+            self.assertIsNone(plugin.daily_quantity_view_thread)
         try:
-            with patch("app_plugins.builtin.task_delivery.external_video_records", return_value=[]), \
-                 patch("app_plugins.builtin.task_delivery.external_video_sources", return_value=[]), \
-                 patch.object(plugin, "refresh_daily_quantity_review_queue"), \
-                 patch.object(plugin, "load_daily_quantity_categories"), \
-                 patch("app_plugins.builtin.task_delivery.daily_quantity_sync_progress", side_effect=[self.progress(), {}]) as read:
+            with patch.object(plugin, "load_daily_quantity_categories"), \
+                 patch.object(plugin, "load_daily_quantity_copy_cache"), \
+                 patch("app_plugins.builtin.task_delivery_daily_quantity.daily_quantity_panel_snapshot",
+                       side_effect=[{"progress": self.progress()},
+                                    {"reviews": [{"file_name": "fixture", "status": "pending"}]},
+                                    {"progress": {}}]) as read:
                 d = plugin.open_daily_quantity()
+                wait_for_result()
                 self.assertIn("2026-09-26", d.sync_progress_heading.text())
+                self.assertEqual(read.call_args.args[3], {"progress", "sources", "videos"})
+                self.assertEqual(d.review_queue.rowCount(), 0)
+                d.tabs.setCurrentIndex(d.review_tab_index)
+                wait_for_result()
+                self.assertEqual(read.call_args.args[3], {"reviews"})
+                self.assertEqual(d.review_queue.rowCount(), 1)
                 d.close()
                 config["daily_quantity_sheet_url"] = "other-id"
                 self.assertIs(plugin.open_daily_quantity(), d)
+                wait_for_result()
                 self.assertIn("尚无手动刷新记录", d.sync_progress_heading.text())
                 self.assertFalse(d.latest_date_button.isEnabled())
                 self.assertEqual(read.call_args.args[0]["daily_quantity_sheet_url"], "other-id")
-                self.assertEqual(read.call_count, 2)
+                self.assertEqual(read.call_count, 3)
+                self.assertEqual(d.review_queue.rowCount(), 0)
         finally:
             if plugin.daily_quantity_dialog is not None:
                 plugin.daily_quantity_dialog.close()

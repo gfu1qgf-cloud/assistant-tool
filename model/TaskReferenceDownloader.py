@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -13,6 +14,8 @@ from urllib.error import HTTPError, URLError
 from qt_compat import QtCore
 
 from app_paths import DATA_ROOT as APP_ROOT
+from model.InventoryDownloadPool import completed_downloads
+from model.TransferConcurrency import file_workers, transfer_limits
 from model.GoogleDriveDownloader import (
     DownloadError,
     AuthenticationRequired,
@@ -220,7 +223,8 @@ class TaskReferenceDownloadThread(QtCore.QThread):
     log = QtCore.pyqtSignal(str)
     completed = QtCore.pyqtSignal(object)
 
-    def __init__(self, jobs, parent=None, retries=3, timeout=60, cache_path=None, *, tasks=None, root_dir=None):
+    def __init__(self, jobs, parent=None, retries=3, timeout=60, cache_path=None, *,
+                 tasks=None, root_dir=None, config_path=None, workers=None):
         super().__init__(parent)
         self.jobs = list(jobs)
         self.retries = max(1, int(retries))
@@ -230,27 +234,46 @@ class TaskReferenceDownloadThread(QtCore.QThread):
             task_id=getattr(task, 'task_id', ''), task_type=getattr(task, 'task_type', ''),
             task_reference_link=getattr(task, 'task_reference_link', '')) for task in tasks)
         self.root_dir = root_dir
-        self._reference_accounts = None
+        self.config_path = config_path
+        self.workers = workers
+        self._stop = threading.Event()
+        self._auth_lock = threading.Lock()
+        self._lane = threading.local()
+        self._reference_pools = []
         self._reference_auth_error = ''
-        self._reference_private_ids = set()
+
+    def requestInterruption(self):
+        self._stop.set()
+        super().requestInterruption()
 
     def download_reference_file(self, link, directory, *, authenticated=False):
-        if not authenticated and link.file_id not in self._reference_private_ids:
+        private = getattr(self._lane, 'private', None)
+        if private is None:
+            private = self._lane.private = set()
+        if not authenticated and link.file_id not in private:
             try:
                 return download_one(link, directory, overwrite=False, timeout=self.timeout, export_formats=DEFAULT_EXPORT_FORMATS)
-            except AuthenticationRequired: self._reference_private_ids.add(link.file_id)
+            except AuthenticationRequired: private.add(link.file_id)
             except HTTPError as error:
                 if error.code not in {401, 403, 404}: raise
-                self._reference_private_ids.add(link.file_id)
+                private.add(link.file_id)
         from model.ReferenceDriveAuth import ReferenceAccountPool, ReferenceAccessError
-        if self._reference_auth_error: raise ReferenceAccessError(self._reference_auth_error)
-        if self._reference_accounts is None:
-            try: self._reference_accounts = ReferenceAccountPool(log=self.log.emit)
-            except Exception as error:
-                self._reference_auth_error = str(error)
-                raise ReferenceAccessError(self._reference_auth_error) from None
-            self.log.emit('参考文件遇到登录限制，将按需逐个尝试已有Drive凭据（含插件已分配账号）；不改绑定，不弹登录窗口。')
-        return self._reference_accounts.download(link, directory, canceled=self.isInterruptionRequested, export_formats=DEFAULT_EXPORT_FORMATS)
+        pool = getattr(self._lane, 'accounts', None)
+        if pool is None:
+            with self._auth_lock:
+                if self._reference_auth_error:
+                    raise ReferenceAccessError(self._reference_auth_error)
+                first = self._reference_pools[0] if self._reference_pools else None
+                options = {'manager': first.manager, 'legacy_files': []} if first is not None else {}
+                try:
+                    pool = self._lane.accounts = ReferenceAccountPool(log=self.log.emit, **options)
+                except Exception as error:
+                    self._reference_auth_error = str(error)
+                    raise ReferenceAccessError(self._reference_auth_error) from None
+                self._reference_pools.append(pool)
+                if first is None:
+                    self.log.emit('参考文件遇到登录限制，将按需尝试已有Drive凭据；不改绑定，不弹登录窗口。')
+        return pool.download(link, directory, canceled=self._stop.is_set, export_formats=DEFAULT_EXPORT_FORMATS)
 
     def run(self):
         try:
@@ -263,6 +286,62 @@ class TaskReferenceDownloadThread(QtCore.QThread):
                 'repaired': 0, 'skipped': 0, 'cached': 0, 'failed': 0})
             result['failed'] += 1
             self.completed.emit(result)
+        finally:
+            for pool in self._reference_pools:
+                for service in pool.services.values():
+                    try:
+                        service.close()
+                    except OSError:
+                        pass
+            self._reference_pools.clear()
+
+    def _download_job(self, index, job, link):
+        from model.ReferenceDriveAuth import ReferenceAccessError
+
+        if self._stop.is_set():
+            return None, None
+        self.log.emit(f'参考文件 [{index}/{len(self.jobs)}] 任务 {job.task_id}：开始后台下载')
+        try:
+            data_directory(job.output_dir).ensure(parents=True, exist_ok=True)
+        except (OSError, ValueError) as error:
+            return 'failed', str(error)
+        for attempt in range(1, self.retries + 1):
+            if self._stop.is_set():
+                return None, None
+            try:
+                status, target = self.download_reference_file(link, job.output_dir)
+                return {'skipped': 'skipped', 'renamed': 'repaired'}.get(status, 'downloaded'), target
+            except ReferenceAccessError as error:
+                return (None, None) if self._stop.is_set() else ('failed', str(error))
+            except (DownloadError, HTTPError, URLError, TimeoutError, OSError) as error:
+                if self._stop.is_set():
+                    return None, None
+                if attempt == self.retries:
+                    return 'failed', str(error)
+                delay = min(2 ** (attempt - 1), 8)
+                self.log.emit(f'任务 {job.task_id} 下载第 {attempt} 次失败：{error}；{delay} 秒后重试')
+                if self._stop.wait(delay):
+                    return None, None
+
+    def _download_group(self, entries):
+        completed_ids, outcomes = set(), []
+        for index, job, link in entries:
+            if self._stop.is_set():
+                break
+            key = (link.google_type, link.file_id)
+            if key in completed_ids:
+                outcomes.append((job, 'cached', None))
+                continue
+            try:
+                status, value = self._download_job(index, job, link)
+            except Exception as error:
+                status, value = 'failed', str(error)
+            if status is None:
+                break
+            if status != 'failed':
+                completed_ids.add(key)
+            outcomes.append((job, status, value))
+        return outcomes
 
     def _run(self):
         if self.tasks is not None:
@@ -283,85 +362,51 @@ class TaskReferenceDownloadThread(QtCore.QThread):
         cache = TaskReferenceDownloadCache(self.cache_path)
         if cache.warning:
             self.log.emit(cache.warning)
+        groups = {}
         for index, job in enumerate(self.jobs, 1):
-            if self.isInterruptionRequested():
+            if self._stop.is_set():
                 break
-
-            cached_target = cache.cached_path(job)
-            if self.isInterruptionRequested():
-                break
-            if cached_target is not None:
-                result["cached"] += 1
+            if cache.cached_path(job) is not None:
+                result['cached'] += 1
                 continue
-
-            self.log.emit(
-                "参考文件 [{}/{}] 任务 {}：开始后台下载".format(
-                    index, len(self.jobs), job.task_id
-                )
-            )
             try:
-                data_directory(job.output_dir).ensure(parents=True, exist_ok=True)
-                drive_link = parse_drive_link(job.url)
+                link = parse_drive_link(job.url)
+                directory = os.path.normcase(str(job.output_dir.resolve()))
             except (DownloadError, OSError, ValueError) as error:
-                result["failed"] += 1
-                self.log.emit("任务 {} 参考文件失败：{}".format(job.task_id, error))
+                result['failed'] += 1
+                self.log.emit(f'任务 {job.task_id} 参考文件失败：{error}')
                 continue
+            # Names are learned from HTTP headers: no two writers target one directory.
+            groups.setdefault(directory, []).append((index, job, link))
 
-            for attempt in range(1, self.retries + 1):
+        workers = file_workers('references', self.workers)
+        if self.workers is None and self.config_path is not None:
+            from model.ConfigHotReload import _read_config
+            try:
+                workers = transfer_limits(_read_config(Path(self.config_path)))['references']
+            except (OSError, ValueError):
+                self.log.emit('读取参考文件并发设置失败，使用默认路数。')
+        if groups:
+            self.log.emit(f'参考文件：最多同时处理 {min(workers, len(groups))} 个任务目录。')
+        labels = {'downloaded': '已下载', 'skipped': '已存在，跳过', 'repaired': '乱码名已修正'}
+        for entries, outcomes, error in completed_downloads(groups.values(), self._download_group,
+                workers=min(workers, len(groups)), cancelled=self._stop.is_set):
+            if error is not None:
+                result['failed'] += len(entries)
+                self.log.emit(f'参考文件目录处理失败：{error}')
+                continue
+            for job, status, value in outcomes:
+                result[status] += 1
+                if status == 'cached':
+                    continue
+                if status == 'failed':
+                    self.log.emit(f'任务 {job.task_id} 参考文件下载失败：{value}')
+                    continue
+                self.log.emit(f'任务 {job.task_id} 参考文件{labels[status]}：{value.name}')
                 try:
-                    status, target = self.download_reference_file(drive_link, job.output_dir)
-                    if status == "skipped":
-                        result["skipped"] += 1
-                        self.log.emit(
-                            "任务 {} 参考文件已存在，跳过：{}".format(
-                                job.task_id, target.name
-                            )
-                        )
-                    elif status == "renamed":
-                        result["repaired"] += 1
-                        self.log.emit(
-                            "任务 {} 参考文件乱码名已修正：{}".format(
-                                job.task_id, target.name
-                            )
-                        )
-                    else:
-                        result["downloaded"] += 1
-                        self.log.emit(
-                            "任务 {} 参考文件已下载：{}".format(
-                                job.task_id, target.name
-                            )
-                        )
-                    try:
-                        cache.remember(job, target)
-                    except (OSError, ValueError) as error:
-                        self.log.emit(
-                            "任务 {} 已完成，但下载索引保存失败：{}".format(
-                                job.task_id, error
-                            )
-                        )
-                    break
-                except (DownloadError, HTTPError, URLError, TimeoutError, OSError) as error:
-                    from model.ReferenceDriveAuth import ReferenceAccessError
-                    if self.isInterruptionRequested(): break
-                    if isinstance(error, ReferenceAccessError):
-                        result['failed'] += 1
-                        self.log.emit('任务 {} 参考文件暂不可用：{}'.format(job.task_id, error))
-                        break
-                    if attempt < self.retries:
-                        delay = min(2 ** (attempt - 1), 8)
-                        self.log.emit(
-                            "任务 {} 下载第 {} 次失败：{}；{} 秒后重试".format(
-                                job.task_id, attempt, error, delay
-                            )
-                        )
-                        time.sleep(delay)
-                    else:
-                        result["failed"] += 1
-                        self.log.emit(
-                            "任务 {} 参考文件下载失败：{}".format(
-                                job.task_id, error
-                            )
-                        )
+                    cache.remember(job, value)
+                except (OSError, ValueError) as error:
+                    self.log.emit(f'任务 {job.task_id} 已完成，但下载索引保存失败：{error}')
 
         if result['cached']:
             self.log.emit('参考文件本地索引命中 {} 个，已跳过 Google 网络请求。'.format(result['cached']))

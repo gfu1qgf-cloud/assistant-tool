@@ -10,8 +10,8 @@ import time
 from uuid import uuid4
 
 from model.AppDataStorage import data_directory, data_file
-from model.AIImages import normalize_image
 from .prompts import validate_spec, variant_prompt
+from .reference_inputs import snapshot_reference
 
 
 class Store:
@@ -92,10 +92,19 @@ class Store:
     def draft(self, value=None):
         with self.connection() as db:
             if value is not None:
-                db.execute('INSERT INTO drafts VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value',
-                           (json.dumps(value, ensure_ascii=False),))
+                self._save_draft(db, value)
             row = db.execute('SELECT value FROM drafts WHERE id=1').fetchone()
         return json.loads(row[0]) if row else {}
+
+    @staticmethod
+    def _save_draft(db, value):
+        db.execute('INSERT INTO drafts VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value',
+                   (json.dumps(value, ensure_ascii=False),))
+
+    def latest_spec(self):
+        with self.connection() as db:
+            row = db.execute('SELECT value FROM jobs ORDER BY created DESC LIMIT 1').fetchone()
+        return json.loads(row[0])['spec'] if row else {}
 
     def create(self, spec, credential, *, identifier=None, defer_snapshot=False):
         spec = validate_spec(spec)
@@ -117,7 +126,7 @@ class Store:
         self.save(job)
         return job
 
-    def create_many(self, specs, credential):
+    def create_many(self, specs, credential, *, draft_after=None):
         if not credential:
             raise ValueError('请先在程序设置的OpenAI密钥列表选择一个Key。')
         jobs = []
@@ -137,6 +146,10 @@ class Store:
             with self.connection() as db:
                 for job in jobs:
                     self._save_job(db, job)
+                # A close/crash after committing the jobs must not restore the
+                # submitted rows as a fresh draft and risk double submission.
+                if draft_after is not None:
+                    self._save_draft(db, draft_after)
         except Exception:
             for directory in directories:
                 try:
@@ -150,15 +163,7 @@ class Store:
         from .skill_rules import load_snapshot
         skill=load_snapshot(spec.get('prompt_skill','none'))
         destination = output.resolve() / ('图片翻版_' + time.strftime('%Y%m%d_%H%M%S') + '_' + identifier[:8])
-        refs = []
-        if not defer_snapshot:
-            assets = data_directory(self.root / identifier / 'references')
-            assets.ensure()
-            for source in spec['references']:
-                raw, suffix, mime, width, height = normalize_image(source)
-                filename = hashlib.sha256(raw).hexdigest() + '.' + suffix
-                assets.file(filename).write_bytes(raw)
-                refs.append({'file': filename, 'mime': mime, 'width': width, 'height': height})
+        refs = [] if defer_snapshot else self._snapshot_references(identifier, spec['references'])
         job = {'schema': 1, 'id': identifier, 'created': time.time(), 'credential': credential,
                'spec': deepcopy(spec), 'references': refs, 'output': str(destination),
                'snapshot_pending': defer_snapshot,
@@ -178,19 +183,22 @@ class Store:
     def prepare_snapshot(self, job):
         if not job.get('snapshot_pending'):
             return
-        refs = []
-        assets = data_directory(self.root / job['id'] / 'references')
-        assets.ensure()
-        for source in job['spec']['references']:
-            raw, suffix, mime, width, height = normalize_image(source)
-            filename = hashlib.sha256(raw).hexdigest() + '.' + suffix
-            assets.file(filename).write_bytes(raw)
-            refs.append({'file': filename, 'mime': mime, 'width': width, 'height': height})
+        refs = self._snapshot_references(job['id'], job['spec']['references'])
         if not job.get('planning'):
             for item in job['items']:
                 item['prompt'] = variant_prompt(job['spec'], item['index'])
         job.update(references=refs, snapshot_pending=False)
         self.save(job)
+
+    def _snapshot_references(self, identifier, sources):
+        refs = []
+        assets = data_directory(self.root / identifier / 'references')
+        assets.ensure()
+        for source in sources:
+            raw, ref = snapshot_reference(self.root, source)
+            assets.file(ref['file']).write_bytes(raw)
+            refs.append(ref)
+        return refs
 
     def asset(self, job, ref):
         filename = ref['file']

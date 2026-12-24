@@ -2,6 +2,7 @@
 import copy
 import uuid
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .polygon_wrap import normalize_polygons, MAX_POLYGONS, MAX_VERTICES
 from .undo import EditHistory
 
@@ -273,7 +274,7 @@ class PolygonDialog(QtWidgets.QDialog):
         row = QtWidgets.QHBoxLayout(); row.addWidget(self.canvas, 1)
         self.regions = QtWidgets.QListWidget(); self.regions.setFixedWidth(145)
         row.addWidget(self.regions); root.addLayout(row, 1)
-        self.status = QtWidgets.QLabel()
+        self.status = WrappedHint()
         self.status.setWordWrap(True)
         root.addWidget(self.status)
         self.canvas.setToolTip('拖动顶点调整形状，双击边线加点。绘制时点击起点或按 Enter 闭合，Esc 取消。')

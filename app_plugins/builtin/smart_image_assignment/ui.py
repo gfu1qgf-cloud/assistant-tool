@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from PYUI.utility_managers_pyui import MaterialGroupAssignmentDialog
 from .engine import Canceled, STATUS_LABELS, analyze, path_key, task_records
 from .settings import CONFIG_KEY, normalize_settings
@@ -145,10 +146,10 @@ class SmartAssignmentDialog(QtWidgets.QDialog):
         self.setWindowFlag(QtCore.Qt.WindowMaximizeButtonHint, True)
         self.resize(1180, 730)
         layout = QtWidgets.QVBoxLayout(self)
-        note = QtWidgets.QLabel(f"{self.settings['model']} · 仅处理所选素材，每任务一张；发送候选缩略图与完整文案给 Gemini。")
+        note = WrappedHint(f"{self.settings['model']} · 仅处理所选素材，每任务一张；发送候选缩略图与完整文案给 Gemini。")
         note.setWordWrap(True)
         layout.addWidget(note)
-        self.status = QtWidgets.QLabel("点击“开始分析”，先看推荐，再确认移动。")
+        self.status = WrappedHint("点击“开始分析”，先看推荐，再确认移动。")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         splitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal)

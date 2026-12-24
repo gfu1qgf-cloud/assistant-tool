@@ -13,7 +13,7 @@ from unittest import mock
 from model import OfflineMode
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get('LZX_TEST_BASE_ROOT', Path(__file__).resolve().parents[1]))
 
 
 class OfflineModeTests(unittest.TestCase):
@@ -298,10 +298,18 @@ class OfflineModeTests(unittest.TestCase):
         ''')
 
     def test_startup_installs_guard_before_sdk_or_worker_import(self):
-        source = (ROOT / "main.py").read_text(encoding="utf-8")
-        self.assertLess(source.index('configure_offline(APP_ROOT'), source.index('from globalValue'))
-        self.assertLess(source.index('configure_offline(APP_ROOT'), source.index('from davinci_remote_worker'))
+        source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+        self.assertLess(source.index('configure_offline(None)'), source.index('from davinci_remote_worker'))
+        self.assertLess(source.index('storage = configure_startup('), source.index('configure_offline(DATA_ROOT'))
+        self.assertLess(source.index('configure_offline(DATA_ROOT'), source.index('from globalValue'))
+        self.assertNotIn('configure_offline(APP_ROOT', source)
         self.assertLess(source.index('install_qt_network_guard(QtCore'), source.index('from PYUI.main_pyui'))
+
+    def test_startup_enforces_forced_offline_without_reading_any_config(self):
+        with mock.patch.object(OfflineMode, "Path", side_effect=AssertionError('must not read a config')), \
+             mock.patch.object(OfflineMode, "enable_offline") as install:
+            OfflineMode.configure_offline(None, ['--offline'], {})
+        install.assert_called_once_with()
 
     def test_whisper_uses_local_files_only_in_offline_mode(self):
         from globalValue import GlobalValue

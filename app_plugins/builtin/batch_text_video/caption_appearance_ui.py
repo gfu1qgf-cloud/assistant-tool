@@ -1,6 +1,7 @@
 """Basic caption appearance, shared unchanged by every preset and node editor."""
 import copy
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .property_sections import PropertySections
 from .color_ui import EffectColorEditor
 from .caption_styles import effects
@@ -46,11 +47,11 @@ class CaptionAppearanceEditor(QtWidgets.QWidget):
             self.controls['caption_group_palette'].add_button.setText('＋添加轮换色')
             self.controls['caption_group_palette'].setToolTip('每组使用一种颜色；下一组按色板轮换，相邻组不重复。不是逐帧闪色。')
             self.number(form,'caption_color_seed','配色种子',0,2147483647,decimals=0)
-            note=QtWidgets.QLabel('同一色板、种子和文案会得到相同结果；预览、导出与重试一致。')
+            note=WrappedHint('同一色板、种子和文案会得到相同结果；预览、导出与重试一致。')
             note.setWordWrap(True); form.addRow(note)
             section=self.sections.sections['word_highlight_box']
             self.sections.body.removeWidget(section); self.sections.body.addWidget(section)
-        self.error=QtWidgets.QLabel(); self.error.setWordWrap(True); self.error.setStyleSheet('color:#c33442;')
+        self.error=WrappedHint(); self.error.setWordWrap(True); self.error.setStyleSheet('color:#c33442;')
         root.addWidget(self.error); self.error.hide()
 
     def section(self,key,title,enable=None):

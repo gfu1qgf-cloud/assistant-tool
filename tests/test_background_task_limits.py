@@ -52,6 +52,26 @@ class SchedulingLimitsTests(unittest.TestCase):
         self.app.processEvents();self.assertTrue(predicate())
     def settle(self):
         for _ in range(8):self.app.processEvents();time.sleep(.002)
+
+    def test_tab_counter_only_reads_active_tasks_and_skips_unchanged_text(self):
+        tabs = QtWidgets.QTabWidget()
+        page = QtWidgets.QWidget()
+        tabs.addTab(page, '后台任务')
+        tabs.setTabText = Mock(wraps=tabs.setTabText)
+        host = SimpleNamespace(tabWidget=tabs, background_tasks_page=page, background_tasks=self.manager)
+        try:
+            with patch.object(self.manager, 'records', side_effect=AssertionError('history must not be scanned')):
+                self.submit('one')
+                self.wait(lambda: len(self.entered) == 1)
+                MainDialog.updateBackgroundTasksTab(host)
+                MainDialog.updateBackgroundTasksTab(host)
+                tabs.setTabText.assert_called_once_with(0, '后台任务（1）')
+                self.releases['one'].set()
+                self.wait(lambda: self.manager.is_settled())
+                MainDialog.updateBackgroundTasksTab(host)
+                self.assertEqual(tabs.tabText(0), '后台任务')
+        finally:
+            tabs.deleteLater()
     def submit(self,name,kind='media',resources=(),execution='parallel'):
         self.releases[name]=threading.Event()
         def runner(payload,context):

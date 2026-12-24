@@ -9,8 +9,9 @@ import traceback
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.AIProviderClient import PROVIDERS, validate_model, AIProviderError
-from model.AIProviderKeys import KEYS_CONFIG_KEY, pin_provider_config, selected_credential
+from model.AIProviderKeys import pin_provider_config, request_provider_config, selected_credential
 from model.AIChatSources import text_with_sources
 from model.ClipboardHelper import set_internal_clipboard_text
 from model.OfflineMode import is_offline, require_online
@@ -25,6 +26,8 @@ from .option_layout import OptionsGrid,inline_field
 from .chat_view import Transcript
 from .chat_style import apply_chat_style
 from .version import APP_VERSION
+from .preferences import PanelPreferences
+from .request_context import MAX_CONTEXT_ROUNDS
 
 
 def safe_ui(function):
@@ -157,14 +160,31 @@ class ChatInput(QtWidgets.QPlainTextEdit):
         super().keyPressEvent(event)
 
 
+class HistorySearchField(QtWidgets.QLineEdit):
+    def keyPressEvent(self, event):
+        if event.key() in {QtCore.Qt.Key.Key_Return, QtCore.Qt.Key.Key_Enter}:
+            # Use Enter here without also activating the dialog's default button.
+            self.returnPressed.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class AIClientDialog(QtWidgets.QDialog):
     def __init__(self, context, store, parent=None):
         super().__init__(parent)
         self.context, self.store = context, store
         self.is_private = bool(getattr(store, 'is_private', False))
+        self.preferences = PanelPreferences(store)
+        self._loaded_controls = None
         self._private_dialogs = []
         self._group_dialogs = []
         self._account_dialogs = []
+        self._video_dialogs = []
+        self._deals_dialogs = []
+        self._workbench_host = None
+        self.tabs = None
+        self.openrouter_offer = None
         self._privacy_closing = False
         self.client = context.ai_client
         if self.is_private:
@@ -181,6 +201,8 @@ class AIClientDialog(QtWidgets.QDialog):
         self.catalog_attempts = set()
         self.catalog_errors = {}
         self.catalog_active_identity = None
+        self._history_matches = {}
+        self._history_match_index = None
         self.loading = False
         self.consent = False
         saved_size = (context.load_config().get(CONFIG_KEY) or {}).get('chat_font_px', 15)
@@ -195,31 +217,55 @@ class AIClientDialog(QtWidgets.QDialog):
         layout.setSpacing(0)
         self.setObjectName('aiChatWindow')
         apply_chat_style(self)
+        shortcut_host = self
         menu = QtWidgets.QMenuBar(self)
         layout.setMenuBar(menu)
+        self.chat_menu = menu
+        if not self.is_private and not getattr(self, 'is_group', False):
+            self.tabs = QtWidgets.QTabWidget(self)
+            self.tabs.setDocumentMode(True)
+            layout.addWidget(self.tabs)
+            self.tab_pages = {}
+            for key, label in (('chat', '聊天'), ('group', '群聊'), ('video', '视频生成'),
+                               ('deals', '优惠比价'), ('balance', '余额 / 用量')):
+                page = QtWidgets.QWidget(self.tabs)
+                page_layout = QtWidgets.QVBoxLayout(page)
+                page_layout.setContentsMargins(0, 0, 0, 0)
+                page_layout.setSpacing(0)
+                self.tabs.addTab(page, label)
+                self.tab_pages[key] = page
+            shortcut_host = self.tab_pages['chat']
+            layout = shortcut_host.layout()
+            self.tabs.currentChanged.connect(self.activate_workbench_page)
         conversation_menu = menu.addMenu("对话")
+        self.conversation_menu = conversation_menu
         for title, callback, shortcut in (
-            ("新建对话", self.new_conversation, "Ctrl+N"), ("重命名…", self.rename_conversation, ""),
+            ("新建对话", self.new_conversation, "Ctrl+N"), ("搜索对话…", self.focus_history_search, "Ctrl+F"),
+            ("重命名…", self.rename_conversation, ""),
             ("彻底删除本段对话…", self.delete_conversation, ""), ("导出对话文本…", self.export_conversation, ""),
+            ("导出到剪贴板", self.export_to_clipboard, ""),
             ("打开本地记录目录", self.open_history_folder, ""), ("复制最新回答", self.copy_answer, ""),
             ('分支记录…', self.show_branches, ''),
             ('重试最新回答', self.retry_request, 'Ctrl+R'),
         ):
             action = conversation_menu.addAction(title)
-            action.triggered.connect(callback)
+            action.triggered.connect(self.conversation_action(callback))
             if shortcut:
                 action.setShortcut(QtGui.QKeySequence(shortcut))
+                action.setShortcutContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
+                shortcut_host.addAction(action)
         connection_menu = menu.addMenu("连接")
-        connection_menu.addAction("连接设置…", self.connection_settings)
+        connection_menu.addAction("连接设置…", self.conversation_action(self.connection_settings, reveal=False))
         connection_menu.addAction('余额 / 用量…', self.open_balance)
+        connection_menu.addAction('OpenRouter 视频生成…', self.open_video)
         connection_menu.addAction("管理 Gemini 密钥…", self.open_gemini)
-        connection_menu.addAction("刷新模型列表", self.refresh_models)
+        connection_menu.addAction("刷新模型列表", self.conversation_action(self.refresh_models))
         if not self.is_private:
-            conversation_menu.addAction('打开无痕聊天', self.open_private_chat)
+            conversation_menu.addAction('打开无痕聊天', self.conversation_action(self.open_private_chat, reveal=False))
         batch_menu = menu.addMenu('Batch')
         batch_menu.menuAction().setVisible(not self.is_private and not getattr(self,'is_group',False))
-        batch_menu.addAction('检查当前对话的Batch', self.check_batch_requests)
-        batch_menu.addAction('取消当前对话的Batch…', self.cancel_batch_requests)
+        batch_menu.addAction('检查聊天的 Batch', self.conversation_action(self.check_batch_requests, chat_only=True))
+        batch_menu.addAction('取消聊天的 Batch…', self.conversation_action(self.cancel_batch_requests, chat_only=True))
 
         splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal, self)
         self.sidebar = QtWidgets.QWidget(splitter)
@@ -237,14 +283,40 @@ class AIClientDialog(QtWidgets.QDialog):
         self.group_button = QtWidgets.QPushButton('AI 群聊', self.sidebar)
         self.group_button.clicked.connect(self.open_group_chat)
         sidebar_layout.addWidget(self.group_button)
+        self.video_button = QtWidgets.QPushButton('视频生成 · OpenRouter', self.sidebar)
+        self.video_button.clicked.connect(self.open_video)
+        sidebar_layout.addWidget(self.video_button)
+        if self.tabs is not None:
+            self.group_button.hide()
+            self.video_button.hide()
         if not self.is_private:
             self.private_button = QtWidgets.QPushButton('无痕聊天', self.sidebar)
             self.private_button.clicked.connect(self.open_private_chat)
             sidebar_layout.addWidget(self.private_button)
-        self.history_search = QtWidgets.QLineEdit(self.sidebar)
-        self.history_search.setPlaceholderText('搜索对话…')
+        self.history_search = HistorySearchField(self.sidebar)
+        self.history_search.setPlaceholderText('搜索标题或消息…')
+        self.history_search.setToolTip('搜索标题、模型和当前分支的消息。Ctrl+F 聚焦搜索，Enter 打开第一段结果。')
         self.history_search.setClearButtonEnabled(True)
         sidebar_layout.addWidget(self.history_search)
+        self.history_find_bar = QtWidgets.QWidget(self.sidebar)
+        find_layout = QtWidgets.QHBoxLayout(self.history_find_bar)
+        find_layout.setContentsMargins(0, 0, 0, 0)
+        self.history_find_status = WrappedHint(self.history_find_bar)
+        self.history_find_status.setObjectName('muted')
+        self.history_find_status.setWordWrap(True)
+        find_layout.addWidget(self.history_find_status, 1)
+        self.history_newer = QtWidgets.QToolButton(self.history_find_bar)
+        self.history_older = QtWidgets.QToolButton(self.history_find_bar)
+        for button, text, hint, direction in (
+                (self.history_older, '↑', '跳到较早的匹配消息', 1),
+                (self.history_newer, '↓', '跳到较新的匹配消息', -1)):
+            button.setText(text)
+            button.setToolTip(hint)
+            button.setAccessibleName(hint)
+            button.clicked.connect(lambda _checked=False, step=direction: self.step_history_match(step))
+            find_layout.addWidget(button)
+        self.history_find_bar.hide()
+        sidebar_layout.addWidget(self.history_find_bar)
         self.history = QtWidgets.QListWidget(self.sidebar)
         self.history.setObjectName('chatHistory')
         self.history.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -300,6 +372,8 @@ class AIClientDialog(QtWidgets.QDialog):
         self.balance_button.setText('余额 / 用量')
         self.balance_button.clicked.connect(self.open_balance)
         title_row.addWidget(self.balance_button)
+        if self.tabs is not None:
+            self.balance_button.hide()
         header_layout.addLayout(title_row)
         selectors = QtWidgets.QHBoxLayout()
         self.provider = QtWidgets.QComboBox(right)
@@ -316,6 +390,7 @@ class AIClientDialog(QtWidgets.QDialog):
         self.options_button = QtWidgets.QToolButton(right)
         self.options_button.setText("参数 / 联网")
         self.options_button.setCheckable(True)
+        self.options_button.setToolTip('参数自动保存。新建会话沿用当前参数。')
         selectors.addWidget(self.provider)
         selectors.addWidget(self.model, 1)
         selectors.addWidget(self.refresh_button)
@@ -323,14 +398,20 @@ class AIClientDialog(QtWidgets.QDialog):
         header_layout.addLayout(selectors)
         right_layout.addWidget(self.header)
         if self.is_private:
-            private_note = QtWidgets.QLabel('无痕：聊天、草稿和图片仅在内存中，不写本机聊天文件；关闭窗口后清除。内容仍会发送至所选服务商，手动复制也可能留下外部记录。', right)
+            private_note = WrappedHint('无痕：聊天、草稿和图片仅在内存中，关闭窗口后清除。内容仍会发送至所选服务商，手动导出或复制可能留下外部副本。', right)
             private_note.setWordWrap(True)
             private_note.setContentsMargins(18,8,18,8)
             right_layout.addWidget(private_note)
-        self.catalog_hint = QtWidgets.QLabel(right)
+        self.catalog_hint = WrappedHint(right)
         self.catalog_hint.setWordWrap(True)
         self.catalog_hint.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         header_layout.addWidget(self.catalog_hint)
+        self.offer_hint = WrappedHint(self.header)
+        self.offer_hint.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        self.offer_hint.setWordWrap(True)
+        self.offer_hint.setObjectName('muted')
+        header_layout.addWidget(self.offer_hint)
+        self.offer_hint.hide()
         self.options_panel = OptionsGrid(right)
         self.system = QtWidgets.QPlainTextEdit(self.options_panel)
         self.system.setMinimumHeight(56)
@@ -338,10 +419,10 @@ class AIClientDialog(QtWidgets.QDialog):
         self.system.setPlaceholderText("可选：给模型的固定要求；留空使用模型默认行为")
         self.options_panel.add_field('系统提示',self.system,wide=True,top=True)
         self.rounds = QtWidgets.QSpinBox(self.options_panel)
-        self.rounds.setRange(0, 50)
+        self.rounds.setRange(0, MAX_CONTEXT_ROUNDS)
         self.rounds.setSuffix(" 轮")
         self.rounds.setSpecialValueText('不带历史')
-        self.rounds.setToolTip('只发送最近的成功对话；0表示仅发送当前消息和系统提示。旧记录仍保留。')
+        self.rounds.setToolTip(f'最多携带最近 {MAX_CONTEXT_ROUNDS} 轮成功对话，仍受请求文字上限约束。设为 0 时只发送当前消息和系统提示。')
         self.maximum = QtWidgets.QSpinBox(self.options_panel)
         self.maximum.setRange(128, 128000)
         self.maximum.setSingleStep(512)
@@ -383,7 +464,7 @@ class AIClientDialog(QtWidgets.QDialog):
         self.economy_button.setToolTip('改为最近5轮、最多16000文字字符、不携带历史图片。保留所选模型、输出上限、思考和联网设置。')
         self.economy_button.clicked.connect(self.apply_economy_context)
         economy_row.layout().addWidget(self.economy_button)
-        economy_note = QtWidgets.QLabel('减少历史可降低发送量，也会减少模型能记住的细节。',self.options_panel)
+        economy_note = WrappedHint('减少历史可降低发送量，也会减少模型能记住的细节。',self.options_panel)
         economy_note.setWordWrap(True)
         economy_row.layout().addWidget(economy_note,1)
         self.options_panel.add_field('用量控制',economy_row,wide=True)
@@ -410,12 +491,12 @@ class AIClientDialog(QtWidgets.QDialog):
         self.options_scroll.setWidget(self.options_panel)
         self.options_panel.bind_viewport(self.options_scroll.viewport())
         self.options_scroll.hide()
-        self.options_button.clicked.connect(lambda: self.options_scroll.setVisible(not self.options_scroll.isVisible()))
+        self.options_button.toggled.connect(self.options_scroll.setVisible)
         right_layout.addWidget(self.options_scroll)
-        hint = QtWidgets.QLabel("聊天记录保存在本机；点击发送会把上下文和图片发给所选云服务。图片会保存静态副本（长边不超过2048），原文件不变。", right)
+        hint = WrappedHint("聊天记录保存在本机；点击发送会把上下文和图片发给所选云服务。图片会保存静态副本（长边不超过2048），原文件不变。", right)
         hint.setWordWrap(True)
         self.options_panel.add_field('数据说明',hint,wide=True)
-        self.billing_hint = QtWidgets.QLabel("", right)
+        self.billing_hint = WrappedHint("", right)
         self.billing_hint.setWordWrap(True)
         self.options_panel.add_field('',self.billing_hint,wide=True)
         self.transcript = Transcript(right)
@@ -450,7 +531,7 @@ class AIClientDialog(QtWidgets.QDialog):
         self.input.setPlaceholderText("写下你的问题…  可粘贴或拖入图片")
         self.input.setFixedHeight(80)
         composer_layout.addWidget(self.input)
-        self.request_hint = QtWidgets.QLabel(self.composer)
+        self.request_hint = WrappedHint(self.composer)
         self.request_hint.setObjectName('muted')
         self.request_hint.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.request_hint.setWordWrap(True)
@@ -482,7 +563,7 @@ class AIClientDialog(QtWidgets.QDialog):
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         layout.addWidget(splitter, 1)
-        self.status = QtWidgets.QLabel(self)
+        self.status = WrappedHint(self)
         self.status.setObjectName('chatStatus')
         self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
@@ -501,14 +582,22 @@ class AIClientDialog(QtWidgets.QDialog):
         self.preview_timer.setSingleShot(True)
         self.preview_timer.setInterval(200)
         self.preview_timer.timeout.connect(self.update_request_hint)
+        self.history_search_timer = QtCore.QTimer(self)
+        self.history_search_timer.setSingleShot(True)
+        self.history_search_timer.setInterval(150)
+        self.history_search_timer.timeout.connect(self.filter_history)
         self.font_size.valueChanged.connect(self.font_size_changed)
         for text, shortcut, delta in (('放大聊天文字', 'Ctrl++', 1), ('缩小聊天文字', 'Ctrl+-', -1)):
             action = QtGui.QAction(text, self)
             action.setShortcut(QtGui.QKeySequence(shortcut))
+            action.setShortcutContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
             action.triggered.connect(lambda _checked=False, step=delta: self.font_size.stepBy(step))
-            self.addAction(action)
+            shortcut_host.addAction(action)
         self.history.currentItemChanged.connect(self.select_conversation)
-        self.history_search.textChanged.connect(self.filter_history)
+        self.history.itemClicked.connect(self.open_history_match)
+        self.history.itemActivated.connect(self.open_history_match)
+        self.history_search.textChanged.connect(self.queue_history_search)
+        self.history_search.returnPressed.connect(self.first_history_match)
         self.provider.currentIndexChanged.connect(self.provider_changed)
         self.model.currentTextChanged.connect(self.schedule_draft)
         self.input.textChanged.connect(self.schedule_draft)
@@ -538,10 +627,13 @@ class AIClientDialog(QtWidgets.QDialog):
         self.catalog_timer = QtCore.QTimer(self)
         self.catalog_timer.setSingleShot(True)
         self.catalog_timer.timeout.connect(self.ensure_openai_catalog)
+        self._loaded_controls = self.control_snapshot()
         existing = store.conversations()
         self.reload_history(existing[0]["id"] if existing else None)
         if not existing:
             self.new_conversation()
+        self.options_button.setChecked(self.preferences.values.get('show_parameters') is True)
+        self.options_button.toggled.connect(self.save_panel_layout)
         self.set_busy(False)
         self.request_mode_changed()
         self.status.setText("离线模式：可以查看历史，不能请求模型。" if is_offline() else "从“连接 → 连接设置”添加服务密钥，再刷新并选择模型。")
@@ -572,11 +664,61 @@ class AIClientDialog(QtWidgets.QDialog):
         dialog.show()
         return dialog
 
+    def conversation_action(self, callback, *, reveal=True, chat_only=False):
+        if self.tabs is None:
+            return callback
+
+        def run(_checked=False):
+            if not chat_only and self.tabs.currentWidget() is self.tab_pages['group'] and self._group_dialogs:
+                return getattr(self._group_dialogs[0], callback.__name__)()
+            if reveal:
+                self.tabs.setCurrentWidget(self.tab_pages['chat'])
+            return callback()
+
+        return run
+
+    def update_workbench_menu(self, page):
+        if page is self.tab_pages['group']:
+            self.conversation_menu.setTitle('群聊对话')
+        elif page is self.tab_pages['chat']:
+            self.conversation_menu.setTitle('对话')
+        else:
+            self.conversation_menu.setTitle('聊天对话')
+
+    def activate_workbench_page(self, index):
+        page = self.tabs.widget(index)
+        self.update_workbench_menu(page)
+        actions = {'group': self.open_group_chat, 'video': self.open_video,
+                   'deals': self.open_deals, 'balance': self.open_balance}
+        for key, callback in actions.items():
+            if self.tab_pages[key] is page:
+                callback()
+                break
+
+    def show_in_workbench(self, name, dialog):
+        if self.tabs is None:
+            dialog.show()
+            dialog.raise_()
+            dialog.activateWindow()
+            return dialog
+        page = self.tab_pages[name]
+        if dialog.parentWidget() is not page:
+            dialog.setParent(page, QtCore.Qt.WindowType.Widget)
+            dialog._workbench_host = self
+            dialog.setMinimumSize(0, 0)
+            page.layout().addWidget(dialog)
+            if hasattr(dialog, 'close_button'):
+                dialog.close_button.hide()
+        with QtCore.QSignalBlocker(self.tabs):
+            self.tabs.setCurrentWidget(page)
+        self.update_workbench_menu(page)
+        dialog.show()
+        return dialog
+
     @safe_ui
     def open_group_chat(self, _checked=False):
         if self._group_dialogs:
-            dialog=self._group_dialogs[0]
-            dialog.show();dialog.raise_();dialog.activateWindow();return dialog
+            return self.show_in_workbench('group', self._group_dialogs[0])
         from .group_ui import GroupChatDialog
         if self.is_private:
             from .private_store import PrivateChatStore
@@ -587,25 +729,130 @@ class AIClientDialog(QtWidgets.QDialog):
         dialog=GroupChatDialog(self.context,store,self)
         self._group_dialogs.append(dialog)
         dialog.destroyed.connect(lambda *_args,child=dialog:self._group_dialogs.remove(child) if child in self._group_dialogs else None)
-        dialog.show();return dialog
+        if self.tabs is not None:
+            dialog.video_button.hide()
+            dialog.balance_button.hide()
+            dialog.chat_menu.hide()
+        return self.show_in_workbench('group', dialog)
 
     @safe_ui
     def open_balance(self, _checked=False):
+        if self._workbench_host is not None:
+            return self._workbench_host.open_balance()
         from .balance_ui import BalanceDialog
         existing=next((window for window in self._account_dialogs if not window._closing),None)
         if existing is not None:
-            existing.show();existing.raise_();existing.activateWindow();return existing
+            return self.show_in_workbench('balance', existing)
         root=self
         while isinstance(root.parent(),AIClientDialog):root=root.parent()
         dialog=BalanceDialog(self.context,self.client)
         for owner in ({self,root}):
             owner._account_dialogs.append(dialog)
             dialog.destroyed.connect(lambda *_args,owner=owner,child=dialog:owner._account_dialogs.remove(child) if child in owner._account_dialogs else None)
-        dialog.show();return dialog
+        return self.show_in_workbench('balance', dialog)
+
+    @safe_ui
+    def open_video(self, _checked=False):
+        if self._workbench_host is not None:
+            return self._workbench_host.open_video()
+        from .video_service import VideoJobs
+        from .video_ui import VideoDialog
+        root=self
+        while isinstance(root.parent(),AIClientDialog):root=root.parent()
+        owner=self if self.is_private else root
+        existing=next((window for window in owner._video_dialogs if window.is_private==self.is_private and not window._closing),None)
+        if existing is not None:
+            return owner.show_in_workbench('video', existing)
+        if self.is_private:
+            from .private_store import PrivateChatStore
+            store=PrivateChatStore()
+        else:
+            from .store import ChatStore
+            store=ChatStore(root.store.root / 'VideoJobs')
+        dialog=VideoDialog(self.context,VideoJobs(store))
+        for target in {owner,root}:
+            target._video_dialogs.append(dialog)
+            dialog.destroyed.connect(lambda *_args,target=target,child=dialog:target._video_dialogs.remove(child) if child in target._video_dialogs else None)
+        return owner.show_in_workbench('video', dialog)
+
+    @safe_ui
+    def open_deals(self):
+        from .deals_ui import DealsDialog
+        dialog = next((page for page in self._deals_dialogs if not page.closing), None)
+        if dialog is None:
+            dialog = DealsDialog(self)
+            self._deals_dialogs.append(dialog)
+            dialog.destroyed.connect(lambda *_args, page=dialog: self._deals_dialogs.remove(page) if page in self._deals_dialogs else None)
+            self.show_in_workbench('deals', dialog)
+            if not is_offline():
+                dialog.refresh_catalog()
+            return dialog
+        return self.show_in_workbench('deals', dialog)
+
+    @safe_ui
+    def apply_openrouter_choice(self, row, quote):
+        from model.OpenRouterCatalog import PRICE_FIELDS, priced_route
+
+        model = validate_model('openrouter', row['id'])
+        if quote is not None:
+            offer = {'model': model, 'tag': quote['tag'],
+                     'pricing': {field: str(quote['pricing'][field]) for field in PRICE_FIELDS
+                                 if quote['pricing'][field] is not None}}
+            priced_route(model, offer)
+        else:
+            offer = None
+        changes = []
+        paid = self.free_only.isChecked() and not row['free']
+        foreign = self.foreign_only.isChecked() and not self.client.filter_models(
+            'openrouter', [row], free_only=False, foreign_only=True)
+        if paid:
+            changes.append('允许本会话使用付费 OpenRouter 模型')
+        if foreign:
+            changes.append('关闭本会话的国外厂商筛选')
+        if changes:
+            answer = QtWidgets.QMessageBox.question(self, '应用 OpenRouter 模型',
+                model + '\n\n' + '\n'.join(changes) + '\n\n选用后请在聊天页发送。',
+                QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+                QtWidgets.QMessageBox.StandardButton.No)
+            if answer != QtWidgets.QMessageBox.StandardButton.Yes:
+                self.status.setText('保留当前会话的模型和筛选设置。')
+                return False
+        self.provider.setCurrentIndex(self.provider.findData('openrouter'))
+        if paid:
+            self.free_only.setChecked(False)
+        if foreign:
+            self.foreign_only.setChecked(False)
+        self.fill_models(model)
+        self.openrouter_offer = offer
+        self.update_offer_hint()
+        self.save_draft()
+        if self.tabs is not None:
+            self.tabs.setCurrentWidget(self.tab_pages['chat'])
+        self.status.setText('已选用 ' + model + '，发送框已保留。')
+        self.input.setFocus()
+        return True
+
+    def active_offer(self):
+        offer = self.openrouter_offer
+        if isinstance(offer, dict) and self.provider.currentData() == 'openrouter' and offer.get('model') == self.model_id():
+            return offer
+        return None
+
+    def update_offer_hint(self):
+        offer = self.active_offer()
+        if offer is None:
+            self.offer_hint.hide()
+            return
+        from model.OpenRouterCatalog import dollars, rate
+        prices = offer.get('pricing') or {}
+        prompt, completion = rate(prices.get('prompt')), rate(prices.get('completion'))
+        self.offer_hint.setText(f"限定供应商 {offer['tag']} · 输入上限 {dollars(None if prompt is None else prompt * 1_000_000)}/百万 · 输出上限 {dollars(None if completion is None else completion * 1_000_000)}/百万")
+        self.offer_hint.show()
+
 
     def child_chat_windows(self):
         result=[]
-        for child in [*self._private_dialogs,*self._group_dialogs,*self._account_dialogs]:
+        for child in [*self._private_dialogs,*self._group_dialogs,*self._account_dialogs,*self._video_dialogs,*self._deals_dialogs]:
             result.append(child);result.extend(child.child_chat_windows())
         return result
 
@@ -667,7 +914,7 @@ class AIClientDialog(QtWidgets.QDialog):
         dialog.setWindowTitle('编辑我的消息')
         dialog.resize(720, 500)
         layout = QtWidgets.QVBoxLayout(dialog)
-        note = QtWidgets.QLabel('修改并重新发送会创建新分支；原问题、原回答和后续对话都保留。', dialog)
+        note = WrappedHint('修改并重新发送会创建新分支；原问题、原回答和后续对话都保留。', dialog)
         note.setWordWrap(True)
         layout.addWidget(note)
         editor = QtWidgets.QPlainTextEdit(dialog)
@@ -678,15 +925,15 @@ class AIClientDialog(QtWidgets.QDialog):
         editor.setPlainText(row['text'])
         layout.addWidget(editor, 1)
         if row['images']:
-            attachments = QtWidgets.QLabel('沿用本条消息的图片：' + '、'.join(image['name'] for image in row['images']), dialog)
+            attachments = WrappedHint('沿用本条消息的图片：' + '、'.join(image['name'] for image in row['images']), dialog)
             attachments.setTextFormat(QtCore.Qt.TextFormat.PlainText)
             attachments.setWordWrap(True)
             layout.addWidget(attachments)
-        identity = QtWidgets.QLabel('本次使用：' + PROVIDERS.get(self.provider.currentData(), '') + ' / ' + self.model_id(), dialog)
+        identity = WrappedHint('本次使用：' + PROVIDERS.get(self.provider.currentData(), '') + ' / ' + self.model_id(), dialog)
         identity.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         identity.setWordWrap(True)
         layout.addWidget(identity)
-        error_label = QtWidgets.QLabel(dialog)
+        error_label = WrappedHint(dialog)
         error_label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         error_label.setWordWrap(True)
         layout.addWidget(error_label)
@@ -731,6 +978,8 @@ class AIClientDialog(QtWidgets.QDialog):
         self.store.select_branch(self.current_id, branch_id)
         self._displayed_conversation = None
         self.render_transcript()
+        if self.history_search.text().strip():
+            self.filter_history()
         self.update_request_hint()
         self.status.setText('已切换分支；后续请求只携带当前分支的上下文。')
 
@@ -740,7 +989,7 @@ class AIClientDialog(QtWidgets.QDialog):
         dialog.setWindowTitle('分支记录 · 选择一条历史继续')
         dialog.resize(820, 560)
         layout = QtWidgets.QVBoxLayout(dialog)
-        note = QtWidgets.QLabel('重新生成会保留原分支。选择一个节点，可切换到该分支及其最近的后续对话；切换不会请求模型。', dialog)
+        note = WrappedHint('重新生成会保留原分支。选择一个节点，可切换到该分支及其最近的后续对话；切换不会请求模型。', dialog)
         note.setWordWrap(True)
         layout.addWidget(note)
         tree = QtWidgets.QTreeWidget(dialog)
@@ -813,7 +1062,8 @@ class AIClientDialog(QtWidgets.QDialog):
                 "temperature": self.temperature.value() if self.temperature_enabled.isChecked() else None,
                 "free_only": self.free_only.isChecked(), "foreign_only": self.foreign_only.isChecked(),
                 "cf_free_only": self.cf_free_only.isChecked(), "stream": self.streaming.isChecked(),
-                "render_markdown": self.markdown.isChecked(), **self.advanced.values()}
+                "render_markdown": self.markdown.isChecked(), "openrouter_offer": self.active_offer(),
+                **self.advanced.values()}
 
     def selected_model_row(self):
         return next((row for row in self.catalogs.get(self.provider.currentData(),[])
@@ -822,7 +1072,10 @@ class AIClientDialog(QtWidgets.QDialog):
     @safe_ui
     def capability_changed(self, *_args):
         if self.loading: return
+        if self.active_offer() is None:
+            self.openrouter_offer = None
         self.sync_capabilities()
+        self.update_offer_hint()
         self.schedule_draft()
 
     def sync_capabilities(self):
@@ -854,8 +1107,7 @@ class AIClientDialog(QtWidgets.QDialog):
         return self.model.currentText().strip()
 
     def connection_snapshot(self):
-        config = self.context.load_config()
-        return {key: config[key] for key in (KEYS_CONFIG_KEY, CONFIG_KEY) if key in config}
+        return request_provider_config(self.context)
 
     @safe_ui
     def open_gemini(self, _checked=False):
@@ -883,11 +1135,47 @@ class AIClientDialog(QtWidgets.QDialog):
     @safe_ui
     def new_conversation(self, _checked=False):
         self.save_draft()
+        self.history_search.clear()
+        provider, model = self.new_conversation_selection()
+        identifier = self.store.create(provider, model, self.new_conversation_options())
+        self.reload_history(identifier)
+
+    def new_conversation_selection(self):
+        provider, model = self.provider.currentData(), self.model_id()
+        if self.current_id is None:
+            saved_provider = self.preferences.values.get('provider')
+            saved_model = self.preferences.values.get('model')
+            if isinstance(saved_provider, str) and saved_provider in PROVIDERS:
+                return saved_provider, saved_model if isinstance(saved_model, str) else ''
+        return provider, model
+
+    def new_conversation_options(self):
         config = self.context.load_config().get(CONFIG_KEY) or {}
         options = default_options()
         options.update({key: config[key] for key in ("free_only", "foreign_only", "cf_free_only") if key in config})
-        identifier = self.store.create(self.provider.currentData(), self.model_id(), options)
-        self.reload_history(identifier)
+        if self.current_id is None:
+            saved = self.preferences.values.get('controls')
+            if isinstance(saved, dict):
+                options.update({key: saved[key] for key in self.control_keys() if key in saved})
+        else:
+            options.update(self.current_controls())
+            options['openrouter_offer'] = copy.deepcopy(self.active_offer())
+        return options
+
+    @staticmethod
+    def control_keys():
+        return (default_options().keys() - {'system'}) | {'stream'}
+
+    def current_controls(self):
+        options = self.options()
+        return {key: options[key] for key in self.control_keys()}
+
+    def control_snapshot(self):
+        return self.provider.currentData(), self.model_id(), self.current_controls()
+
+    @safe_ui
+    def save_panel_layout(self, show_parameters):
+        self.preferences.save(show_parameters=show_parameters)
 
     @safe_ui
     def select_conversation(self, item, _previous=None):
@@ -895,6 +1183,8 @@ class AIClientDialog(QtWidgets.QDialog):
             return
         self.save_draft()
         self.draft_timer.stop()
+        self.transcript.clear_search_match()
+        self._history_match_index = None
         self.loading = True
         try:
             self.current_id = item.data(QtCore.Qt.ItemDataRole.UserRole)
@@ -902,6 +1192,7 @@ class AIClientDialog(QtWidgets.QDialog):
             index = self.provider.findData(row["provider"])
             self.provider.setCurrentIndex(max(0, index))
             options = {**default_options(), **row["options"]}
+            self.openrouter_offer = options.get('openrouter_offer')
             self.conversation_options_loaded(options)
             self.system.setPlainText(options["system"])
             self.rounds.setValue(options["rounds"])
@@ -923,8 +1214,10 @@ class AIClientDialog(QtWidgets.QDialog):
             self.pending_images = row["images"]
             self.render_attachments()
             self.render_transcript()
+            self._loaded_controls = self.control_snapshot()
         finally:
             self.loading = False
+        self.update_history_find()
         self.catalog_timer.start(0)
         self.update_request_hint()
 
@@ -932,7 +1225,7 @@ class AIClientDialog(QtWidgets.QDialog):
         pass
 
     def schedule_draft(self, *_args):
-        if not self.loading and self.current_id:
+        if not self.loading:
             self.draft_timer.start()
             self.preview_timer.start()
 
@@ -944,8 +1237,11 @@ class AIClientDialog(QtWidgets.QDialog):
 
     @safe_ui
     def save_draft(self, *_args):
-        if not self.loading and self.current_id:
-            self.draft_timer.stop()
+        if self.loading:
+            return
+        self.draft_timer.stop()
+        controls = self.control_snapshot() if self.preferences.file is not None else None
+        if self.current_id:
             self.store.update(self.current_id, provider=self.provider.currentData(), model=self.model_id(),
                               options=self.options(), draft=self.input.toPlainText(), images=self.pending_images)
             # Refresh this item's provider label in place; do not reset scroll,
@@ -958,10 +1254,19 @@ class AIClientDialog(QtWidgets.QDialog):
                                  ' · '+PROVIDERS.get(row['provider'],row['provider']))
                     item.setToolTip(row['title']+'\n'+row['model'])
                     break
+        if controls is not None and controls != self._loaded_controls:
+            provider, model, values = controls
+            try:
+                model = validate_model(provider, model)
+            except ValueError:
+                model = ''
+            self.preferences.save(provider=provider, model=model, controls=values)
+            self._loaded_controls = controls
 
     @safe_ui
     def provider_changed(self, *_args):
         if not self.loading:
+            self.openrouter_offer = None
             self.fill_models("")
             self.schedule_draft()
             self.catalog_timer.start(0)
@@ -1013,6 +1318,7 @@ class AIClientDialog(QtWidgets.QDialog):
         self.model.lineEdit().setCursorPosition(0)
         self.model.setToolTip(self.model_id() + '\n切换仅影响下一条请求；已有对话内容保留，不能用模型自我介绍判断真实模型。')
         self.sync_capabilities()
+        self.update_offer_hint()
 
     @safe_ui
     def refresh_models(self, _checked=False):
@@ -1403,11 +1709,86 @@ class AIClientDialog(QtWidgets.QDialog):
     def update_jump_button(self, *_args):
         self.jump_button.setVisible(not self.transcript.near_bottom())
 
-    def filter_history(self, *_args):
-        query = self.history_search.text().strip().casefold()
+    def focus_history_search(self):
+        self.sidebar.show()
+        self.history_search.setFocus()
+        self.history_search.selectAll()
+
+    def queue_history_search(self, text):
+        if not text.strip():
+            self.filter_history()
+            return
+        self.history_find_bar.show()
+        self.history_find_status.setText('正在搜索…')
+        self.history_newer.setEnabled(False)
+        self.history_older.setEnabled(False)
+        self.history_search_timer.start()
+
+    @safe_ui
+    def filter_history(self):
+        self.history_search_timer.stop()
+        query = self.history_search.text().strip()
+        self.transcript.clear_search_match()
+        self._history_match_index = None
+        self._history_matches.clear()
+        if query:
+            self._history_matches = self.store.search_messages(query)
+        folded = query.casefold()
         for index in range(self.history.count()):
             item = self.history.item(index)
-            item.setHidden(bool(query) and query not in (item.text() + item.toolTip()).casefold())
+            identifier = item.data(QtCore.Qt.ItemDataRole.UserRole)
+            matches_metadata = folded in (item.text() + item.toolTip()).casefold()
+            item.setHidden(not matches_metadata and identifier not in self._history_matches)
+        self.update_history_find()
+
+    def update_history_find(self):
+        active = bool(self.history_search.text().strip())
+        self.history_find_bar.setVisible(active)
+        if not active or self.history_search_timer.isActive():
+            return
+        visible = sum(not self.history.item(index).isHidden() for index in range(self.history.count()))
+        hits = self._history_matches.get(self.current_id, ())
+        position = self._history_match_index
+        text = f'{visible} 段对话' if visible else '没有匹配的对话'
+        if hits:
+            result = str(len(hits)) if position is None else f'{position + 1}/{len(hits)}'
+            text += f' · {result} 条消息'
+        self.history_find_status.setText(text)
+        self.history_newer.setEnabled(bool(hits) and (position is None or position > 0))
+        self.history_older.setEnabled(bool(hits) and (position is None or position < len(hits) - 1))
+
+    def first_history_match(self):
+        if not self.history_search.text().strip():
+            return
+        if self.history_search_timer.isActive():
+            self.filter_history()
+        for index in range(self.history.count()):
+            item = self.history.item(index)
+            if not item.isHidden():
+                self.history.setCurrentItem(item)
+                self.history.scrollToItem(item)
+                self.open_history_match(item)
+                break
+
+    def open_history_match(self, item):
+        if (self.history_search_timer.isActive()
+                or item.data(QtCore.Qt.ItemDataRole.UserRole) != self.current_id):
+            return
+        self._history_match_index = None
+        self.step_history_match(0)
+
+    def step_history_match(self, direction):
+        hits = self._history_matches.get(self.current_id, ())
+        if not hits or self.history_search_timer.isActive():
+            return
+        position = self._history_match_index
+        if position is None:
+            position = 0 if direction >= 0 else len(hits) - 1
+        else:
+            position = max(0, min(len(hits) - 1, position + direction))
+        self._history_match_index = position
+        self.transcript.reveal_search_match(hits[position], self.history_search.text().strip())
+        self.update_history_find()
 
     @safe_ui
     def open_attachment(self, url):
@@ -1433,13 +1814,14 @@ class AIClientDialog(QtWidgets.QDialog):
     def connection_settings(self, _checked=False):
         snapshot = self.context.load_config()
         dialog = QtWidgets.QDialog(self)
-        dialog.setWindowTitle("AI 连接设置")
+        dialog.setWindowTitle("AI 模型试用台设置")
         dialog.resize(780, 540)
         layout = QtWidgets.QVBoxLayout(dialog)
         page = ClientSettingsPage(self.context, dialog)
+        page.service.setCurrentIndex(max(0, page.service.findData(self.provider.currentData())))
         layout.addWidget(page.widget)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Save | QtWidgets.QDialogButtonBox.StandardButton.Cancel, dialog)
-        error_label = QtWidgets.QLabel(dialog)
+        error_label = WrappedHint(dialog)
         error_label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         error_label.setWordWrap(True)
         layout.addWidget(error_label)
@@ -1448,7 +1830,7 @@ class AIClientDialog(QtWidgets.QDialog):
                 import copy
                 config = copy.deepcopy(snapshot)
                 page.update_config(config)
-                updates = {key: config[key] for key in (KEYS_CONFIG_KEY, CONFIG_KEY) if key in config and config.get(key) != snapshot.get(key)}
+                updates = {CONFIG_KEY: config[CONFIG_KEY]} if config.get(CONFIG_KEY) != snapshot.get(CONFIG_KEY) else {}
                 if updates and not self.context.patch_config(updates, expected=snapshot):
                     raise ValueError("连接配置未保存，请重新打开设置。")
                 dialog.accept()
@@ -1458,7 +1840,7 @@ class AIClientDialog(QtWidgets.QDialog):
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
         if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
-            self.status.setText("连接设置已保存；Gemini 原有密钥未改动。刷新模型即可测试。")
+            self.status.setText("试用台设置已保存；服务密钥由主程序管理。")
             self.settings_changed()
 
     @safe_ui
@@ -1500,6 +1882,8 @@ class AIClientDialog(QtWidgets.QDialog):
         self.preview_timer.stop()
         self.loading = True
         self.current_id = None
+        self.openrouter_offer = None
+        self.update_offer_hint()
         self.pending_images = []
         self.input.clear()
         self.render_attachments()
@@ -1513,13 +1897,26 @@ class AIClientDialog(QtWidgets.QDialog):
 
     @safe_ui
     def export_conversation(self, _checked=False):
-        if self.is_private:
-            self.status.setText('无痕聊天不导出本机记录。手动复制到其他应用会留下外部副本。')
+        identifier = self.current_id
+        if not identifier:
+            self.status.setText('请先选择要导出的对话。')
             return
-        filename, _ = QtWidgets.QFileDialog.getSaveFileName(self, "导出对话（不含密钥）", "对话.txt", "文本 (*.txt)")
+        title = "导出无痕对话（会留下 TXT 文件）" if self.is_private else "导出对话（不含密钥）"
+        filename, _ = QtWidgets.QFileDialog.getSaveFileName(self, title, "对话.txt", "文本 (*.txt)")
         if filename:
-            data_file(Path(filename)).write_text(self.store.export_text(self.current_id), encoding="utf-8")
+            data_file(Path(filename)).write_text(self.store.export_text(identifier), encoding="utf-8")
             self.status.setText("对话已导出：" + filename)
+
+    @safe_ui
+    def export_to_clipboard(self, _checked=False):
+        if not self.current_id:
+            self.status.setText('请先选择要导出的对话。')
+            return
+        set_internal_clipboard_text(self.store.export_text(self.current_id))
+        message = '当前分支的对话已复制到剪贴板。'
+        if self.is_private:
+            message += '关闭窗口后，系统剪贴板可能保留这份文本。'
+        self.status.setText(message)
 
     @safe_ui
     def copy_answer(self, _checked=False):
@@ -1552,7 +1949,8 @@ class AIClientDialog(QtWidgets.QDialog):
             self.history.setCurrentItem(item)
         menu = QtWidgets.QMenu(self.history)
         for title, callback in (("新建对话", self.new_conversation), ("重命名…", self.rename_conversation),
-                                ("导出文本…", self.export_conversation), ("彻底删除…", self.delete_conversation)):
+                                ("导出文本…", self.export_conversation), ("导出到剪贴板", self.export_to_clipboard),
+                                ("彻底删除…", self.delete_conversation)):
             menu.addAction(title, callback)
         menu.exec(self.history.mapToGlobal(position))
 
@@ -1560,7 +1958,10 @@ class AIClientDialog(QtWidgets.QDialog):
         self.catalog_timer.stop()
         self.preview_timer.stop()
         self.draft_timer.stop()
+        self.history_search.clear()
         for dialog in list(self._account_dialogs):dialog.close()
+        for dialog in list(self._video_dialogs):dialog.close()
+        for dialog in list(self._deals_dialogs):dialog.close()
         if self.is_private:
             self._privacy_closing = True
             if self.handle:
@@ -1574,4 +1975,6 @@ class AIClientDialog(QtWidgets.QDialog):
             self.save_draft()
             for dialog in [*self._private_dialogs,*self._group_dialogs]:
                 dialog.close()
+            if self.tabs is not None:
+                self.tabs.setCurrentIndex(0)
         event.accept()

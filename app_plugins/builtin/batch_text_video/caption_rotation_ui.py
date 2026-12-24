@@ -2,6 +2,7 @@
 import copy
 from uuid import uuid4
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from . import caption_rotation as rotation
 
 
@@ -29,7 +30,7 @@ class StyleDialog(QtWidgets.QDialog):
         self.editor.pages.show_widget(self.editor.caption_properties.preset_actions)
         self.editor.edited.connect(self.edit)
         row.addWidget(self.editor, 1)
-        self.note=QtWidgets.QLabel();self.note.setWordWrap(True);layout.addWidget(self.note)
+        self.note=WrappedHint();self.note.setWordWrap(True);layout.addWidget(self.note)
         buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Save|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Save).setText('保存')
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Cancel).setText('取消')

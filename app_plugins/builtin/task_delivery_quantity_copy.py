@@ -1,6 +1,7 @@
 """Read-only, source-ordered one-day grids with spreadsheet-safe TSV copy."""
 import csv,io
 from qt_compat import QtCore,QtGui,QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.ClipboardHelper import set_internal_clipboard_text
 from model.GoogleSheetsHelper import column_to_letter
 
@@ -49,7 +50,7 @@ class DailyQuantityCopyPanel(QtWidgets.QWidget):
         bar.addWidget(QtWidgets.QLabel('统计分页'));bar.addWidget(self.sheet,1)
         copy=QtWidgets.QPushButton('复制本分页数量');copy.clicked.connect(lambda:self.table.copy_selection(numbers=True));bar.addWidget(copy)
         layout.addLayout(bar)
-        self.note=QtWidgets.QLabel('暂无缓存，请点击上方“保存并刷新数量”生成所选日期填写表。');self.note.setWordWrap(True);layout.addWidget(self.note)
+        self.note=WrappedHint('暂无缓存，请点击上方“保存并刷新数量”生成所选日期填写表。');self.note.setWordWrap(True);layout.addWidget(self.note)
         self.table=CopyGrid(0,6);self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectItems)

@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.node_workflow.code_node import port_specs, signature
 from model.node_workflow.lex import describe, describe_nodes, KIND
 from model.node_workflow.graph import execution_mode
@@ -164,7 +165,7 @@ class LexStudio(QtWidgets.QDialog):
 
     def _unavailable(self, parent, message):
         self.web=None
-        label=QtWidgets.QLabel(message)
+        label=WrappedHint(message)
         label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         label.setWordWrap(True)
         parent.addWidget(label)

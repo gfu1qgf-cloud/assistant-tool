@@ -13,7 +13,7 @@ from model.AIProviderKeys import (KEYS_CONFIG_KEY, key_pool, provider_key_identi
                                  read_provider_key)
 from model.SensitiveData import redact_sensitive_text
 from .client import APIError, BatchClient
-from .prompts import safe_id
+from .prompts import generation_prompt, safe_id
 from .store import Store, summary
 from .completion import completion_target
 from . import safety_repair
@@ -81,7 +81,7 @@ def batch_lines(job, attempt):
     for item in job['items']:
         if item['id'] not in selected:
             continue
-        body = {'model': spec['model'], 'prompt': item['prompt'], 'n': 1,
+        body = {'model': spec['model'], 'prompt': generation_prompt(spec['prompt'], item['prompt']), 'n': 1,
                 'quality': spec['quality'], 'size': spec['size'], 'output_format': 'png'}
         if job['references']:
             if len(attempt['reference_ids']) != len(job['references']):
@@ -337,7 +337,7 @@ def _run_operation(store, payload, context):
     elif action == 'complete':
         targets = payload.get('targets')
         if not isinstance(targets, list) or not targets:
-            raise ValueError('没有确认要补全的Batch批次。')
+            raise ValueError('没有确认要重试的失败任务。')
         confirmed = {}
         for target in targets:
             if not isinstance(target, dict) or not isinstance(target.get('id'), str) or target['id'] in confirmed:
@@ -358,8 +358,7 @@ def _run_operation(store, payload, context):
         context.check_canceled()
         try:
             job = store.get(identifier)
-            if action == 'complete' and (completion_target(job) is None or
-                                         completion_target(job) != confirmed[identifier]):
+            if action == 'complete' and completion_target(job) != confirmed[identifier]:
                 messages.append(identifier[:8] + '：状态已变化或原请求尚未核对，跳过补全，未重新生成。')
                 continue
         except (ValueError, OSError) as error:
@@ -376,12 +375,20 @@ def _run_operation(store, payload, context):
             client = BatchClient(key, context.check_canceled)
             service = Service(store, client, context.check_canceled)
             planning_bound = False
+            target = confirmed[identifier] if action == 'complete' else {}
+            mode = job['spec'].get('mode', 'batch')
+            if mode == 'batch' and 'item_ids' in target and payload.get('repair_moderation'):
+                job['spec']['auto_safety_repair'] = True
+                if safety_repair.begin(store, job, target['item_ids']):
+                    messages.append(identifier[:8] + '：先合规删减提示词，完成后自动重试。')
+                    continue
             if action == 'retry_planning' and (not job.get('planning') or job['planning']['state'] == 'done'):
                 raise ValueError('该任务不需要重试提示词创新；未触发生图。')
             if job.get('planning') and job['planning']['state'] != 'done':
                 from .planning import Planner
                 planner = Planner(store, client, context.check_canceled)
-                if action == 'retry_planning': planner.retry(job)
+                if action == 'retry_planning' or 'planning_chunks' in target:
+                    planner.retry(job)
                 if action == 'bind':
                     planner.bind(job, payload['batch_id']); planning_bound = True
                 if action in ('resume', 'retry'):
@@ -395,7 +402,7 @@ def _run_operation(store, payload, context):
                 if not planner.ensure(job):
                     if job.get('error'): messages.append(identifier[:8] + '：' + job['error'])
                     continue
-            if job['spec'].get('mode', 'batch') == 'instant':
+            if mode == 'instant':
                 from .instant import InstantService
                 report_stage = getattr(context, 'report_item_stage', lambda identifier, stage: None)
                 direct = InstantService(store, client, service, context.check_canceled,
@@ -407,6 +414,19 @@ def _run_operation(store, payload, context):
                 elif action in ('resume', 'retry', 'retry_unknown'):
                     direct.restore_receipts(job)
                     direct.resume(job, retry=action != 'resume', include_unknown=action == 'retry_unknown')
+                if 'item_ids' in target:
+                    direct.restore_receipts(job)
+                    if completion_target(job) != target:
+                        messages.append(identifier[:8] + '：恢复结果后状态已变化，跳过重试。')
+                        continue
+                    if payload.get('repair_moderation'):
+                        job['spec']['auto_safety_repair'] = True
+                        if safety_repair.begin(store, job, target['item_ids']):
+                            store.clear_stop(job['id'])
+                            messages.append(identifier[:8] + '：先合规删减提示词，完成后自动重试。')
+                            continue
+                    direct.attempt(job, ('failed',), item_ids=target['item_ids'])
+                    store.clear_stop(job['id'])
                 if action == 'cancel':
                     store.request_stop(job['id'])
                 context.report('即时生成 · ' + identifier[:8] + f' · 已保存 {summary(job)[0]}/{len(job["items"])}', 0)
@@ -422,21 +442,16 @@ def _run_operation(store, payload, context):
                     raise ValueError('该批次不属于当前生成记录，拒绝关联。')
                 attempt.update(batch_id=batch['id'], state='cloud')
                 store.save(job)
-            if action in ('retry', 'complete'):
-                if action == 'complete' and payload.get('repair_moderation'):
-                    job['spec']['auto_safety_repair'] = True
-                    if safety_repair.begin(store, job, confirmed[identifier]['item_ids']):
-                        messages.append(identifier[:8] + '：先合规修正审核失败提示词，完成后自动重试。')
-                        continue
-                new_attempt(job, retry=True, item_ids=confirmed[identifier]['item_ids'] if action == 'complete' else None)
+            if action == 'retry' or 'item_ids' in target:
+                new_attempt(job, retry=True, item_ids=target.get('item_ids'))
                 store.save(job)
             if action == 'cancel':
                 job['cancel_requested'] = True
                 store.save(job)
             context.report('检查图片批次 ' + identifier[:8], 0)
             service.advance(job)
-            if action == 'complete':
-                messages.append(identifier[:8] + f'：已处理 {len(confirmed[identifier]["item_ids"])} 张补全申请；'
+            if 'item_ids' in target:
+                messages.append(identifier[:8] + f'：已处理 {len(target["item_ids"])} 张补全申请；'
                                 '已成功图片保留，具体进度见列表。')
         except Exception as error:
             # Never discard durable intent or promote pending items to success.

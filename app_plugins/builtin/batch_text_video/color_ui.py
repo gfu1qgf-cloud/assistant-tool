@@ -1,5 +1,6 @@
 """Visual, alpha-aware color/list editor using the existing caption color schema."""
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .caption_styles import colors
 
 
@@ -12,7 +13,8 @@ class EffectColorEditor(QtWidgets.QWidget):
         self.swatches = QtWidgets.QVBoxLayout()
         root.addLayout(self.swatches)
         tools = QtWidgets.QHBoxLayout()
-        self.add_button = QtWidgets.QPushButton('＋添加颜色')
+        # The toolbar layout is not attached yet when visibility is first set.
+        self.add_button = QtWidgets.QPushButton('＋添加颜色', self)
         self.add_button.setAutoDefault(False)
         self.add_button.setToolTip('添加渐变色或多层描边色；最多8种，顺序与画面效果一致。')
         self.add_button.clicked.connect(self.add_color)
@@ -30,7 +32,7 @@ class EffectColorEditor(QtWidgets.QWidget):
         root.addWidget(self.field)
         self.field.hide()
         self.advanced.toggled.connect(self.field.setVisible)
-        self.error = QtWidgets.QLabel()
+        self.error = WrappedHint()
         self.error.setWordWrap(True)
         self.error.setStyleSheet('color:#c33442;')
         root.addWidget(self.error)

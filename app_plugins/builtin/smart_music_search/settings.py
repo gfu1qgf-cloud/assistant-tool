@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from qt_compat import QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .encoder import COVERAGE_LABELS, MODEL_SPECS
 
 CONFIG_KEY = "smart_music_search"
@@ -26,7 +27,7 @@ class SmartMusicSearchSettingsPage:
     def __init__(self, parent=None):
         self.widget = QtWidgets.QWidget(parent)
         layout = QtWidgets.QVBoxLayout(self.widget)
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             "仅为手动选择的配乐库建立片段索引；不会自动指定目录，也不会在打开窗口时更新索引。"
             "原曲不会移动，也不会在程序启动时加载模型。"
             "首次建索引需要下载音频模型和中文翻译模型，此后只更新变化的文件。"

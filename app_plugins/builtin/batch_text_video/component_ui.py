@@ -3,6 +3,7 @@ import copy
 from pathlib import Path
 import uuid
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .components import CONTENT_FIELDS, MAX_SEQUENCE_ITEMS
 from .fonts import ensure_bundled_fonts, font_weight_status
 
@@ -81,7 +82,7 @@ class SequenceDialog(QtWidgets.QDialog):
         self.items = copy.deepcopy(layer["sequence_items"])
         self.field = CONTENT_FIELDS[layer["kind"]]
         layout = QtWidgets.QVBoxLayout(self)
-        note = QtWidgets.QLabel("每成功生成一个视频，使用下一项；用完循环。可拖动排序。\n多行文字是一条内容，不会按换行拆成多个视频。")
+        note = WrappedHint("每成功生成一个视频，使用下一项；用完循环。可拖动排序。\n多行文字是一条内容，不会按换行拆成多个视频。")
         note.setWordWrap(True)
         layout.addWidget(note)
         self.list = QtWidgets.QListWidget()
@@ -103,7 +104,7 @@ class SequenceDialog(QtWidgets.QDialog):
             add.clicked.connect(self.add_item)
             buttons.addWidget(add)
         else:
-            label = QtWidgets.QLabel("追加图片请使用组件面板中的“追加图片…”")
+            label = WrappedHint("追加图片请使用组件面板中的“追加图片…”")
             label.setWordWrap(True)
             buttons.addWidget(label)
         remove = QtWidgets.QPushButton("移除选中项")
@@ -211,7 +212,7 @@ class ContentSourceEditor(QtWidgets.QWidget):
         self.text.setMaximumHeight(145)
         self.text.textChanged.connect(self.text_changed)
         layout.addWidget(self.text)
-        self.note = QtWidgets.QLabel()
+        self.note = WrappedHint()
         self.note.setWordWrap(True)
         self.note.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Preferred)
         layout.addWidget(self.note)
@@ -484,7 +485,7 @@ class TextBoxProperties(QtWidgets.QWidget):
         weight.lineEdit().editingFinished.connect(self.finish_weight_edit)
         self.controls["font_weight"] = weight
         form.addRow("字体粗细",weight)
-        self.weight_status = QtWidgets.QLabel()
+        self.weight_status = WrappedHint()
         self.weight_status.setWordWrap(True)
         self.weight_status.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Preferred)
         form.addRow(self.weight_status)

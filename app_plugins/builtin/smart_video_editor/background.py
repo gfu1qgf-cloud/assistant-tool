@@ -77,8 +77,6 @@ def run_smart_video_job(payload, context, *, registry=None):
             # No model is needed to crop/concatenate video. The shared subtitle
             # helper invokes this loader inside its native-inference guard.
             model_loader = load_model
-        elif phase == "analyze":
-            model = load_model()
     percent = 0
 
     def progress(message):
@@ -93,6 +91,10 @@ def run_smart_video_job(payload, context, *, registry=None):
 
     try:
         if phase == "analyze":
+            if payload.get("load_model"):
+                from .recognition import SmartVideoRecognizer
+                model = SmartVideoRecognizer(settings.get("whisper_model_size", "base"),
+                                             progress, context.is_canceled)
             return analyze_smart_video_jobs(payload["jobs"], model, settings,
                 progress=progress, cancelled=context.is_canceled)
         if phase == "breath_analyze":

@@ -183,8 +183,8 @@ def configure_offline(config_path, argv=None, environ=None):
     args = sys.argv if argv is None else argv
     environment = os.environ if environ is None else environ
     forced = "--offline" in args or offline_setting(environment.get(OFFLINE_ENV_KEY))
-    path = Path(config_path)
-    config = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    path = Path(config_path) if config_path is not None else None
+    config = json.loads(path.read_text(encoding="utf-8-sig")) if path is not None and path.exists() else {}
     if forced or offline_setting(config.get(OFFLINE_CONFIG_KEY, False)):
         enable_offline()
     return _enabled

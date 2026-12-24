@@ -2,7 +2,7 @@
 import math
 from qt_compat import QtCore, QtGui, QtWidgets
 from .weather import CHART_SPANS, local_time, number
-from .weather_physics import BallWorld, charge_fraction
+from .weather_physics import BallWorld, aim_direction, charge_fraction
 
 
 def dark(widget):
@@ -104,6 +104,7 @@ class ForecastChart(QtWidgets.QWidget):
         self._clock = QtCore.QElapsedTimer()
         self._charge_clock = QtCore.QElapsedTimer()
         self._charge_origin = None
+        self._charge_drag = QtCore.QPointF()
         self._animation = QtCore.QTimer(self)
         self._animation.setInterval(16)
         self._animation.timeout.connect(self._animate)
@@ -255,6 +256,9 @@ class ForecastChart(QtWidgets.QWidget):
 
     def mouseMoveEvent(self, event):
         if self._charge_origin is not None:
+            self._charge_drag = event.position() - self._charge_origin
+            self.update()
+            event.accept()
             return
         if not self.rows or not self._plot().contains(event.position()):
             QtWidgets.QToolTip.hideText()
@@ -274,6 +278,7 @@ class ForecastChart(QtWidgets.QWidget):
         if event.button() == QtCore.Qt.MouseButton.MiddleButton and self.rows and self._plot().contains(event.position()):
             QtWidgets.QToolTip.hideText()
             self._charge_origin = event.position()
+            self._charge_drag = QtCore.QPointF()
             self._charge_clock.start()
             self._start_animation()
             event.accept()
@@ -283,9 +288,10 @@ class ForecastChart(QtWidgets.QWidget):
     def mouseReleaseEvent(self, event):
         if event.button() == QtCore.Qt.MouseButton.MiddleButton and self._charge_origin is not None:
             origin, self._charge_origin = self._charge_origin, None
-            if self._plot().contains(event.position()):
-                if self.world.spawn(origin.x(), origin.y(), self._bounds(), held_seconds=self._charge_seconds()):
-                    self._start_animation()
+            drag = event.position() - origin
+            if self.world.spawn(origin.x(), origin.y(), self._bounds(), held_seconds=self._charge_seconds(),
+                                drag=(drag.x(), drag.y())):
+                self._start_animation()
             if not self.world.active():
                 self._animation.stop()
             self.update()
@@ -314,17 +320,28 @@ class ForecastChart(QtWidgets.QWidget):
     def _paint_toy(self, painter):
         if self._charge_origin is not None:
             power = charge_fraction(self._charge_seconds())
-            if power:
-                plot = self._plot()
-                radius = 12
-                x = max(plot.left() + radius, min(plot.right() - radius, self._charge_origin.x()))
-                y = max(plot.top() + radius, min(plot.bottom() - radius, self._charge_origin.y()))
-                dial = QtCore.QRectF(x - 9, y - 9, 18, 18)
-                painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
-                painter.setPen(QtGui.QPen(QtGui.QColor(90, 115, 135, 120), 2))
-                painter.drawEllipse(dial)
-                painter.setPen(QtGui.QPen(QtGui.QColor("#ffbe58" if dark(self) else "#bd542f"), 3))
-                painter.drawArc(dial, 90 * 16, -round(power * 360 * 16))
+            plot = self._plot()
+            radius = 8
+            x = max(plot.left() + radius, min(plot.right() - radius, self._charge_origin.x()))
+            y = max(plot.top() + radius, min(plot.bottom() - radius, self._charge_origin.y()))
+            center = QtCore.QPointF(x, y)
+            dial = QtCore.QRectF(x - 9, y - 9, 18, 18)
+            painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+            painter.setPen(QtGui.QPen(QtGui.QColor(90, 115, 135, 120), 2))
+            painter.drawEllipse(dial)
+            color = QtGui.QColor("#ffbe58" if dark(self) else "#bd542f")
+            painter.setPen(QtGui.QPen(color, 3))
+            painter.drawArc(dial, 90 * 16, -round(power * 360 * 16))
+            direction = aim_direction(self._charge_drag.x(), self._charge_drag.y())
+            if direction is not None:
+                dx, dy = direction
+                axis = QtCore.QPointF(dx, dy)
+                normal = QtCore.QPointF(-dy, dx)
+                tip = center + axis * (25 + 42 * power)
+                head = tip - axis * 8
+                painter.setPen(QtGui.QPen(color, 2))
+                painter.drawLine(center + axis * 11, tip)
+                painter.drawPolyline(QtGui.QPolygonF([head + normal * 4, tip, head - normal * 4]))
         for spark in self.world.sparks:
             color = QtGui.QColor("#ffbe58" if dark(self) else "#df6d36")
             color.setAlphaF(max(0, min(1, spark.life / spark.total)))

@@ -187,53 +187,90 @@ class VideoSearchIndex:
                     pass
 
     def search(self, vector, model_id, minimum_score=-1, *, allowed_roots=None):
+        ranked = self.rank(vector, model_id, minimum_score, allowed_roots=allowed_roots)
+        rows, _ = ranked.page(0, len(ranked))
+        return rows
+
+    def rank(self, vector, model_id, minimum_score=-1, *, allowed_roots=None,
+             progress=lambda _message: None, canceled=lambda: False):
         roots = None if allowed_roots is None else [Path(path).expanduser().resolve() for path in allowed_roots]
         if roots == []:
-            return []
+            return RankedVideos((), (), (), roots)
         query = np.asarray(vector, dtype=np.float32).reshape(-1)
         norm = float(np.linalg.norm(query))
         if not query.size or not np.all(np.isfinite(query)) or norm <= 0:
             raise ValueError('无效搜索条件。')
         with self._lock:
             if self._matrix_cache is None or self._matrix_cache[0] != model_id:
+                progress('正在读取画面索引…')
+                rows, blocks = [], []
                 with closing(self._connect()) as db:
-                    rows = [dict(row) for row in db.execute('''
+                    cursor = db.execute('''
                         SELECT f.*,v.duration,v.size,v.mtime_ns FROM frames f
                         JOIN videos v ON f.path=v.path WHERE v.model_id=?
-                    ''', (model_id,))]
-                matrix = np.stack([np.frombuffer(row.pop('vector'), dtype='<f4') for row in rows]) if rows else np.empty((0, query.size), np.float32)
+                    ''', (model_id,))
+                    while batch := cursor.fetchmany(1024):
+                        if canceled():
+                            raise Canceled()
+                        metadata = [dict(row) for row in batch]
+                        blocks.append(np.stack([np.frombuffer(row.pop('vector'), dtype='<f4')
+                                                for row in metadata]))
+                        rows.extend(metadata)
+                matrix = np.concatenate(blocks) if blocks else np.empty((0, query.size), np.float32)
                 self._matrix_cache = (model_id, rows, matrix)
             _, rows, matrix = self._matrix_cache
-            if matrix.shape[1] != query.size:
-                raise ValueError('查询与视频索引模型不一致，请切回原模型或更新对应索引。')
-            scores = matrix @ (query / norm)
-            matches = {}
-            checked = {}
-            for position in np.argsort(-scores, kind='stable'):
-                score, row = float(scores[position]), rows[position]
-                if score < minimum_score:
-                    break
-                path = row['path']
-                if path not in checked:
-                    try:
-                        source = Path(path).resolve(strict=True)
-                        in_scope = roots is None or any(root in source.parents for root in roots)
-                        if in_scope and DELETED_VIDEOS_FOLDER not in source.parts:
-                            stat = source.stat()
-                            checked[path] = (stat.st_size, stat.st_mtime_ns) == (row['size'], row['mtime_ns'])
-                        else:
-                            checked[path] = False
-                    except OSError:
-                        checked[path] = False
-                if not checked[path]:
-                    continue
-                thumbnail = str(application_storage().resolve(row['thumbnail'])) if row.get('thumbnail') else ''
-                hit = {**row, 'thumbnail': thumbnail, 'score': score}
-                if path not in matches:
-                    matches[path] = {**hit, 'hits': [hit]}
-                elif len(matches[path]['hits']) < 4:
-                    matches[path]['hits'].append(hit)
-            return list(matches.values())
+        if not rows:
+            return RankedVideos((), (), (), roots)
+        if matrix.shape[1] != query.size:
+            raise ValueError('查询与视频索引模型不一致，请切回原模型或更新对应索引。')
+        progress('正在计算画面相似度…')
+        scores = matrix @ (query / norm)
+        groups = {}
+        for number, position in enumerate(np.argsort(-scores, kind='stable')):
+            if number % 1024 == 0 and canceled():
+                raise Canceled()
+            if float(scores[position]) < minimum_score:
+                break
+            hits = groups.setdefault(rows[position]['path'], [])
+            if len(hits) < 4:
+                hits.append(int(position))
+        return RankedVideos(rows, scores, tuple(groups.values()), roots)
 
     def release(self):
         self._matrix_cache = None
+
+
+class RankedVideos:
+    """In-memory ranking snapshot. Verify source paths only as pages are requested."""
+    def __init__(self, rows, scores, groups, roots):
+        self.rows, self.scores, self.groups, self.roots = rows, scores, groups, roots
+
+    def __len__(self):
+        return len(self.groups)
+
+    def page(self, offset, limit, *, canceled=lambda: False):
+        matches = []
+        storage = application_storage()
+        while offset < len(self) and len(matches) < limit:
+            if canceled():
+                raise Canceled()
+            positions = self.groups[offset]
+            offset += 1
+            row = self.rows[positions[0]]
+            try:
+                source = Path(row['path']).resolve(strict=True)
+                if (self.roots is not None and not any(root in source.parents for root in self.roots)
+                        or DELETED_VIDEOS_FOLDER in source.parts):
+                    continue
+                stat = source.stat()
+                if (stat.st_size, stat.st_mtime_ns) != (row['size'], row['mtime_ns']):
+                    continue
+            except (OSError, RuntimeError):
+                continue
+            hits = []
+            for position in positions:
+                frame = self.rows[position]
+                thumbnail = str(storage.resolve(frame['thumbnail'])) if frame.get('thumbnail') else ''
+                hits.append({**frame, 'thumbnail': thumbnail, 'score': float(self.scores[position])})
+            matches.append({**hits[0], 'hits': hits})
+        return matches, offset

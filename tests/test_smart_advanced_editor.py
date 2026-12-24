@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import time
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -15,7 +16,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PIL import Image
-from qt_compat import QtCore, QtGui, QtWidgets, delete_qobject
+from qt_compat import QtCore, QtGui, QtTest, QtWidgets, delete_qobject
 from app_plugins.builtin.smart_video_editor import engine
 from app_plugins.builtin.smart_video_editor.advanced_media import load_track_media, render_preview
 from app_plugins.builtin.smart_video_editor.background import render_inputs
@@ -224,11 +225,61 @@ class RealCompositionTests(unittest.TestCase):
             task = session.snapshot()
             context = SimpleNamespace(check_canceled=lambda: None, is_canceled=lambda: False,
                                       report=lambda *_: None)
-            result_preview = render_preview(dict(task=task, token=new_id(), start=1300, stop=2000,
+            # Starting within 80 ms of a cut skips that sliver in the encoded preview.
+            result_preview = render_preview(dict(task=task, token=new_id(), start=950, stop=2000,
                 settings=settings, versions=render_inputs({"tasks": [task]}, settings)), context)
-            preview_red, _, preview_blue = pixels(.45, result_preview["preview"])
+            preview_red, _, preview_blue = pixels(.75, result_preview["preview"])
             self.assertGreater(preview_red, preview_blue + 100)
-            self.assertAlmostEqual(result_preview["duration"], .7)
+            self.assertAlmostEqual(result_preview["duration"], 1.)
+            self.assertEqual(result_preview["timeline_start_ms"], 1000)
+
+    def test_native_preview_seeks_to_the_presented_frame_and_plays_across_a_cut(self):
+        from app_plugins.builtin.smart_video_editor.advanced_editor_ui import AdvancedEditorDialog
+
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.ff("-f", "lavfi", "-i", "color=red:s=160x120:r=25:d=2",
+                    "-f", "lavfi", "-i", "color=blue:s=160x120:r=25:d=2",
+                    "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0",
+                    "-c:v", "libx264", "-g", 100, "-pix_fmt", "yuv420p", root / "voice.mp4")
+            task = sample(root)
+            task["clips"][0]["kept_ranges"] = [[.2, .8], [2.2, 3.5]]
+            view = AdvancedEditorDialog(task, {})
+            errors = []
+            view.player.errorOccurred.connect(errors.append)
+            view.show()
+
+            def wait_for_frame(is_expected):
+                backend = view.player.backend
+                deadline = time.monotonic() + 6
+                while time.monotonic() < deadline and not errors:
+                    app.processEvents()
+                    frame = backend._last_frames[0]
+                    if not backend._seek_pending[0] and frame is not None and is_expected(frame):
+                        return frame
+                    time.sleep(.005)
+                self.fail(f"没有到达预期的预览帧，播放头 {view.playhead} ms，播放器错误 {errors}")
+
+            try:
+                view.transport.seekRequested.emit(900)
+                frame = wait_for_frame(lambda frame: abs(frame.startTime() - 2500000) <= 50000)
+                image = frame.toImage()
+                color = image.pixelColor(image.width() // 2, image.height() // 2)
+                self.assertGreater(color.blue(), color.red() + 100)
+                self.assertAlmostEqual(view.transport.seek_bar.value(), view.canvas.playhead, delta=1)
+
+                view.transport.seekRequested.emit(200)
+                wait_for_frame(lambda frame: abs(frame.startTime() - 400000) <= 50000)
+                view.canvas.setFocus()
+                app.processEvents()
+                QtTest.QTest.keyClick(view.canvas, QtCore.Qt.Key.Key_Space)
+                wait_for_frame(lambda frame: frame.startTime() >= 2220000 and view.playhead >= 620)
+                self.assertLess(view.playhead, 1000)
+                self.assertEqual(view.transport.seek_bar.value(), view.canvas.playhead)
+            finally:
+                view.reject()
+                delete_qobject(view)
 
 
 class EditorUiTests(unittest.TestCase):
@@ -267,6 +318,29 @@ class EditorUiTests(unittest.TestCase):
                 self.assertEqual(view.export_mode_combo.currentData(), mode)
             finally:
                 view.timeline_review.close_player()
+                delete_qobject(view)
+
+    def test_selected_speech_is_auditioned_directly_without_a_render_job(self):
+        from app_plugins.builtin.smart_video_editor.advanced_editor_ui import AdvancedEditorDialog
+
+        with TemporaryDirectory() as folder:
+            task = sample(Path(folder))
+            view = AdvancedEditorDialog(task, {})
+            try:
+                with patch.object(view.player, "prepare") as prepare, patch.object(view.player, "play") as play:
+                    view.words.selectRow(1)
+                    self.assertTrue(view.listen_button.isEnabled())
+                    self.assertFalse(view.preview_button.isEnabled())
+                    view.listen_button.click()
+                    prepare.assert_called_with(task["clips"][0]["source"], .65, 1.85)
+                    play.assert_called_once()
+                    view.player.positionChanged.emit(.50)
+                    self.assertEqual(view.playhead, 1150)
+                    self.assertEqual(view.canvas.playhead, 1150)
+                    view.player.rangeFinished.emit()
+                    self.assertEqual(view.playhead, 1850)
+            finally:
+                view.reject()
                 delete_qobject(view)
 
     def test_drag_moves_only_selected_clip_between_compatible_tracks(self):

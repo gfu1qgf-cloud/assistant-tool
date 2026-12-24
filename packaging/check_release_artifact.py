@@ -40,6 +40,8 @@ PRIVATE_FILES = {
     "googleaccounts.json",
     "config2.json",
     "storage_bootstrap.json",
+    "storage_profiles.json",
+    ".storage_profiles.lock",
     "dailyquantitycategories.json",
     "googledrivecredentials.json",
     "googledrivetoken.json",
@@ -155,7 +157,7 @@ def validate_release_archive(path: str | Path, *, public=False) -> int:
                     or any(part.startswith('组内分享配置') for part in parts)
                     or (parts and parts[-1].startswith('config') and '.json.bak' in parts[-1])
                     or (parts and parts[-1].startswith('.~lock.'))
-                    or (parts and parts[-1].startswith('deliverytodos.sqlite3'))
+                    or (parts and parts[-1].startswith(('deliverytodos.sqlite3', 'dailyquantitystats.sqlite3')))
                     or (len(parts) == 1 and parts[0].startswith('config')
                         and parts[0][6:-5].isdigit() and parts[0].endswith('.json'))
                 ):

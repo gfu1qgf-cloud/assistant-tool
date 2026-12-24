@@ -1,6 +1,7 @@
 """Source inspector reuses the batch content picker, not a JSON/hex textbox."""
 import copy
 from qt_compat import QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .component_ui import ContentSourceEditor
 from .workflow_component_source import normalized
 
@@ -13,11 +14,11 @@ class ComponentSourceEditor(QtWidgets.QWidget):
         self.value = normalized(params['source'])
         root = QtWidgets.QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        note = QtWidgets.QLabel('任务标题／正文：直接从“文案视频输入”连接“添加文字”的文字输入，无需经过本节点。'
+        note = WrappedHint('任务标题／正文：直接从“文案视频输入”连接“添加文字”的文字输入，无需经过本节点。'
             '这里只处理独立轮换来源／字幕时间。字号、位置、动画和颜色在后面的图层节点中设置。'
             '轮换只在最终导出成功后推进，预览不消耗素材。')
         note.setWordWrap(True); root.addWidget(note)
-        self.error = QtWidgets.QLabel(); self.error.setWordWrap(True); root.addWidget(self.error)
+        self.error = WrappedHint(); self.error.setWordWrap(True); root.addWidget(self.error)
         self.content = ContentSourceEditor(self)
         self.content.allow_copy_pick = False
         self.content.set_layer(self.value)
@@ -49,7 +50,7 @@ class ComponentSourceEditor(QtWidgets.QWidget):
             form.addRow(self.consent)
             root.addLayout(form)
         form = QtWidgets.QFormLayout()
-        self.project = QtWidgets.QLabel('由本次文案视频运行传入，不保存路径或配置编号。')
+        self.project = WrappedHint('由本次文案视频运行传入，不保存路径或配置编号。')
         self.project.setWordWrap(True)
         form.addRow('运行时来源',self.project)
         root.addLayout(form)

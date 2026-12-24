@@ -20,20 +20,23 @@ class BookmarkQuickActionTests(unittest.TestCase):
             if families: cls.app.setFont(QtGui.QFont(families[0],9))
 
     def fake_plugin(self,flow=True):
-        return SimpleNamespace(open_launcher=Mock(),launch_next_profile=Mock(),open_bookmarks=Mock(),
+        return SimpleNamespace(open_launcher=Mock(),launch_next_profile=Mock(),launch_previous_profile=Mock(),open_bookmarks=Mock(),
                                flow_controller=SimpleNamespace(open_flow_queue=Mock()) if flow else None)
 
     def test_flow_card_has_a_direct_bookmark_action_in_compact_grid(self):
         plugin=self.fake_plugin();panel=ChromeLauncherQuickActions(plugin)
         try:
             self.assertIsInstance(panel.layout(),QtWidgets.QGridLayout)
-            self.assertIs(panel.layout().itemAtPosition(1,0).widget(),panel.bookmarks_button)
-            self.assertIs(panel.layout().itemAtPosition(1,1).widget(),panel.flow_button)
+            self.assertIs(panel.layout().itemAtPosition(1,0).widget(),panel.previous_button)
+            self.assertIs(panel.layout().itemAtPosition(1,1).widget(),panel.next_button)
+            self.assertIs(panel.layout().itemAtPosition(2,0).widget(),panel.bookmarks_button)
+            self.assertIs(panel.layout().itemAtPosition(2,1).widget(),panel.flow_button)
             panel.bookmarks_button.click()
             plugin.open_bookmarks.assert_called_once_with()
             plugin.open_launcher.assert_not_called();plugin.launch_next_profile.assert_not_called()
             plugin.flow_controller.open_flow_queue.assert_not_called()
             panel.open_button.click();plugin.open_launcher.assert_called_once_with()
+            panel.previous_button.click();plugin.launch_previous_profile.assert_called_once_with()
             panel.next_button.click();plugin.launch_next_profile.assert_called_once_with()
             panel.flow_button.click();plugin.flow_controller.open_flow_queue.assert_called_once_with()
             destination=os.environ.get('BOOKMARK_CARD_SCREENSHOT')
@@ -44,8 +47,8 @@ class BookmarkQuickActionTests(unittest.TestCase):
     def test_standalone_chrome_keeps_shortcuts_and_full_width_bookmark_row(self):
         plugin=self.fake_plugin(flow=False);panel=ChromeLauncherQuickActions(plugin)
         try:
-            self.assertIs(panel.layout().itemAtPosition(1,0).widget(),panel.bookmarks_button)
-            self.assertIs(panel.layout().itemAtPosition(1,1).widget(),panel.bookmarks_button)
+            self.assertIs(panel.layout().itemAtPosition(2,0).widget(),panel.bookmarks_button)
+            self.assertIs(panel.layout().itemAtPosition(2,1).widget(),panel.bookmarks_button)
             panel.bookmarks_button.click();plugin.open_bookmarks.assert_called_once_with()
         finally:panel.close()
 

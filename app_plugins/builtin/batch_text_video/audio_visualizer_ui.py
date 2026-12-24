@@ -1,5 +1,6 @@
 """Property pages for the audio visualizer component."""
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 from .audio_visualizer import LIGHT_STYLES, STYLES, SHAPED_SPECTRUM
 from . import audio_visualizer_atmosphere as atmosphere
@@ -61,7 +62,7 @@ class AudioVisualizerProperties(QtWidgets.QWidget):
         self.pool.setToolTip('每条成片取一项，从开头分析。此来源只驱动画面。')
         sources.addRow('音频池', self.pool)
         self.pool_label = sources.labelForField(self.pool)
-        self.track = QtWidgets.QLabel()
+        self.track = WrappedHint()
         self.track.setWordWrap(True)
         self.track.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         sources.addRow(self.track)

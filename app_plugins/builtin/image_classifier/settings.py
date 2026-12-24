@@ -4,6 +4,7 @@ import copy
 from pathlib import Path
 
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 from .classifier import (
     DEFAULT_CATEGORY_TREE,
@@ -125,7 +126,7 @@ class ImageClassifierSettingsPage:
         title = QtWidgets.QLabel("图片/视频素材分类", self.widget)
         title.setStyleSheet("font-size:14px;font-weight:600;")
         layout.addWidget(title)
-        description = QtWidgets.QLabel(
+        description = WrappedHint(
             "CLIP 模型只在开始分析后后台加载。分类先生成预览结果，"
             "不会直接改动素材；视频会跳过片头黑屏并抽取多张代表画面。"
             "低相似度或前两类难以区分的素材会进入待人工确认。",
@@ -219,7 +220,7 @@ class ImageClassifierSettingsPage:
             1, QtWidgets.QHeaderView.Stretch
         )
         layout.addWidget(self.category_tree, 1)
-        hint = QtWidgets.QLabel(
+        hint = WrappedHint(
             "最省事的用法：从已经整理好的目录导入，或为子类别添加几张典型"
             "图片/视频。英文描述只是可选的高级补充，不要求用户自己写提示词。",
             self.widget,

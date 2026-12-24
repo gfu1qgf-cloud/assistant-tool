@@ -1,4 +1,4 @@
-from app_plugins.api import PluginCommand, TOOLS_MENU
+from app_plugins.api import MAIN_MENU, PluginCommand, TOOLS_MENU
 
 
 class QRToolsPlugin:
@@ -13,7 +13,7 @@ class QRToolsPlugin:
     def register(self, context):
         self.context = context
         context.register_command(PluginCommand('open','二维码识别与生成…',lambda _:self.open(),
-            frozenset({TOOLS_MENU}),order=94))
+            frozenset({MAIN_MENU, TOOLS_MENU}),order=94))
 
     def open(self):
         from .ui import QRDialog

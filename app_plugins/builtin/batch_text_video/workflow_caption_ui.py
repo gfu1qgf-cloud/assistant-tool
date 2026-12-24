@@ -2,6 +2,7 @@
 import copy
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .layer_ui import LayerPanel
 from .workflow_caption import normalize_node_caption
 
@@ -20,17 +21,15 @@ class CaptionLayerPanel(LayerPanel):
 class CaptionNodeEditor(QtWidgets.QWidget):
     def __init__(self, params, changed, parent=None):
         super().__init__(parent)
-        from .layout import ensure_fonts
-        from .captions import new_caption
-        ensure_fonts()
         self.params, self.callback = copy.deepcopy(params), changed
+        self.panel = None
         root = QtWidgets.QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         self.mode = QtWidgets.QComboBox()
         self.mode.addItem("基础静态字幕", "basic")
         self.mode.addItem("文案视频字幕 · 完整样式库", "batch")
         root.addWidget(self.mode)
-        self.error_label = QtWidgets.QLabel()
+        self.error_label = WrappedHint()
         self.error_label.setWordWrap(True)
         self.error_label.setStyleSheet("color:#c33442;")
         self.error_label.hide()
@@ -82,13 +81,25 @@ class CaptionNodeEditor(QtWidgets.QWidget):
         self.basic_controls["position"] = position
         form.addRow("垂直位置", position)
         root.addWidget(self.basic)
-        layer = copy.deepcopy(params.get("caption")) if params.get("caption") is not None else new_caption()
-        layer["caption_timing"] = layer.get("caption_timing", "task") if params.get("caption") is not None else "task"
-        layer = normalize_node_caption(layer)
-        self.panel = CaptionLayerPanel([layer], "", self)
-        self.panel.select_layer_id(layer["id"])
-        self.panel.hide_catalog()
-        properties = self.panel.caption_properties
+        if params.get("caption") is not None:
+            self.mode.setCurrentIndex(self.mode.findData("batch"))
+            self.ensure_styled_panel()
+        self.update_visibility()
+        self.mode.currentIndexChanged.connect(self.mode_changed)
+
+    def ensure_styled_panel(self):
+        if self.panel is not None:
+            return
+        from .layout import ensure_fonts
+        from .captions import new_caption
+        saved = self.params.get("caption")
+        layer = normalize_node_caption(saved if saved is not None else {**new_caption(), "caption_timing": "task"})
+        ensure_fonts()
+        panel = CaptionLayerPanel([layer], "", self)
+        if (panel.current() or {}).get("id") != layer["id"]:
+            panel.select_layer_id(layer["id"])
+        panel.hide_catalog()
+        properties = panel.caption_properties
         timing = properties.controls["caption_timing"]
         timing.blockSignals(True)
         timing.clear()
@@ -108,17 +119,16 @@ class CaptionNodeEditor(QtWidgets.QWidget):
             elif label.text().startswith("原有模式逐词"):
                 label.setText("同文案视频的完整字幕样式、图库和效果参数。输入是整块SRT时整块一起出现；需要近似逐词可选“匀速动画”。"
                               "随机字号对比度大于1×会强化大小差异，仍受字号范围与框尺寸限制；位置比例按解算器的视频规格计算。")
-        self.panel.canvas_label.setToolTip("像素值以此参考画布换算，保存的是比例；最终字幕采用实际输入视频尺寸。")
-        self.panel.changed.connect(self.caption_changed)
-        root.addWidget(self.panel)
-        self.mode.setCurrentIndex(1 if params.get("caption") is not None else 0)
-        self.update_visibility()
-        self.mode.currentIndexChanged.connect(self.mode_changed)
+        panel.canvas_label.setToolTip("像素值以此参考画布换算，保存的是比例；最终字幕采用实际输入视频尺寸。")
+        panel.changed.connect(self.caption_changed)
+        self.panel = panel
+        self.layout().addWidget(panel)
 
     def update_visibility(self):
         styled = self.mode.currentData() == "batch"
         self.basic.setVisible(not styled)
-        self.panel.setVisible(styled)
+        if self.panel is not None:
+            self.panel.setVisible(styled)
 
     def basic_change(self, key, value):
         self.params[key] = value
@@ -154,6 +164,16 @@ class CaptionNodeEditor(QtWidgets.QWidget):
             field.setText(color.name())
 
     def mode_changed(self, _index):
+        if self.mode.currentData() == "batch" and self.panel is None:
+            try:
+                self.ensure_styled_panel()
+            except Exception as error:
+                with QtCore.QSignalBlocker(self.mode):
+                    self.mode.setCurrentIndex(self.mode.findData("basic"))
+                self.update_visibility()
+                self.error_label.setText("样式库未打开：" + str(error))
+                self.error_label.show()
+                return
         self.update_visibility()
         if self.mode.currentData() == "basic":
             self.error_label.hide()
@@ -162,6 +182,8 @@ class CaptionNodeEditor(QtWidgets.QWidget):
             self.caption_changed()
 
     def caption_changed(self):
+        if self.panel is None or self.mode.currentData() != "batch":
+            return
         layer = next(item for item in self.panel.values() if item["kind"] == "caption")
         try:
             layer = normalize_node_caption(layer)

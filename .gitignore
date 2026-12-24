@@ -2,6 +2,8 @@
 /config.json
 /config[0-9]*.json
 /storage_bootstrap.json
+/storage_profiles.json
+/.storage_profiles.lock
 /AssistantToolData/
 /.AssistantToolData-migration-*/
 .~lock.*#
@@ -28,6 +30,7 @@
 /DeliveryTodos.sqlite3*
 /VideoUploadHistory.json
 /DailyQuantityStats.json
+/DailyQuantityStats.sqlite3*
 /DailyLinkArchive.json
 /DailyLinkArchive.json.bak
 /VideoUploadHistoryArchives/
@@ -54,6 +57,7 @@
 /config/
 /本地分发/
 /TaskReferenceDownloadState.json
+/TaskColorMarks.json
 /人脸数据库/
 /logs/
 

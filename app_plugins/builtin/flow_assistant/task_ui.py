@@ -2,6 +2,7 @@
 import copy
 
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 
 def task_caption(target):
@@ -35,7 +36,7 @@ class TaskSelector(QtWidgets.QWidget):
         self.refresh = QtWidgets.QPushButton('刷新任务', self); self.refresh.setAutoDefault(False)
         self.refresh.clicked.connect(lambda: self.refresh_requested.emit()); row.addWidget(self.refresh)
         layout.addLayout(row)
-        self.details = QtWidgets.QLabel(self); self.details.setWordWrap(True)
+        self.details = WrappedHint(self); self.details.setWordWrap(True)
         self.details.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.details.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.details)

@@ -1,7 +1,9 @@
 """Core settings page: scheduling limits, not encoder/model parameters."""
 from copy import deepcopy
 from qt_compat import QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.BackgroundTaskSettings import DEFAULTS,VIDEO_PRIORITY,MAX_PARALLEL,normalize_settings
+from model.TransferConcurrency import MAX_FILE_WORKERS, transfer_limits
 
 
 class BackgroundTaskSettingsPage(QtWidgets.QScrollArea):
@@ -11,7 +13,7 @@ class BackgroundTaskSettingsPage(QtWidgets.QScrollArea):
         self.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
         body=QtWidgets.QWidget();self.setWidget(body)
         root=QtWidgets.QVBoxLayout(body)
-        note=QtWidgets.QLabel('这些数字决定后台任务可同时运行的数量，不是整个程序的线程总数。'
+        note=WrappedHint('这些数字决定后台任务可同时运行的数量，不是整个程序的线程总数。'
             '总上限和分类上限同时生效，超过上限的任务继续排队。')
         note.setWordWrap(True);root.addWidget(note)
         group=QtWidgets.QGroupBox('可调整的并发上限')
@@ -22,7 +24,7 @@ class BackgroundTaskSettingsPage(QtWidgets.QScrollArea):
             spin=QtWidgets.QSpinBox(group);spin.setRange(1,MAX_PARALLEL);spin.setSuffix(' 个')
             spin.valueChanged.connect(self.update_effective_limits)
             self.controls[key]=spin;form.addRow(label,spin)
-        self.effective=QtWidgets.QLabel();self.effective.setWordWrap(True)
+        self.effective=WrappedHint();self.effective.setWordWrap(True)
         form.addRow(self.effective);root.addWidget(group)
         buttons=QtWidgets.QHBoxLayout()
         defaults=QtWidgets.QPushButton('恢复默认：3／2／2')
@@ -33,23 +35,50 @@ class BackgroundTaskSettingsPage(QtWidgets.QScrollArea):
         video.clicked.connect(lambda:self.set_settings(VIDEO_PRIORITY))
         buttons.addWidget(defaults);buttons.addWidget(video);buttons.addStretch(1)
         root.addLayout(buttons)
+        transfers = QtWidgets.QGroupBox('单批文件传输')
+        transfer_form = QtWidgets.QFormLayout(transfers)
+        transfer_form.setRowWrapPolicy(transfer_form.RowWrapPolicy.WrapLongRows)
+        self.transfer_controls = {}
+        for key, label, hint in (
+            ('inventory', '库存与素材下载', '默认 4 路，适用于库存导入和网盘素材持续同步。'),
+            ('references', '任务参考文件下载', '默认 3 路；同一任务目录里的参考文件按顺序处理。'),
+            ('agent', 'AI Agent 成品收取', '默认 3 路；同一任务的独立片段可以并行下载。'),
+        ):
+            spin = QtWidgets.QSpinBox(transfers)
+            spin.setRange(1, MAX_FILE_WORKERS)
+            spin.setSuffix(' 路')
+            spin.setToolTip(hint + '设为 1 即串行，下次新任务生效。')
+            self.transfer_controls[key] = spin
+            transfer_form.addRow(label, spin)
+        hint = WrappedHint('这些是每批的文件并发。任务交付和简易上传的并发仍在「整理任务结果」设置。')
+        hint.setWordWrap(True)
+        transfer_form.addRow(hint)
+        root.addWidget(transfers)
         fixed=QtWidgets.QGroupBox('保留的安全限制')
         policy=QtWidgets.QFormLayout(fixed)
         policy.setRowWrapPolicy(policy.RowWrapPolicy.WrapLongRows)
         for label,text in (('共享模型任务','固定 1 个；本地字幕识别／对齐也保留推理锁'),
                            ('CPU类通用脚本','固定 1 个；不放开未经并发验证的通用脚本'),
                            ('资源／目录互斥','始终保留；不能同时覆盖同一输出或私有状态')):
-            field=QtWidgets.QLabel(text);field.setWordWrap(True);policy.addRow(label,field)
+            field=WrappedHint(text);field.setWordWrap(True);policy.addRow(label,field)
         root.addWidget(fixed)
-        help_label=QtWidgets.QLabel('点击“确定”并保存成功后，等待中的任务即可使用新上限，无需重启。'
+        help_label=WrappedHint('点击“确定”并保存成功后，等待中的任务即可使用新上限，无需重启。'
             '降低上限不会中断正在运行的任务，会等运行数量降下来后再启动新任务。\n\n'
             '视频并发过高可能占满内存／显存、降低单条速度；联网过高可能触发服务端限流。'
             '文案视频的最终编码路数仍在其右侧“渲染队列”设置，两层上限并非同一个数字。')
         help_label.setWordWrap(True);root.addWidget(help_label)
-        self.warning=QtWidgets.QLabel();self.warning.setWordWrap(True);self.warning.setStyleSheet('color:#b94d28')
+        self.warning=WrappedHint();self.warning.setWordWrap(True);self.warning.setStyleSheet('color:#b94d28')
         root.addWidget(self.warning);root.addStretch(1)
         self.invalid_original=None;self.invalid=False
         self.set_settings(DEFAULTS)
+        self.set_transfer_settings({})
+
+    def set_transfer_settings(self, config):
+        for key, limit in transfer_limits(config).items():
+            self.transfer_controls[key].setValue(limit)
+
+    def transfer_settings(self):
+        return {key: spin.value() for key, spin in self.transfer_controls.items()}
 
     def set_settings(self,value):
         self.invalid=False;self.invalid_original=None

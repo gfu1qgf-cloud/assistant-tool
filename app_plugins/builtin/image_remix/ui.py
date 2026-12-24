@@ -4,7 +4,8 @@ from pathlib import Path
 import time
 
 from qt_compat import QtCore, QtGui, QtWidgets
-from .prompts import MODELS, SIZES, innovation_note, validate_spec
+from PYUI.wrapped_hint import WrappedHint
+from .prompts import DEFAULT_REWRITE_MODEL, MODELS, RETIRED_REWRITE_MODELS, SIZES, innovation_note, validate_spec
 from .store import Store, summary
 from .skill_rules import SKILL_ID, SKILL_TITLE, load_snapshot
 from .reference_inputs import recent_reference_items
@@ -30,35 +31,69 @@ def thumbnail(path, size):
     return QtGui.QPixmap.fromImage(reader.read())
 
 
+class ImagePreview(QtWidgets.QFrame):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.pixmap = QtGui.QPixmap()
+        self.setFrameShape(QtWidgets.QFrame.Shape.StyledPanel)
+        self.setBackgroundRole(QtGui.QPalette.ColorRole.Base)
+        self.setAutoFillBackground(True)
+        self.setContentsMargins(6, 6, 6, 6)
+        self.setMinimumSize(230, 140)
+        self.set_image('')
+
+    def set_image(self, path):
+        self.pixmap = thumbnail(path, QtCore.QSize(1600, 1600)) if path else QtGui.QPixmap()
+        self.message = ('图片暂时无法读取，请检查文件是否存在。' if path else '选择参考图或生成结果查看完整画面')
+        self.setAccessibleName(self.message if self.pixmap.isNull() else '图片预览')
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        bounds = self.contentsRect()
+        painter = QtGui.QPainter(self)
+        if self.pixmap.isNull():
+            painter.setPen(self.palette().color(QtGui.QPalette.ColorRole.Text))
+            options = QtGui.QTextOption(QtCore.Qt.AlignmentFlag.AlignCenter)
+            painter.drawText(QtCore.QRectF(bounds), self.message, options)
+        else:
+            size = self.pixmap.size().scaled(bounds.size(), QtCore.Qt.AspectRatioMode.KeepAspectRatio)
+            target = QtCore.QRect(QtCore.QPoint(), size)
+            target.moveCenter(bounds.center())
+            painter.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawPixmap(target, self.pixmap)
+
+
 class RemixDialog(QtWidgets.QDialog):
     def __init__(self, plugin, parent=None):
         super().__init__(parent)
-        if getattr(plugin, 'submission_api_version', 0) < 8:
+        if getattr(plugin, 'submission_api_version', 0) < 9:
             raise RuntimeError('图片翻版已更新，请重启软件后使用；已阻止新旧提交代码混用。')
         self.plugin = plugin
-        self.draft_loaded = False
         self.jobs = []
         self.preview_path = ''
+        self._draft_read_failed = False
         self.setWindowTitle('GPT 图片翻版 · 即时／Batch')
         self.resize(1130, 800)
         self.setWindowFlag(QtCore.Qt.WindowType.WindowMaximizeButtonHint, True)
         outer = QtWidgets.QVBoxLayout(self)
         split = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal, self)
+        split.setChildrenCollapsible(False)
         left = QtWidgets.QWidget(split)
         left_outer = QtWidgets.QVBoxLayout(left); left_outer.setContentsMargins(0,0,0,0)
-        scroll = QtWidgets.QScrollArea(left); scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
-        body = QtWidgets.QWidget(scroll); scroll.setWidget(body); left_outer.addWidget(scroll)
-        form = QtWidgets.QVBoxLayout(body)
-        form.setContentsMargins(0, 0, 8, 0)
-        self.inputs = QtWidgets.QTabWidget(body)
+        self.inputs = QtWidgets.QTabWidget(left)
         self.prompt = QtWidgets.QPlainTextEdit(self.inputs)
-        self.prompt.setPlaceholderText('直接写文字需求即可，参考图可选。GPT按SKILL规范和创新程度构思，不随意推翻人物、故事阶段与明确要求。')
+        self.prompt.setPlaceholderText('输入文字需求或原始图片提示词，参考图可选。')
         self.prompt.setMinimumHeight(110)
-        self.prompt.setMaximumHeight(150)
         self.inputs.addTab(self.prompt, '单条提示词')
         self.inputs.addTab(self.build_batch_input(), '批量录入')
-        form.addWidget(self.inputs)
+        left_outer.addWidget(self.inputs, 3)
+        scroll = QtWidgets.QScrollArea(left); scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        scroll.setMinimumHeight(110)
+        body = QtWidgets.QWidget(scroll); scroll.setWidget(body); left_outer.addWidget(scroll, 2)
+        form = QtWidgets.QVBoxLayout(body)
+        form.setContentsMargins(0, 0, 8, 0)
         fields = QtWidgets.QFormLayout()
         fields.setLabelAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
         fields.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
@@ -66,9 +101,11 @@ class RemixDialog(QtWidgets.QDialog):
         self.mode.addItem('即时生成 · 标准价，不等Batch排队', 'instant')
         self.mode.addItem('Batch · 优惠价，24小时处理窗口', 'batch')
         fields.addRow('提交方式', self.mode)
+        self.count = QtWidgets.QSpinBox(left); self.count.setRange(1, 500); self.count.setValue(4)
+        fields.addRow('生成数量', self.count)
         self.auto_safety_repair = QtWidgets.QCheckBox('审核失败时，AI合规改词并自动重试一次', left)
         self.auto_safety_repair.setChecked(True)
-        self.auto_safety_repair.setToolTip('每张图片最多一次：实质调整不合规内容，保留安全核心主题；额外产生文字和生图费用。无法改写或再次被拦时停止，不保证通过审核。')
+        self.auto_safety_repair.setToolTip('AI 选出需要删除的原文片段，程序执行删减并自动重试一次。无法仅靠删减修正时，自动结束该项。会产生额外文字和生图费用。')
         fields.addRow('', self.auto_safety_repair)
         self.prompt_skill = QtWidgets.QComboBox(left)
         self.prompt_skill.addItem('不使用SKILL · 通用创新', 'none')
@@ -77,7 +114,7 @@ class RemixDialog(QtWidgets.QDialog):
         view_skill=QtWidgets.QPushButton('查看规则',left); view_skill.clicked.connect(self.view_skill)
         skill_bar.addWidget(self.prompt_skill,1);skill_bar.addWidget(view_skill)
         fields.addRow('提示词SKILL',skill_row)
-        self.skill_note=QtWidgets.QLabel('文字为主，图片可选；SKILL规范文字创新，点击生成后才继续生图。',left)
+        self.skill_note=WrappedHint('文字为主，图片可选；SKILL规范文字创新，点击生成后才继续生图。',left)
         self.skill_note.setWordWrap(True);fields.addRow('',self.skill_note)
         self.reference_mode=QtWidgets.QComboBox(left)
         self.reference_mode.addItem('整图参考 · 理解构图、动作和服装','scene')
@@ -85,22 +122,20 @@ class RemixDialog(QtWidgets.QDialog):
         fields.addRow('有图时的用途',self.reference_mode)
         self.prompt_skill.currentIndexChanged.connect(self.update_skill)
         self.rewrite_model = QtWidgets.QComboBox(left); self.rewrite_model.setEditable(True)
-        self.rewrite_model.addItem('gpt-5-mini')
+        self.rewrite_model.addItem(DEFAULT_REWRITE_MODEL)
         self.rewrite_model.setToolTip('先由此文字模型批量改写提示词，再调用图片模型。可填写账号支持Responses与结构化输出的模型ID。')
         text_model_row = QtWidgets.QWidget(left); model_bar = QtWidgets.QHBoxLayout(text_model_row); model_bar.setContentsMargins(0, 0, 0, 0)
         self.refresh_models = QtWidgets.QPushButton('刷新账号模型', left)
         self.refresh_models.clicked.connect(lambda: plugin.launch('models'))
         model_bar.addWidget(self.rewrite_model, 1); model_bar.addWidget(self.refresh_models)
         fields.addRow('提示词模型', text_model_row)
-        self.count = QtWidgets.QSpinBox(left); self.count.setRange(1, 500); self.count.setValue(4)
-        fields.addRow('生成数量', self.count)
         self.innovation = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal, left)
         self.innovation.setRange(0, 100); self.innovation.setValue(20)
         row = QtWidgets.QWidget(left); bar = QtWidgets.QHBoxLayout(row); bar.setContentsMargins(0, 0, 0, 0)
         self.innovation_number = QtWidgets.QLabel(row)
         bar.addWidget(self.innovation, 1); bar.addWidget(self.innovation_number)
         fields.addRow('创新程度', row)
-        self.innovation_hint = QtWidgets.QLabel(left); self.innovation_hint.setWordWrap(True)
+        self.innovation_hint = WrappedHint(left); self.innovation_hint.setWordWrap(True)
         fields.addRow('', self.innovation_hint)
         self.innovation.valueChanged.connect(self.update_innovation)
         self.update_innovation()
@@ -118,11 +153,11 @@ class RemixDialog(QtWidgets.QDialog):
             self.model.addItem(value, value)
         self.model.setToolTip('下拉选择，也可直接输入GPT图片模型ID。可用列表由“刷新账号模型”读取，不自动替换已提交任务的模型。')
         fields.addRow('图片模型', self.model)
-        model_hint = QtWidgets.QLabel('两个模型都可下拉选择，或直接输入模型ID；刷新不会改动当前选择。', left)
-        model_hint.setWordWrap(True); fields.addRow('', model_hint)
         form.addLayout(fields)
+        form.addStretch()
         reference_bar = QtWidgets.QHBoxLayout()
-        reference_bar.addWidget(QtWidgets.QLabel('参考图（可选，最多4张）', left))
+        self.reference_label = QtWidgets.QLabel(left)
+        reference_bar.addWidget(self.reference_label, 1)
         add = QtWidgets.QPushButton('添加…', left); add.clicked.connect(self.add_references)
         reference_bar.addWidget(add)
         self.recent_references=QtWidgets.QPushButton('最近使用…',left)
@@ -131,7 +166,12 @@ class RemixDialog(QtWidgets.QDialog):
         reference_bar.addWidget(self.recent_references)
         self.references = QtWidgets.QListWidget(left)
         self.references.setViewMode(QtWidgets.QListView.ViewMode.IconMode)
-        self.references.setIconSize(QtCore.QSize(90, 90)); self.references.setMaximumHeight(105)
+        self.references.setMovement(QtWidgets.QListView.Movement.Static)
+        self.references.setWrapping(False)
+        self.references.setTextElideMode(QtCore.Qt.TextElideMode.ElideMiddle)
+        self.references.setIconSize(QtCore.QSize(64, 64))
+        self.references.setGridSize(QtCore.QSize(90, 90))
+        self.references.setFixedHeight(92 + self.references.horizontalScrollBar().sizeHint().height())
         self.references.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
         self.references.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.references.customContextMenuRequested.connect(self.reference_menu)
@@ -144,28 +184,25 @@ class RemixDialog(QtWidgets.QDialog):
         preview_layout.setContentsMargins(4, 0, 0, 0)
         preview_layout.addLayout(reference_bar)
         preview_layout.addWidget(self.references)
-        self.image = QtWidgets.QLabel('选择参考图或生成结果查看完整画面', right)
-        self.image.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.image.setMinimumSize(300, 260)
-        self.image.setStyleSheet('background:palette(base);border:1px solid palette(mid);')
+        self.image = ImagePreview(right)
         preview_layout.addWidget(self.image, 1)
         self.results = QtWidgets.QListWidget(right); self.results.setMaximumHeight(110)
         self.results.itemClicked.connect(lambda item: self.preview(item.data(QtCore.Qt.ItemDataRole.UserRole)))
         self.results.itemDoubleClicked.connect(lambda item: QtGui.QDesktopServices.openUrl(
             QtCore.QUrl.fromLocalFile(item.data(QtCore.Qt.ItemDataRole.UserRole))))
         preview_layout.addWidget(self.results)
-        split.setSizes([510, 610]); outer.addWidget(split, 3)
+        split.setSizes([660, 440]); outer.addWidget(split, 3)
         actions = QtWidgets.QHBoxLayout()
         self.generate = QtWidgets.QPushButton('生成 · 提交Batch', self)
         self.generate.clicked.connect(self.generate_clicked); actions.addWidget(self.generate)
         self.check = QtWidgets.QPushButton('检查并收取结果', self)
         self.check.clicked.connect(lambda: plugin.check(manual=True)); actions.addWidget(self.check)
-        self.complete_button = QtWidgets.QPushButton('全部补全…', self)
+        self.complete_button = QtWidgets.QPushButton('重试全部失败…', self)
         self.complete_button.clicked.connect(lambda: self.complete_missing(all_jobs=True))
         actions.addWidget(self.complete_button); actions.addStretch()
         self.stop_button = QtWidgets.QPushButton('停止后续图片', self)
         self.stop_button.clicked.connect(self.stop_instant); actions.addWidget(self.stop_button)
-        self.mode_note = QtWidgets.QLabel(self)
+        self.mode_note = WrappedHint(self)
         self.mode_note.setWordWrap(True); actions.addWidget(self.mode_note); outer.addLayout(actions)
         self.mode.currentIndexChanged.connect(self.update_mode)
         self.inputs.currentChanged.connect(self.update_mode)
@@ -184,38 +221,82 @@ class RemixDialog(QtWidgets.QDialog):
         self.history.customContextMenuRequested.connect(self.history_menu)
         self.history.itemSelectionChanged.connect(self.show_results)
         self.history.setMinimumHeight(145); outer.addWidget(self.history, 1)
-        self.status = QtWidgets.QLabel(plugin.message, self); self.status.setWordWrap(True)
+        self.status = WrappedHint(plugin.message, self); self.status.setWordWrap(True)
         self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText); outer.addWidget(self.status)
         self.refresh(plugin.jobs, plugin.message, plugin.handle is not None)
         self.update_skill()
+        self.restore_draft()
+        self.draft_timer = QtCore.QTimer(self)
+        self.draft_timer.setSingleShot(True)
+        self.draft_timer.setInterval(250)
+        self.draft_timer.timeout.connect(self.save_draft)
+        for signal in (self.output.textChanged, self.mode.currentIndexChanged, self.count.valueChanged,
+                       self.prompt.textChanged, self.inputs.currentChanged, self.prompt_table.cellChanged,
+                       self.prompt_table.model().rowsRemoved, self.prompt_table.model().rowsInserted,
+                       self.references.model().rowsInserted, self.references.model().rowsRemoved,
+                       self.innovation.valueChanged, self.size.currentIndexChanged, self.quality.currentIndexChanged,
+                       self.rewrite_model.currentTextChanged, self.model.currentTextChanged,
+                       self.prompt_skill.currentIndexChanged, self.reference_mode.currentIndexChanged,
+                       self.auto_safety_repair.toggled):
+            signal.connect(self.schedule_draft_save)
 
     def build_batch_input(self):
         page = QtWidgets.QWidget(self.inputs)
         layout = QtWidgets.QVBoxLayout(page)
-        hint = QtWidgets.QLabel('每行一条。数量留空时使用下方的生成数量，各行共用当前设置和参考图。', page)
+        hint = WrappedHint('批量草稿会自动保存，提交成功后才清空。数量可留空；多选后可批量设置参考图。', page)
         hint.setWordWrap(True)
         layout.addWidget(hint)
-        self.prompt_table = QtWidgets.QTableWidget(3, 2, page)
-        self.prompt_table.setHorizontalHeaderLabels(['图片提示词', '出图数量'])
+        self.prompt_table = QtWidgets.QTableWidget(0, 3, page)
+        self.prompt_table.setHorizontalHeaderLabels(['图片提示词', '出图数量', '参考图'])
+        self.prompt_table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
         header = self.prompt_table.horizontalHeader()
         header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeMode.Fixed)
+        header.resizeSection(2, 112)
         self.prompt_table.setMinimumHeight(122)
-        self.prompt_table.setMaximumHeight(145)
-        layout.addWidget(self.prompt_table)
+        for _ in range(3):
+            self.append_prompt_row()
+        layout.addWidget(self.prompt_table, 1)
         actions = QtWidgets.QHBoxLayout()
         for label, handler in (('添加行', self.add_prompt_row), ('删除所选行', self.remove_prompt_rows),
                                ('粘贴提示词', self.paste_prompt_rows)):
             button = QtWidgets.QPushButton(label, page)
             button.clicked.connect(handler)
             actions.addWidget(button)
+        self.bulk_reference_button = QtWidgets.QPushButton('批量参考图', page)
+        self.bulk_reference_button.setToolTip('只改所选且已填写提示词的行，不影响未选行或右侧共用参考图。')
+        reference_menu = QtWidgets.QMenu(self.bulk_reference_button)
+        self.bulk_reference_actions = {}
+        for mode, title in (('shared', '所选行使用共用参考图'),
+                            ('none', '所选行不使用参考图'),
+                            ('choose', '给所选行统一选图…')):
+            action = reference_menu.addAction(title)
+            action.triggered.connect(lambda _checked=False, kind=mode: self.apply_batch_references(kind))
+            self.bulk_reference_actions[mode] = action
+        self.bulk_reference_button.setMenu(reference_menu)
+        self.prompt_table.itemSelectionChanged.connect(self.update_batch_reference_actions)
+        self.prompt_table.cellChanged.connect(self.batch_prompt_changed)
+        self.update_batch_reference_actions()
+        actions.addWidget(self.bulk_reference_button)
         actions.addStretch()
         layout.addLayout(actions)
         return page
 
-    def add_prompt_row(self):
+    def append_prompt_row(self):
         row = self.prompt_table.rowCount()
         self.prompt_table.insertRow(row)
+        item = QtWidgets.QTableWidgetItem()
+        item.setFlags(item.flags() & ~QtCore.Qt.ItemFlag.ItemIsEditable)
+        button = QtWidgets.QPushButton(self.prompt_table)
+        button.clicked.connect(lambda: self.edit_row_references(item, button))
+        self.prompt_table.setItem(row, 2, item)
+        self.prompt_table.setCellWidget(row, 2, button)
+        self.set_row_references(item, button, None)
+        return row
+
+    def add_prompt_row(self):
+        row = self.append_prompt_row()
         self.prompt_table.setCurrentCell(row, 0)
         self.prompt_table.setFocus()
 
@@ -224,11 +305,140 @@ class RemixDialog(QtWidgets.QDialog):
         for row in sorted(rows, reverse=True):
             self.prompt_table.removeRow(row)
         if not self.prompt_table.rowCount():
-            self.prompt_table.setRowCount(1)
+            self.append_prompt_row()
+
+    def selected_prompt_rows(self):
+        rows = {index.row() for index in self.prompt_table.selectedIndexes()}
+        return [row for row in sorted(rows) if self.prompt_row(row)[0]]
+
+    def update_batch_reference_actions(self):
+        self.bulk_reference_button.setEnabled(bool(self.selected_prompt_rows()))
+
+    def batch_prompt_changed(self, _row, column):
+        if column == 0:
+            self.update_batch_reference_actions()
+
+    def apply_batch_references(self, mode):
+        rows = self.selected_prompt_rows()
+        if not rows:
+            return
+        if mode == 'shared':
+            paths = None
+            result = ('使用右侧共用参考图。' if self.references.count()
+                      else '使用右侧共用参考图；目前未添加共用图。')
+        elif mode == 'none':
+            paths = []
+            result = '不使用参考图。'
+        elif mode == 'choose':
+            paths, _ = QtWidgets.QFileDialog.getOpenFileNames(
+                self, '为所选行选择同一组参考图', '', '图片 (*.png *.jpg *.jpeg *.webp)')
+            if not paths:
+                return
+            if len(paths) > 4:
+                self.status.setText('最多选 4 张参考图，所选行未修改。')
+                return
+            result = f'使用同一组 {len(paths)} 张参考图。'
+        else:
+            return
+        for row in rows:
+            self.set_row_references(self.prompt_table.item(row, 2), self.prompt_table.cellWidget(row, 2),
+                                    None if paths is None else list(paths))
+        self.status.setText(f'已设置 {len(rows)} 行：{result}')
+
+    def set_row_references(self, item, button, paths):
+        item.setData(QtCore.Qt.ItemDataRole.UserRole, paths)
+        if paths is None:
+            label, tip = '共用图…', '使用右侧的共用参考图。'
+        elif paths:
+            label, tip = f'本行 {len(paths)} 张…', '\n'.join(paths)
+        else:
+            label, tip = '无参考图…', '本行仅用文字提示词。'
+        button.setText(label)
+        button.setToolTip(tip)
+
+    def edit_row_references(self, item, button):
+        self.prompt_table.setCurrentItem(item)
+        paths = item.data(QtCore.Qt.ItemDataRole.UserRole)
+        menu = QtWidgets.QMenu(button)
+        choose = menu.addAction('选择本行参考图…')
+        recent = menu.addAction('从最近使用中选择…')
+        use_shared = menu.addAction('使用右侧共用图')
+        no_images = menu.addAction('本行不使用参考图')
+        previews = {}
+        if paths:
+            menu.addSeparator()
+            for path in paths:
+                previews[menu.addAction('预览 · ' + Path(path).name)] = path
+        action = menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+        if action == choose:
+            directory = str(Path(paths[0]).parent) if paths else ''
+            files, _ = QtWidgets.QFileDialog.getOpenFileNames(
+                self, '选择本行参考图', directory, '图片 (*.png *.jpg *.jpeg *.webp)')
+        elif action == recent:
+            files = self.pick_recent_references()
+        elif action == use_shared:
+            self.set_row_references(item, button, None)
+            return
+        elif action == no_images:
+            self.set_row_references(item, button, [])
+            return
+        elif action in previews:
+            self.preview(previews[action])
+            return
+        else:
+            return
+        if len(files) > 4:
+            self.status.setText('每行最多选 4 张参考图，请重新选择。')
+        elif files:
+            self.set_row_references(item, button, files)
+            self.preview(files[0])
+
+    def row_references(self, row):
+        return self.prompt_table.item(row, 2).data(QtCore.Qt.ItemDataRole.UserRole)
 
     def prompt_row(self, row):
         cells = [self.prompt_table.item(row, column) for column in range(2)]
         return tuple(cell.text().strip() if cell is not None else '' for cell in cells)
+
+    def commit_batch_editor(self):
+        editor = QtWidgets.QApplication.focusWidget()
+        if isinstance(editor, QtWidgets.QLineEdit) and self.prompt_table.viewport().isAncestorOf(editor):
+            self.prompt_table.commitData(editor)
+
+    def batch_draft_rows(self):
+        rows = []
+        for index in range(self.prompt_table.rowCount()):
+            cells = [self.prompt_table.item(index, column) for column in range(2)]
+            prompt, quantity = (cell.text() if cell is not None else '' for cell in cells)
+            rows.append({'prompt': prompt, 'quantity': quantity, 'references': self.row_references(index)})
+        while rows and not rows[-1]['prompt'] and not rows[-1]['quantity'] and rows[-1]['references'] is None:
+            rows.pop()
+        return rows
+
+    def restore_batch_rows(self, rows):
+        if not isinstance(rows, list):
+            raise ValueError('批量草稿格式异常，未覆盖原草稿。')
+        for item in rows:
+            if (not isinstance(item, dict) or not isinstance(item.get('prompt'), str)
+                    or not isinstance(item.get('quantity'), str) or 'references' not in item):
+                raise ValueError('批量草稿行格式异常，未覆盖原草稿。')
+            refs = item['references']
+            if refs is not None and (not isinstance(refs, list) or len(refs) > 4
+                                     or any(not isinstance(ref, str) or not ref for ref in refs)):
+                raise ValueError('批量草稿参考图格式异常，未覆盖原草稿。')
+        with QtCore.QSignalBlocker(self.prompt_table):
+            self.prompt_table.setRowCount(0)
+            for index in range(max(3, len(rows))):
+                self.append_prompt_row()
+                if index >= len(rows):
+                    continue
+                row = rows[index]
+                for column, key in enumerate(('prompt', 'quantity')):
+                    if row[key]:
+                        self.prompt_table.setItem(index, column, QtWidgets.QTableWidgetItem(row[key]))
+                self.set_row_references(self.prompt_table.item(index, 2),
+                                        self.prompt_table.cellWidget(index, 2), row['references'])
+        self.update_batch_reference_actions()
 
     def paste_prompt_rows(self):
         text = QtWidgets.QApplication.clipboard().text()
@@ -253,17 +463,19 @@ class RemixDialog(QtWidgets.QDialog):
             return
 
         row = max((index + 1 for index in range(self.prompt_table.rowCount())
-                   if any(self.prompt_row(index))), default=0)
+                   if any(self.prompt_row(index)) or self.row_references(index) is not None), default=0)
         first = row
         for cells in rows:
             if not any(cell.strip() for cell in cells):
                 continue
             if row == self.prompt_table.rowCount():
-                self.prompt_table.insertRow(row)
+                self.append_prompt_row()
             for column, value in enumerate(cells):
                 self.prompt_table.setItem(row, column, QtWidgets.QTableWidgetItem(value))
             row += 1
         self.prompt_table.setCurrentCell(first, 0)
+        self.prompt_table.clearSelection()
+        self.prompt_table.setRangeSelected(QtWidgets.QTableWidgetSelectionRange(first, 0, row - 1, 1), True)
         self.status.setText(f'已粘贴 {row - first} 行。')
 
     def batch_specs(self):
@@ -271,7 +483,8 @@ class RemixDialog(QtWidgets.QDialog):
         specs = []
         for row in range(self.prompt_table.rowCount()):
             prompt, quantity = self.prompt_row(row)
-            if not prompt and not quantity:
+            references = self.row_references(row)
+            if not prompt and not quantity and references is None:
                 continue
             try:
                 if quantity and not quantity.isdecimal():
@@ -282,7 +495,12 @@ class RemixDialog(QtWidgets.QDialog):
             except ValueError:
                 raise ValueError(f'第 {row + 1} 行：出图数量需填 1–500 之间的整数，也可留空。') from None
             try:
-                specs.append(validate_spec({**shared, 'prompt': prompt, 'count': count}))
+                if references is None:
+                    references = shared['references']
+                for path in references:
+                    if not Path(path).is_file():
+                        raise ValueError(f'找不到参考图「{Path(path).name}」，请重新选择。')
+                specs.append(validate_spec({**shared, 'prompt': prompt, 'count': count, 'references': references}))
             except ValueError as error:
                 raise ValueError(f'第 {row + 1} 行：{error}') from None
         if not specs:
@@ -316,7 +534,9 @@ class RemixDialog(QtWidgets.QDialog):
 
     def update_mode(self):
         instant = self.mode.currentData() == 'instant'
-        if self.inputs.currentIndex() == 1:
+        batch = self.inputs.currentIndex() == 1
+        self.reference_label.setText('共用参考图（最多4张）' if batch else '参考图（可选，最多4张）')
+        if batch:
             self.generate.setText('批量提交 · 即时' if instant else '批量提交 · Batch')
         else:
             self.generate.setText('生成 · 即时提交' if instant else '生成 · 提交Batch')
@@ -346,8 +566,39 @@ class RemixDialog(QtWidgets.QDialog):
                 'references': [self.references.item(i).data(QtCore.Qt.ItemDataRole.UserRole)
                                for i in range(self.references.count())]}
 
+    def restore_draft(self):
+        try:
+            store = Store(self.plugin.context.storage.path)
+            draft = store.draft()
+            if not draft.get('output'):
+                last = store.latest_spec()
+                if last:
+                    settings = {key: value for key, value in last.items() if key not in ('prompt', 'references')}
+                    draft = {**settings, **draft, 'output': draft.get('output') or last.get('output', '')}
+            self.load_draft(draft)
+        except Exception as error:
+            self._draft_read_failed = True
+            self.status.setText('读取图片翻版设置失败：' + str(error))
+
+    def schedule_draft_save(self, *_args):
+        self.draft_timer.start()
+
+    def draft_state(self):
+        return {**self.spec(), 'reference_mode': self.reference_mode.currentData(),
+                'input_tab': 'batch' if self.inputs.currentIndex() == 1 else 'single',
+                'batch_rows': self.batch_draft_rows()}
+
+    def save_draft(self, draft=None):
+        try:
+            if self._draft_read_failed:
+                raise ValueError('旧草稿尚未能读取，为避免覆盖，请重新打开插件后再试。')
+            Store(self.plugin.context.storage.path).draft(self.draft_state() if draft is None else draft)
+        except Exception as error:
+            self.status.setText('保存图片翻版草稿失败：' + str(error))
+            return False
+        return True
+
     def load_draft(self, draft, *, preserve_legacy=False):
-        self.draft_loaded = True
         if self.prompt.toPlainText().strip() or not draft:
             return
         self.prompt.setPlainText(str(draft.get('prompt', '')))
@@ -357,7 +608,8 @@ class RemixDialog(QtWidgets.QDialog):
         if index>=0:self.prompt_skill.setCurrentIndex(index)
         index=self.reference_mode.findData(draft.get('reference_mode','identity'))
         if index>=0:self.reference_mode.setCurrentIndex(index)
-        self.rewrite_model.setCurrentText(str(draft.get('rewrite_model') or 'gpt-5-mini'))
+        model = draft.get('rewrite_model') or DEFAULT_REWRITE_MODEL
+        self.rewrite_model.setCurrentText(DEFAULT_REWRITE_MODEL if model in RETIRED_REWRITE_MODELS else str(model))
         for key in ('count', 'innovation'):
             if type(draft.get(key)) is int:
                 getattr(self, key).setValue(draft[key])
@@ -367,7 +619,12 @@ class RemixDialog(QtWidgets.QDialog):
             if index >= 0: widget.setCurrentIndex(index)
         self.output.setText(str(draft.get('output', '')))
         for path in draft.get('references', [])[:4]:
-            if isinstance(path, str) and Path(path).is_file(): self.add_reference(path)
+            if isinstance(path, str) and path:
+                self.add_reference(path)
+        if 'batch_rows' in draft:
+            self.restore_batch_rows(draft['batch_rows'])
+        if draft.get('input_tab') in ('single', 'batch'):
+            self.inputs.setCurrentIndex(int(draft['input_tab'] == 'batch'))
 
     def choose_output(self):
         directory = QtWidgets.QFileDialog.getExistingDirectory(self, '结果保存目录', self.output.text())
@@ -394,13 +651,14 @@ class RemixDialog(QtWidgets.QDialog):
         item.setData(QtCore.Qt.ItemDataRole.UserRole, path); item.setToolTip(path)
         self.references.addItem(item)
 
-    def choose_recent_references(self):
+    def pick_recent_references(self):
         rows=recent_reference_items(self.jobs,self.plugin.context.storage.path)
         if not rows:
-            self.status.setText('还没有已提交任务的可用参考图；添加并提交一次后就能在这里找回。');return
+            self.status.setText('还没有已提交任务的可用参考图；添加并提交一次后就能在这里找回。')
+            return []
         dialog=QtWidgets.QDialog(self);dialog.setWindowTitle('最近使用的参考图');dialog.resize(650,440)
         layout=QtWidgets.QVBoxLayout(dialog)
-        tip=QtWidgets.QLabel('选择最近提交使用过的图片；复用原快照，不要求原文件仍在。最多选择到合计4张。',dialog)
+        tip=WrappedHint('选择最近提交使用过的图片。这里直接使用已保存的参考图副本。',dialog)
         tip.setWordWrap(True);layout.addWidget(tip)
         images=QtWidgets.QListWidget(dialog);images.setViewMode(QtWidgets.QListView.ViewMode.IconMode)
         images.setIconSize(QtCore.QSize(110,110));images.setResizeMode(QtWidgets.QListView.ResizeMode.Adjust)
@@ -415,11 +673,18 @@ class RemixDialog(QtWidgets.QDialog):
         buttons.accepted.connect(dialog.accept);buttons.rejected.connect(dialog.reject);layout.addWidget(buttons)
         images.itemDoubleClicked.connect(lambda _item:dialog.accept())
         if dialog.exec()==QtWidgets.QDialog.DialogCode.Accepted:
-            for item in images.selectedItems():
-                path=item.data(QtCore.Qt.ItemDataRole.UserRole)
-                if self.references.count()>=4:break
-                if path not in self.spec()['references']:self.add_reference(path)
-            if images.selectedItems():self.preview(images.selectedItems()[0].data(QtCore.Qt.ItemDataRole.UserRole))
+            return [item.data(QtCore.Qt.ItemDataRole.UserRole) for item in images.selectedItems()]
+        return []
+
+    def choose_recent_references(self):
+        files = self.pick_recent_references()
+        for path in files:
+            if self.references.count() >= 4:
+                break
+            if path not in self.spec()['references']:
+                self.add_reference(path)
+        if files:
+            self.preview(files[0])
 
     def reference_menu(self, position):
         menu = QtWidgets.QMenu(self)
@@ -429,27 +694,35 @@ class RemixDialog(QtWidgets.QDialog):
 
     def preview(self, path):
         self.preview_path = str(path or '')
-        if not self.preview_path: return
-        pixmap = thumbnail(self.preview_path, self.image.size())
-        if pixmap.isNull(): self.image.setText('图片暂时无法读取，请检查文件是否存在。')
-        else: self.image.setPixmap(pixmap)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if self.preview_path: self.preview(self.preview_path)
+        self.image.set_image(self.preview_path)
 
     def generate_clicked(self):
+        self.commit_batch_editor()
+        self.draft_timer.stop()
+        draft = self.draft_state()
+        if not self.save_draft(draft):
+            return
         try:
             batch = self.inputs.currentIndex() == 1
             specs = self.batch_specs() if batch else [validate_spec(self.spec())]
             spec = specs[0]
             if not Path(spec['output']).is_absolute() or not Path(spec['output']).is_dir():
                 raise ValueError('请先选择有效的结果保存目录。')
+            try:
+                self.plugin.submission_credential()
+            except (OSError, RuntimeError, ValueError) as error:
+                self.status.setText(f'未提交：{error} 草稿已保存。')
+                return
             count = sum(item['count'] for item in specs)
             overview = (f'提交 {len(specs)} 条提示词，共生成 {count} 张。\n' if batch else f'生成 {count} 张，')
+            if batch:
+                with_refs = sum(bool(item['references']) for item in specs)
+                reference_summary = f'{with_refs}/{len(specs)} 条任务使用参考图（按每行设置上传给OpenAI）。'
+            else:
+                reference_summary = f'参考图：{len(spec["references"])} 张（会上传给OpenAI）。'
             answer = QtWidgets.QMessageBox.question(self, '提交付费图片批次',
                 overview + f'创新程度 {spec["innovation"]}，{self.quality.currentText()}质量。\n'
-                f'模型：{spec["model"]}\n参考图：{len(spec["references"])} 张（会上传给OpenAI）。\n' +
+                f'模型：{spec["model"]}\n{reference_summary}\n' +
                 ('SKILL：'+SKILL_TITLE+'；有图时文字模型也会读取缩略图，产生图片输入费用。\n' if spec['prompt_skill']!='none' else '') +
                 f'先用 {spec["rewrite_model"]} 创新提示词（另有文字费用），完成并校验后才生图。\n' +
                 ('已启用审核失败自动合规修正：每张最多一次，产生额外文字和生图费用；不保证审核通过。\n' if spec['auto_safety_repair'] else '') +
@@ -459,11 +732,13 @@ class RemixDialog(QtWidgets.QDialog):
                 QtWidgets.QMessageBox.StandardButton.No)
             if answer == QtWidgets.QMessageBox.StandardButton.Yes:
                 if batch:
-                    if self.plugin.submit_many(specs):
-                        self.prompt_table.clearContents()
-                        self.prompt_table.setRowCount(3)
+                    if self.plugin.submit_many(specs, draft_after={**draft, 'batch_rows': []}):
+                        self.restore_batch_rows([])
+                    else:
+                        self.status.setText('未提交。批量草稿已保存。')
                 elif self.plugin.submit(spec):
-                    self.status.setText('正在保存输入快照并提交；请勿重复点击。关闭此窗口不取消。')
+                    if not self.plugin.queued_ids:
+                        self.status.setText('已保存任务，正在提交。关闭此窗口不取消。')
         except Exception as error:
             self.status.setText(str(error))
 
@@ -478,31 +753,36 @@ class RemixDialog(QtWidgets.QDialog):
         job = self.selected_job()
         targets = completion_targets(self.jobs if all_jobs else ([job] if job else []))
         if not targets:
-            self.status.setText('没有可补全的Batch失败项。云端处理中请继续等待；提交待核对／收取异常请先“检查并收取结果”，不会重复生成。')
+            self.status.setText('没有可重试的明确失败项。提交待核对或收取异常可先点「检查并收取结果」。')
             return
-        count = sum(len(target['item_ids']) for target in targets)
-        message = (f'补全 {len(targets)} 个Batch批次，共 {count} 张明确失败的图片。\n'
+        count = sum(len(target.get('item_ids', ())) for target in targets)
+        planning = sum('planning_chunks' in target for target in targets)
+        planning_note = f'其中 {planning} 条将从失败的提示词创新阶段继续。\n' if planning else ''
+        if planning:
+            planning_note += f'使用已停用 gpt-5-mini 的失败任务将改用 {DEFAULT_REWRITE_MODEL}。\n'
+        message = (f'重试 {len(targets)} 条任务，共 {count} 张明确失败的图片。\n' + planning_note +
                    '只处理这些失败项；已成功图片、模型、参考图和原账号保持不变。\n' +
-                   ('审核拦截项先由AI实质修正为合规提示词，再自动生图；每张最多修正一次，额外产生文字和生图费用，不保证通过审核。\n'
+                   ('审核拦截项先自动删减不合规描写，再重试生图。无法仅靠删减修正的项目会自动结束。每张最多修正一次，会产生额外文字和生图费用。\n'
                     if self.auto_safety_repair.isChecked() else '自动合规修正已关闭，将原样重试失败项。\n') +
-                   '这是新一轮付费Batch，会产生新增费用并重新排队，不保证立即完成。\n'
+                   '按各任务原来的即时或 Batch 方式提交，会产生新增费用。\n'
                    '正在运行、提交结果不明、尚待收取的批次均跳过；不会无限自动重试。\n确认提交？')
-        if QtWidgets.QMessageBox.question(self, '确认付费补全缺失图片', message,
+        if QtWidgets.QMessageBox.question(self, '确认付费重试失败项', message,
                 QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
                 QtWidgets.QMessageBox.StandardButton.No) != QtWidgets.QMessageBox.StandardButton.Yes:
             return
         try:
             if self.plugin.launch('complete', targets=targets, repair_moderation=self.auto_safety_repair.isChecked()):
-                self.status.setText(f'正在处理 {len(targets)} 个批次、{count} 张补全申请；请勿重复点击。')
+                self.status.setText(f'正在处理 {len(targets)} 条任务的重试申请。')
         except Exception as error:
             self.status.setText(str(error))
 
     def update_completion_controls(self):
         targets = completion_targets(self.jobs)
-        count = sum(len(target['item_ids']) for target in targets)
-        self.complete_button.setText(f'全部补全（{len(targets)} 批／{count} 张）…' if targets else '全部补全…')
+        count = sum(len(target.get('item_ids', ())) for target in targets)
+        suffix = f'（{len(targets)} 条／{count} 张）' if targets else ''
+        self.complete_button.setText(f'重试全部失败{suffix}…')
         self.complete_button.setEnabled(not self.operation_busy and bool(targets))
-        self.complete_button.setToolTip('无需选中记录，确认一次后自动补全所有已结束Batch的明确失败项；成功图片不重做。单批补全在记录右键菜单。')
+        self.complete_button.setToolTip('确认一次，重试历史记录中符合条件的即时、Batch 和提示词创新失败项。')
 
     def refresh(self, jobs, message, busy):
         self.operation_busy = busy
@@ -518,9 +798,10 @@ class RemixDialog(QtWidgets.QDialog):
             mode = '即时' if job['spec'].get('mode', 'batch') == 'instant' else 'Batch'
             text = f'{mode} · {status} · 已收取 {done}/{len(job["items"])}'
             target = completion_target(job)
-            if target: text += f' · 可补全 {len(target["item_ids"])} 张'
+            if target:
+                text += f' · 可补全 {len(target["item_ids"])} 张' if 'item_ids' in target else ' · 可重试提示词创新'
             exhausted = 0 if repair_active(job) else sum(i['status'] == 'failed' and moderation_blocked(i) and bool(i.get('safety_repair')) for i in job['items'])
-            if exhausted: text += f' · 审核需核对 {exhausted} 张'
+            if exhausted: text += f' · 审核后未生成 {exhausted} 张'
             if job.get('planning') and job['planning']['state'] != 'done':
                 planned = sum(len(c['indices']) for c in job['planning']['chunks'] if c['state'] == 'done')
                 text += f' · 创意方案 {planned}/{len(job["items"])}'
@@ -531,12 +812,12 @@ class RemixDialog(QtWidgets.QDialog):
             detail = job.get('error') or '\n'.join(i['error'] for i in job['items'] if i.get('error'))[:2500]
             for column, value in enumerate(values):
                 item = QtWidgets.QTableWidgetItem(value)
-                note = '本轮Batch已结束，继续等待不会自动补全；点击“全部补全”自动处理所有批次的明确失败项（另计费）。\n' if column == 2 and target else ''
+                note = '继续等待不会自动补全。点击「重试全部失败」可一次提交可重试的任务。\n' if column == 2 and target else ''
                 item.setToolTip(note + (detail or value)); self.history.setItem(row, column, item)
             if job['id'] == identifier: self.history.selectRow(row)
         if identifier is None and jobs: self.history.selectRow(0)
         self.history.blockSignals(False)
-        self.generate.setEnabled(not busy); self.check.setEnabled(not busy)
+        self.generate.setEnabled(not self.plugin.stopping); self.check.setEnabled(not busy)
         self.refresh_models.setEnabled(not busy)
         self.status.setText(message)
         self.show_results()
@@ -613,7 +894,9 @@ class RemixDialog(QtWidgets.QDialog):
                     self.plugin.launch('bind', id=job['id'], batch_id=identifier.strip())
             elif chosen == planning_retry:
                 if QtWidgets.QMessageBox.question(self, '重试提示词创新',
-                    '仅重试未完成／失败的文字改写，已接受方案保留，不重新生图。未确认的文字请求可能已计费，重试可能产生额外文字费用。继续？',
+                    '仅重试未完成／失败的文字改写，已接受方案保留。'
+                    f'已停用的 gpt-5-mini 将更换为 {DEFAULT_REWRITE_MODEL}。'
+                    '未确认的文字请求可能已计费，重试可能产生额外文字费用。继续？',
                     QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
                     QtWidgets.QMessageBox.StandardButton.No) == QtWidgets.QMessageBox.StandardButton.Yes:
                     self.plugin.launch('retry_planning', id=job['id'])
@@ -636,9 +919,7 @@ class RemixDialog(QtWidgets.QDialog):
             self.status.setText(str(error))
 
     def closeEvent(self, event):
-        # Hiding does not cancel a submitted batch or its short check worker.
-        try:
-            Store(self.plugin.context.storage.path).draft(self.spec())
-        except Exception as error:
-            self.plugin.failed('草稿保存失败：' + str(error))
+        self.commit_batch_editor()
+        self.draft_timer.stop()
+        self.save_draft()
         event.accept()

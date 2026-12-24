@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 from uuid import uuid4
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from app_plugins.api import NodeDefinition, NodePort
 from model.TaskSchemaMapping import display_name
 from PYUI.node_graph_canvas import NodeScene, NodeView, NodeItem, EdgeItem
@@ -242,13 +243,13 @@ class SchemaMappingPanel(QtWidgets.QWidget):
         form.addWidget(self.default)
         self.default_label.setVisible(not document.submission)
         self.default.setVisible(not document.submission)
-        hint = QtWidgets.QLabel('每个字段只接一个筛选器。一个筛选器可放多个候选列名，按显示顺序取第一个非空值。\n\n'
+        hint = WrappedHint('每个字段只接一个筛选器。一个筛选器可放多个候选列名，按显示顺序取第一个非空值。\n\n'
                                '同一筛选器可连到不同字段；修改它会同时影响这些字段。双击筛选器可编辑列名。', properties)
         hint.setWordWrap(True)
         form.addWidget(hint)
         form.addStretch()
         splitter.setSizes([850, 280])
-        self.status = QtWidgets.QLabel(self)
+        self.status = WrappedHint(self)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.scene.connectionError.connect(self.status.setText)

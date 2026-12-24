@@ -4,6 +4,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .calendar import ReminderEvent, message
 from .details import bind_category_menu
 from .translation import readable_text
@@ -24,14 +25,14 @@ class TonightPanel(QtWidgets.QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(5)
         layout.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop)
-        self.title = QtWidgets.QLabel()
+        self.title = WrappedHint()
         self.title.setWordWrap(True)
         self.title.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         layout.addWidget(self.title)
         self.items = QtWidgets.QVBoxLayout()
         self.items.setSpacing(3)
         layout.addLayout(self.items)
-        self.note = QtWidgets.QLabel()
+        self.note = WrappedHint()
         self.note.setWordWrap(True)
         self.note.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         layout.addWidget(self.note)
@@ -41,7 +42,7 @@ class TonightPanel(QtWidgets.QWidget):
         self.weather_glyph = WeatherGlyph()
         self.weather_glyph.setFixedSize(44, 40)
         weather_line.addWidget(self.weather_glyph)
-        self.weather_label = QtWidgets.QLabel()
+        self.weather_label = WrappedHint()
         self.weather_label.setWordWrap(True)
         self.weather_label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         weather_line.addWidget(self.weather_label, 1)
@@ -118,18 +119,18 @@ class ReminderDialog(QtWidgets.QDialog):
         self.settings = settings
         self.italian = settings["language"] == "it"
         layout = QtWidgets.QVBoxLayout(self)
-        body = QtWidgets.QLabel(message(calendar, event, now, settings["language"]))
+        body = WrappedHint(message(calendar, event, now, settings["language"]))
         body.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         body.setWordWrap(True)
         body.setStyleSheet("font-size:16px; padding:12px;")
         layout.addWidget(body)
-        hints = QtWidgets.QLabel(
+        hints = WrappedHint(
             "Conferma solo dopo il conferimento. Puoi rimandare; il promemoria rimane attivo."
             if self.italian else "真正放出去后再确认。暂时不方便请点“推迟”，不会被当作已完成。")
         hints.setWordWrap(True)
         layout.addWidget(hints)
         if "secco" in event.types and calendar.year == 2026 and "valle lomellina" in calendar.commune.casefold():
-            rule = QtWidgets.QLabel("Secco: sacchi semitrasparenti ben chiusi nel mastello; niente sacchi neri."
+            rule = WrappedHint("Secco: sacchi semitrasparenti ben chiusi nel mastello; niente sacchi neri."
                                     if self.italian else "注意：干垃圾用扎好的半透明袋，放进指定桶；不要用黑袋。")
             rule.setWordWrap(True)
             layout.addWidget(rule)
@@ -137,7 +138,7 @@ class ReminderDialog(QtWidgets.QDialog):
         if rules:
             tip = rules[now.date().toordinal() % len(rules)]
             text = tip.get("it" if self.italian else "zh", "")
-            label = QtWidgets.QLabel(("Consiglio del giorno: " if self.italian else "今日小贴士：")+text)
+            label = WrappedHint(("Consiglio del giorno: " if self.italian else "今日小贴士：")+text)
             label.setWordWrap(True)
             layout.addWidget(label)
         self.check = QtWidgets.QCheckBox("Ho conferito correttamente i rifiuti" if self.italian else "我已按规定把本次垃圾投放好")
@@ -145,7 +146,7 @@ class ReminderDialog(QtWidgets.QDialog):
             self.check.setText("Ho letto il promemoria" if self.italian else "我已看过提醒")
         self.check.toggled.connect(self._countdown)
         layout.addWidget(self.check)
-        self.error = QtWidgets.QLabel()
+        self.error = WrappedHint()
         self.error.setWordWrap(True)
         layout.addWidget(self.error)
         from .sound import ReminderAudio
@@ -170,7 +171,7 @@ class ReminderDialog(QtWidgets.QDialog):
         self._countdown()
 
     def add_notice(self, text, url=None):
-        label = QtWidgets.QLabel(text)
+        label = WrappedHint(text)
         label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         label.setWordWrap(True)
         label.setToolTip(url or "")
@@ -253,12 +254,12 @@ class WasteDashboard(WeatherSceneDialog):
         self.scene_glyph.setFixedSize(64, 64)
         header_layout.addWidget(self.scene_glyph)
         weather_heading = QtWidgets.QVBoxLayout()
-        self.scene_summary = QtWidgets.QLabel()
+        self.scene_summary = WrappedHint()
         self.scene_summary.setObjectName("selectedWeather")
         self.scene_summary.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.scene_summary.setWordWrap(True)
         weather_heading.addWidget(self.scene_summary)
-        self.scene_note = QtWidgets.QLabel("点选天气列表中的日期，整个窗口随天气换景。")
+        self.scene_note = WrappedHint("点选天气列表中的日期，整个窗口随天气换景。")
         self.scene_note.setObjectName("lifeSubtitle")
         self.scene_note.setWordWrap(True)
         weather_heading.addWidget(self.scene_note)
@@ -279,7 +280,7 @@ class WasteDashboard(WeatherSceneDialog):
         overview_layout = QtWidgets.QVBoxLayout(overview)
         overview_layout.setContentsMargins(16, 16, 16, 16)
         overview_layout.setSpacing(10)
-        self.status = QtWidgets.QLabel()
+        self.status = WrappedHint()
         self.status.setWordWrap(True)
         overview_layout.addWidget(self.status)
         self.garbage_actions = QtWidgets.QWidget(overview)
@@ -299,7 +300,7 @@ class WasteDashboard(WeatherSceneDialog):
         query_card = card(overview, tone="green")
         query_layout = QtWidgets.QVBoxLayout(query_card)
         query_layout.setContentsMargins(14, 10, 14, 10)
-        self.query = QtWidgets.QLabel()
+        self.query = WrappedHint()
         self.query.setWordWrap(True)
         self.query.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.query.setStyleSheet("font-size:16px;")
@@ -321,7 +322,7 @@ class WasteDashboard(WeatherSceneDialog):
         self.week.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.week.customContextMenuRequested.connect(self._week_menu)
         overview_layout.addWidget(self.week, 1)
-        self.next = QtWidgets.QLabel()
+        self.next = WrappedHint()
         self.next.setWordWrap(True)
         overview_layout.addWidget(self.next)
         category_toggle = QtWidgets.QToolButton()
@@ -344,7 +345,7 @@ class WasteDashboard(WeatherSceneDialog):
         tabs.addTab(self.tips, "分类指南")
         news = QtWidgets.QWidget()
         news_layout = QtWidgets.QVBoxLayout(news)
-        self.news_status = QtWidgets.QLabel()
+        self.news_status = WrappedHint()
         self.news_status.setWordWrap(True)
         news_layout.addWidget(self.news_status)
         self.translate_button = QtWidgets.QPushButton("翻译现有公告 / 重试失败翻译")
@@ -364,7 +365,7 @@ class WasteDashboard(WeatherSceneDialog):
         self.sources = QtWidgets.QListWidget()
         self.sources.itemDoubleClicked.connect(self._open_selected_source)
         source_layout.addWidget(self.sources, 1)
-        source_note = QtWidgets.QLabel("双击打开保存的官方原件。年度 JSON 包含每个日期；官网新 PDF 原件、旧版本及解析失败原件都会保留。")
+        source_note = WrappedHint("双击打开保存的官方原件。年度 JSON 包含每个日期；官网新 PDF 原件、旧版本及解析失败原件都会保留。")
         source_note.setWordWrap(True)
         source_layout.addWidget(source_note)
         buttons = QtWidgets.QHBoxLayout()
@@ -388,7 +389,7 @@ class WasteDashboard(WeatherSceneDialog):
         tabs.insertTab(2, self.cooking, "做饭与食材库存")
         tabs.currentChanged.connect(self._page_changed)
         bottom = QtWidgets.QHBoxLayout()
-        note = QtWidgets.QLabel("💡 保持程序运行才能提醒 · 垃圾投放默认 22:00 · 菜谱仅点击生成时联网")
+        note = WrappedHint("💡 保持程序运行才能提醒 · 垃圾投放默认 22:00 · 菜谱仅点击生成时联网")
         note.setObjectName("lifeFooter")
         note.setWordWrap(True)
         bottom.addWidget(note, 1)

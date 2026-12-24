@@ -7,12 +7,33 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from qt_compat import QtCore, QtWidgets
 
 from app_plugins.builtin.task_delivery_daily_quantity import DailyQuantityDialog
+from model.DailyQuantityStats import preview_external_day
 
 
 class DailyQuantityDialogTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def test_drive_scan_error_stays_visible_even_when_cache_is_missing(self):
+        dialog = DailyQuantityDialog()
+        try:
+            dialog.set_folder_busy(True)
+            self.assertFalse(dialog.drive_account_button.isEnabled())
+            dialog.set_folder_busy(False)
+            dialog.show_drive_scan_failure('请先选择任务交付的网盘账号。')
+            day = dialog.folder_day.date().toString('yyyy-MM-dd')
+            dialog.show_result({'write_mode': 'cache', 'cache_date': day,
+                                'cache_miss': True, 'preview_days': {}})
+            self.assertFalse(dialog.drive_scan_notice.isHidden())
+            self.assertIn('扫描未完成', dialog.drive_scan_notice.text())
+            self.assertIn('网盘账号', dialog.drive_scan_notice.text())
+            requests = []
+            dialog.drive_account_requested.connect(lambda: requests.append(True))
+            dialog.drive_account_button.click()
+            self.assertEqual(requests, [True])
+        finally:
+            dialog.close()
 
     def test_revision_stays_visible_but_bulk_checkbox_and_overview_exclude_it(self):
         dialog = DailyQuantityDialog()
@@ -165,7 +186,7 @@ class DailyQuantityDialogTests(unittest.TestCase):
         dialog = DailyQuantityDialog()
         try:
             self.assertEqual(dialog.tabs.tabText(0), "当日填写表")
-            self.assertEqual(dialog.tabs.tabText(1), "数量概览")
+            self.assertEqual(dialog.tabs.tabText(1), "可填数据概览")
             self.assertEqual(dialog.tabs.tabText(dialog.video_tab_index), "视频清单")
             dialog.folder_day.setDate(QtCore.QDate(2026, 9, 26))
             dialog.show_result({
@@ -248,6 +269,74 @@ class DailyQuantityDialogTests(unittest.TestCase):
             self.assertEqual(dialog.external_edits()[0]["sheet"], "旧分页")
             self.assertEqual(dialog.external_edits()[0]["category"], "旧类别")
             self.assertIn("未找到", dialog.external_table.cellWidget(0, 5).currentText())
+        finally:
+            dialog.close()
+
+    def test_unclassified_inventory_rows_are_yellow_until_category_is_valid(self):
+        dialog = DailyQuantityDialog()
+        role = QtCore.Qt.ItemDataRole.BackgroundRole
+        try:
+            dialog.show_category_options({"统计": ["口播"]})
+            base = {"batch_date": "2026-11-14", "batch_slot": "03", "included": True}
+            dialog.show_external_records([
+                dict(base, id="a", file_name="a.mp4", sheet="统计"),
+                dict(base, id="b", file_name="b.mp4", sheet="统计", category="已删除"),
+                dict(base, id="c", file_name="c.mp4", sheet="统计", category="口播",
+                     review_required=True, review_status="pending"),
+                dict(base, id="d", file_name="d.mp4", quantity_ignored=True),
+                dict(base, id="e", file_name="e.mp4", possible_revision=True),
+                dict(base, id="f", file_name="f.mp4", missing_from_daily=True),
+            ])
+            table = dialog.external_table
+            for row in (0, 1):
+                self.assertEqual(table.item(row, 2).data(role).color().name(), "#ffd36a")
+                self.assertTrue(table.item(row, 7).text().startswith("待分类"))
+            for row in (2, 3, 4, 5):
+                self.assertIsNone(table.item(row, 2).data(role))
+            self.assertEqual(dialog.changed_external_edits(), [])
+            combo = table.cellWidget(0, 6)
+            with patch.object(dialog, "_refresh_inventory_preview") as refresh:
+                combo.setCurrentIndex(combo.findData("口播"))
+                refresh.assert_called_once()
+            self.assertIsNone(table.item(0, 2).data(role))
+            self.assertTrue(table.item(0, 7).text().startswith("已分类"))
+            self.assertFalse(table.item(0, 7).font().bold())
+            dialog.set_category_options({"统计": ["口播", "已删除"]})
+            self.assertIsNone(table.item(1, 2).data(role))
+            self.assertTrue(table.item(1, 7).text().startswith("已分类"))
+            combo.setCurrentIndex(0)
+            self.assertEqual(table.item(0, 2).data(role).color().name(), "#ffd36a")
+        finally:
+            dialog.close()
+
+    def test_all_overview_is_separate_read_only_and_requests_only_the_visible_day(self):
+        dialog = DailyQuantityDialog()
+        try:
+            day = "2026-09-25"
+            sent = []
+            dialog.all_overview_requested.connect(sent.append)
+            dialog.folder_day.setDate(QtCore.QDate.fromString(day, "yyyy-MM-dd"))
+            row = {"date": day, "sheet": "统计", "category": "甲", "01": 0, "02": 1, "03": 0, "total": 1}
+            dialog.show_result({"daily_counts": [row], "counted": 1})
+            self.assertEqual(sent, [])
+            self.assertEqual(dialog.tabs.tabText(1), "可填数据概览")
+            self.assertEqual(dialog.metric_values["total"].text(), "1")
+            self.assertEqual(dialog.summary_table.item(0, 3).data(QtCore.Qt.ItemDataRole.UserRole)["count"], 1)
+
+            dialog.tabs.setCurrentIndex(dialog.all_overview_tab_index)
+            self.assertEqual(sent, [day])
+            self.assertEqual(dialog.tabs.tabText(dialog.all_overview_tab_index), "所有数据概览")
+            dialog.show_all_overview({"date": day, "daily_counts": [dict(row, **{"03": 2, "total": 3})]})
+            self.assertEqual(dialog.all_overview_table.item(1, 5).text(), "3")
+            self.assertIsNone(dialog.all_overview_table.item(0, 3).data(QtCore.Qt.ItemDataRole.UserRole))
+            self.assertEqual(dialog.metric_values["total"].text(), "1")
+            self.assertEqual(dialog.summary_table.item(0, 3).text(), "1")
+
+            next_day = "2026-09-26"
+            dialog.folder_day.setDate(QtCore.QDate.fromString(next_day, "yyyy-MM-dd"))
+            self.assertEqual(sent, [day, next_day])
+            dialog.show_all_overview({"date": day, "daily_counts": [row]})
+            self.assertEqual(dialog.all_overview_table.rowCount(), 0)
         finally:
             dialog.close()
 
@@ -382,6 +471,55 @@ class DailyQuantityDialogTests(unittest.TestCase):
             self.assertTrue(edits[0]["included"])
             self.assertEqual(edits[1]["batch_slot"], "02")
             self.assertIn("由网盘目录确定", dialog.folder_status.text())
+        finally:
+            dialog.close()
+
+    def test_bulk_edits_recompute_overview_once_and_keep_all_changes(self):
+        dialog = DailyQuantityDialog()
+        day = "2026-09-25"
+        try:
+            dialog.folder_day.setDate(QtCore.QDate.fromString(day, "yyyy-MM-dd"))
+            dialog.set_category_options({"口播": ["短", "长"]})
+            dialog.show_external_records([
+                {"id": str(i), "drive_file_id": str(i), "file_name": f"{i:03}.mp4",
+                 "batch_date": day, "batch_slot": "01", "included": True,
+                 "sheet": "口播", "category": "短"} for i in range(180)
+            ], day=day)
+            with patch("app_plugins.builtin.task_delivery_daily_quantity.preview_external_day",
+                       wraps=preview_external_day) as preview:
+                dialog._set_external_inclusion(range(180), "uncheck")
+                self.assertEqual(preview.call_count, 1)
+                self.assertEqual(dialog._inventory_preview["counted"], 0)
+                preview.reset_mock()
+                dialog._set_external_slot(range(180), "02")
+                self.assertEqual(preview.call_count, 1)
+                self.assertTrue(all(item["batch_slot"] == "02" for item in dialog.external_edits()))
+                self.assertEqual(len(dialog.changed_external_edits()), 180)
+                dialog.external_table.selectAll()
+                dialog.bulk_sheet.setCurrentIndex(dialog.bulk_sheet.findData("口播"))
+                dialog.bulk_category.setCurrentIndex(dialog.bulk_category.findData("长"))
+                preview.reset_mock()
+                dialog._apply_bulk_category()
+                self.assertEqual(preview.call_count, 1)
+                self.assertTrue(all(item["category"] == "长" for item in dialog.external_edits()))
+        finally:
+            dialog.close()
+
+    def test_switching_between_valid_categories_updates_summary_without_status_text_change(self):
+        dialog = DailyQuantityDialog()
+        day = "2026-09-25"
+        try:
+            dialog.folder_day.setDate(QtCore.QDate.fromString(day, "yyyy-MM-dd"))
+            dialog.set_category_options({"口播": ["短", "长"]})
+            dialog.show_external_records([{"id": "a", "drive_file_id": "a", "file_name": "a.mp4",
+                "batch_date": day, "batch_slot": "01", "included": True, "sheet": "口播", "category": "短"}], day=day)
+            self.assertEqual(dialog.summary_table.item(0, 1).text(), "短")
+            item = dialog.external_table.item(0, 7)
+            before = item.text()
+            combo = dialog.external_table.cellWidget(0, 6)
+            combo.setCurrentIndex(combo.findData("长"))
+            self.assertEqual(item.text(), before)
+            self.assertEqual(dialog.summary_table.item(0, 1).text(), "长")
         finally:
             dialog.close()
 

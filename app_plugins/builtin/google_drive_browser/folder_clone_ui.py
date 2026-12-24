@@ -1,5 +1,6 @@
 """Explicit preview and confirmation for personal Drive cloud copies."""
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 from .folder_clone import PURPOSE, RESOURCE, STATUS, run_folder_clone, summary
 from .ownership import folder_id
@@ -62,7 +63,7 @@ class FolderCloneDialog(QtWidgets.QDialog):
 
     @staticmethod
     def label(text):
-        label = QtWidgets.QLabel(text)
+        label = WrappedHint(text)
         label.setWordWrap(True)
         label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         return label

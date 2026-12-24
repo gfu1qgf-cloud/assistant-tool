@@ -416,6 +416,36 @@ class TaskAudioSubtitlePluginTests(unittest.TestCase):
             self.assertEqual(result["failed"], 0)
             self.assertTrue(all(len(args) == 1 for args in messages))
 
+    def test_partial_batch_keeps_good_files_and_surfaces_failed_task_number(self):
+        from model.ElevenLabsSpeech import SpeechTransportFailure
+        from model.BackgroundTasks import BackgroundTaskResultError
+        from app_plugins.builtin.task_audio_subtitle import run_task_audio_job
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            msg = '配音：ElevenLabs 连不上（ConnectError，已自动重试 2 次）'
+            def create(_text, dest, **_kwargs):
+                path = Path(dest)
+                if path.parent.name == '164':
+                    raise SpeechTransportFailure(msg)
+                path.write_bytes(b'audio')
+                return True
+            payload = {'operation': 'audio', 'options': {'with_subtitles': False},
+                       'config': {}, 'config_path': '', 'audio_settings': {},
+                       'jobs': [{'task': {'task_id': identifier, 'task_audio_voice_id': 'fixture',
+                                           'task_audio_text': 'test'}, 'target_dir': str(root / identifier)}
+                                for identifier in ('163', '164', '165')]}
+            context = SimpleNamespace(is_canceled=lambda: False, log=lambda *_: None, report=lambda *_: None)
+            with patch('app_plugins.builtin.task_audio_subtitle.CreateAudioLatest', side_effect=create), \
+                    self.assertRaises(BackgroundTaskResultError) as caught:
+                run_task_audio_job(payload, context)
+            self.assertIn(f'任务 164：{msg}', str(caught.exception))
+            result = caught.exception.result
+            self.assertEqual(result['audio_generated'], 2)
+            self.assertEqual(result['failed'], 1)
+            self.assertTrue((root/'163'/'task_audio.mp3').is_file())
+            self.assertTrue((root/'165'/'task_audio.mp3').is_file())
+            self.assertFalse((root/'164'/'task_audio.mp3').exists())
+
 
 if __name__ == "__main__":
     unittest.main()

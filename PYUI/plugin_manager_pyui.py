@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from app_plugins.host import developer_reload_available, plugin_enabled_states
 
 
@@ -21,7 +22,7 @@ class PluginManagerDialog(QtWidgets.QDialog):
         title = QtWidgets.QLabel("选择这台电脑需要的插件", self)
         title.setStyleSheet("font-weight:600;font-size:16px;")
         layout.addWidget(title)
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             "勾选启用，取消勾选禁用；保存后重启生效。禁用不会删除配置或业务数据。\n"
             "发给组员前，可关闭垃圾分类提醒、做饭小助手等个人用途插件。", self)
         if developer_reload_available():
@@ -59,7 +60,7 @@ class PluginManagerDialog(QtWidgets.QDialog):
         self.table.itemChanged.connect(self.refresh_status)
         self.search.textChanged.connect(self.filter_rows)
         layout.addWidget(self.table, 1)
-        self.status = QtWidgets.QLabel(self)
+        self.status = WrappedHint(self)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         buttons = QtWidgets.QDialogButtonBox(self)

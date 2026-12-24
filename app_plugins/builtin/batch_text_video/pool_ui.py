@@ -1,6 +1,7 @@
 """Small reusable pool tables and an explicit pairing preview."""
 from pathlib import Path
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .component_ui import Combo
 from .pools import pairing_plan
 from .custom_pools import pool_choices, get_pool, assign_voices
@@ -274,7 +275,7 @@ class PairingDialog(QtWidgets.QDialog):
         self.table.setColumnWidth(4, 255)
         self.table.verticalHeader().setDefaultSectionSize(32)
         layout.addWidget(self.table, 1)
-        self.status = QtWidgets.QLabel()
+        self.status = WrappedHint()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.table.setToolTip('每行可指定人声；多选后右键可批量换人声。成品位置使用主窗口的导出设置。')

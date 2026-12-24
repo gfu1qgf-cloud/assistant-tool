@@ -70,27 +70,31 @@ def generate_srt_whisper_only(audio_path, text, output_srt_path, language="sk",
                                max_words_per_block=0,
                                max_chars_per_block=None,
                                block_gap_ms=None,
-                               model=None, cancelled=None, progress=None, model_loader=None):
+                               model=None, cancelled=None, progress=None, model_loader=None, model_runner=None):
     text = smart_split_sentences(text)
+
+    def align_with_model(loaded_model):
+        # None disables console progress bars in windowed apps with no stderr.
+        from stable_whisper.alignment import align as stable_align
+        return stable_align(loaded_model, audio_path, text=text, language=language, verbose=None)
+
     with whisper_inference(progress=progress, cancelled=cancelled):
-        if model is None and model_loader is not None:
-            model = model_loader()
-            if model is None:
-                raise RuntimeError("字幕模型加载器未返回模型。")
-            if cancelled and cancelled():
-                raise InterruptedError("已取消字幕模型处理。")
-        if model is None:
-            model = stable_whisper.load_faster_whisper(
-                "base", device="cpu", compute_type="int8"
-            )
-            result = model.align(audio_path, text=text, language=language, verbose=None)
+        if model_runner is not None:
+            result = model_runner(align_with_model)
         else:
-            # Reuse the loaded faster-whisper instance and original alignment
-            # algorithm. Only model use is serialized, not SRT formatting/I/O.
-            # In stable-whisper False enables tqdm; None disables console I/O.
-            # GUI/windowed processes can have sys.stderr=None.
-            from stable_whisper.alignment import align as stable_align
-            result = stable_align(model, audio_path, text=text, language=language, verbose=None)
+            if model is None and model_loader is not None:
+                model = model_loader()
+                if model is None:
+                    raise RuntimeError("字幕模型加载器未返回模型。")
+                if cancelled and cancelled():
+                    raise InterruptedError("已取消字幕模型处理。")
+            if model is None:
+                model = stable_whisper.load_faster_whisper(
+                    "base", device="cpu", compute_type="int8"
+                )
+                result = model.align(audio_path, text=text, language=language, verbose=None)
+            else:
+                result = align_with_model(model)
 
     _format_subtitle_result(result, output_srt_path, chars_per_line, max_lines,
                             include_line_breaks, max_words_per_block,

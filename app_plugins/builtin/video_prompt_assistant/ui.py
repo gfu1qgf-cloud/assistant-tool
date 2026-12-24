@@ -2,6 +2,7 @@ from model.QtThreadLifecycle import connect_thread_finished, thread_is_active
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.ClipboardHelper import set_internal_clipboard_text
 
 from .cases import PromptCaseStore
@@ -79,7 +80,7 @@ class VideoPromptDialog(QtWidgets.QDialog):
 
     def _build_ui(self):
         root = QtWidgets.QVBoxLayout(self)
-        heading = QtWidgets.QLabel("看图只负责判断画面；提示词沿用你常用的说法。生成前可自己改。")
+        heading = WrappedHint("看图只负责判断画面；提示词沿用你常用的说法。生成前可自己改。")
         heading.setWordWrap(True)
         root.addWidget(heading)
         splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
@@ -111,7 +112,7 @@ class VideoPromptDialog(QtWidgets.QDialog):
         self.analyze_button = QtWidgets.QPushButton("用 Gemini 看图并刷新方案")
         self.analyze_button.clicked.connect(self.analyze)
         left_layout.addWidget(self.analyze_button)
-        self.status = QtWidgets.QLabel("不使用看图服务时，仍可手动选类型生成通用方案。")
+        self.status = WrappedHint("不使用看图服务时，仍可手动选类型生成通用方案。")
         self.status.setWordWrap(True)
         left_layout.addWidget(self.status)
         splitter.addWidget(left)

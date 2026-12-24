@@ -3,6 +3,7 @@ import json
 import uuid
 
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from app_paths import APP_ROOT
 from .setup_support import (inspect_extension, project_url, project_identity,
                             project_block, setup_project_entry, EXTENSION_VERSION, OPTIONS_URL, EXTENSIONS_URL, compatible_extension,
@@ -43,11 +44,11 @@ class ConnectionSetup(QtWidgets.QGroupBox):
         self.project = QtWidgets.QLineEdit(self); self.project.setPlaceholderText('可以留空；浏览器打开后进入项目并复制地址，程序会自动识别')
         form.addRow('Chrome 配置', self.profile); form.addRow('本配置的 Flow 项目地址', self.project)
         layout.addLayout(form)
-        self.connection_label = QtWidgets.QLabel(self)
+        self.connection_label = WrappedHint(self)
         self.connection_label.setWordWrap(True)
         self.connection_label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         layout.addWidget(self.connection_label)
-        self.status = QtWidgets.QLabel('选择 Chrome 配置，点击“打开浏览器并连接”；已有地址会直接进入项目。', self)
+        self.status = WrappedHint('选择 Chrome 配置，点击“打开浏览器并连接”；已有地址会直接进入项目。', self)
         self.status.setWordWrap(True); self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         layout.addWidget(self.status)
         row = QtWidgets.QHBoxLayout()
@@ -77,7 +78,7 @@ class ConnectionSetup(QtWidgets.QGroupBox):
         self.options_button.setAutoDefault(False); self.options_button.setEnabled(False)
         self.options_button.clicked.connect(self.open_options); backup.addWidget(self.options_button)
         backup.addStretch(); layout.addLayout(backup)
-        self.hint = QtWidgets.QLabel('已有项目地址：点①，主程序打开项目，扩展后台自动领取并保存连接凭据，再通过 WebSocket 连接。'
+        self.hint = WrappedHint('已有项目地址：点①，主程序打开项目，扩展后台自动领取并保存连接凭据，再通过 WebSocket 连接。'
             '无需复制 Token 或配对信息。首次未设置项目时，才需要在 Flow 中复制一次项目地址；下次直接使用已保存的地址。', self)
         self.hint.setWordWrap(True); layout.addWidget(self.hint)
         self.profile.currentIndexChanged.connect(self.changed_profile)

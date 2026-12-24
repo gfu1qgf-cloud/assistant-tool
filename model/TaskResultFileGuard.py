@@ -113,7 +113,6 @@ def copy_if_ready_and_updated(src, dst):
             target = dst.stat()
             if (before.st_mtime_ns <= target.st_mtime_ns
                     and before.st_size == target.st_size):
-                print(f"跳过未更新: {dst}")
                 return False
         require_settled_video(src, before)
     # Do not deny a new render write for the duration of a large file copy.

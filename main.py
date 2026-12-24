@@ -37,9 +37,9 @@ from app_paths import APP_ROOT
 from model.OfflineMode import configure_offline, is_offline, install_qt_network_guard
 
 # Install before Qt, cloud SDKs, models and plugins (also in Resolve workers).
-_protected_start = (APP_ROOT / 'storage_bootstrap.json').exists() or '--configure-veracrypt' in sys.argv
-# Never read the former private configuration before selecting the bound VC.
-configure_offline(APP_ROOT / ('__vc_startup_no_config__' if _protected_start else 'config.json'))
+# Apply forced offline settings before Qt; load persistent settings only
+# after a verified encrypted store has been bound.
+configure_offline(None)
 
 # The frozen executable doubles as the isolated Resolve worker. Dispatch
 # before importing Qt/ML modules so one worker never starts the GUI.
@@ -59,25 +59,20 @@ from qt_compat import QtCore, QtGui, QtNetwork, QtWidgets
 install_qt_network_guard(QtCore, QtGui, QtNetwork)
 
 def main():
+    from model.ComboBoxWheelGuard import ComboBoxWheelGuard
+
     app = QtWidgets.QApplication(sys.argv)
-    storage = None
-    try:
-        from PYUI.first_run_pyui import configure_first_use
-        first_use = configure_first_use(APP_ROOT, force_vc='--configure-veracrypt' in sys.argv)
-        if first_use is None:
-            return 0
-    except Exception as error:
-        QtWidgets.QMessageBox.critical(None, '首次配置未就绪', str(error))
-        return 2
+    app.combo_box_wheel_guard = ComboBoxWheelGuard(app)
+    app.installEventFilter(app.combo_box_wheel_guard)
     try:
         from PYUI.protected_storage_pyui import configure_startup
-        storage = configure_startup(APP_ROOT,
-            force='--configure-veracrypt' in sys.argv or first_use.mode in {'veracrypt', 'existing_veracrypt'},
-            initial_config=first_use.initial_config, existing_only=first_use.mode == 'existing_veracrypt')
+        storage = configure_startup(APP_ROOT, force=True)
     except Exception as error:
         # No private logger, old config or plugin has been initialized yet.
         QtWidgets.QMessageBox.critical(None, '加密存储未就绪', str(error))
         return 2
+    if storage is None:
+        return 0
     from app_paths import DATA_ROOT
     configure_offline(DATA_ROOT / 'config.json')
     # The first-use wizard / selected VC may have enabled offline mode after
@@ -85,7 +80,6 @@ def main():
     install_qt_network_guard(QtCore, QtGui, QtNetwork)
     from model.AppLogger import (configure_application_logging, install_exception_hooks,
         install_qt_message_logging, shutdown_application_logging, remove_qt_message_logging)
-    from model.ComboBoxWheelGuard import ComboBoxWheelGuard
     from model.AppTheme import apply_configured_ui_theme
     from model.AppIcon import application_icon
     from globalValue import globalValue
@@ -108,8 +102,6 @@ def main():
     app.setWindowIcon(application_icon(APP_ROOT))
     install_qt_message_logging()
     apply_configured_ui_theme(app, DATA_ROOT / "config.json")
-    app.combo_box_wheel_guard = ComboBoxWheelGuard(app)
-    app.installEventFilter(app.combo_box_wheel_guard)
     Dialog = MainDialog()
     if storage:
         from PYUI.protected_storage_pyui import StorageMonitor

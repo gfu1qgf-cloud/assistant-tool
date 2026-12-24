@@ -1,5 +1,6 @@
 from pathlib import Path
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .calendar import clock, CalendarError
 from .update import DEFAULT_PAGE, allowed_url
 from .weather import options as weather_options
@@ -109,17 +110,17 @@ class WasteSettingsPage:
         self.weather_minutes = QtWidgets.QSpinBox()
         self.weather_minutes.setRange(30, 720)
         self.weather_minutes.setSuffix(" 分钟")
-        self.weather_city = QtWidgets.QLabel()
+        self.weather_city = WrappedHint()
         self.weather_city.setWordWrap(True)
         weather_form.addRow(self.weather_enabled)
         weather_form.addRow(self.weather_auto)
         weather_form.addRow("刷新间隔", self.weather_minutes)
         weather_form.addRow("城市（在助手的“天气”分页更换）", self.weather_city)
-        privacy = QtWidgets.QLabel("不开启则不请求天气；离线模式禁止查询。服务可看到IP及查询坐标，不自动定位。无需API Key，免费接口仅限个人/非商业使用。")
+        privacy = WrappedHint("不开启则不请求天气；离线模式禁止查询。服务可看到IP及查询坐标，不自动定位。无需API Key，免费接口仅限个人/非商业使用。")
         privacy.setWordWrap(True)
         weather_form.addRow(privacy)
         layout.addWidget(weather)
-        self.note = QtWidgets.QLabel(
+        self.note = WrappedHint(
             "默认晚上 22:00 提醒，确定按钮至少等待 30 秒。程序需保持运行；睡眠/重启后在 06:00 前补提醒。"
             "弹窗只阻止本软件，不锁整个电脑。尿布专项默认不提醒，可在插件面板启用。"
             "官网解析目前适配 Valle Lomellina 的 TeknoService 日历格式；遇到格式变化保留旧数据并报错。")

@@ -284,7 +284,7 @@ def _preview_task(task, path, start, stop):
         raise ValueError("播放头附近没有可播放区间。")
     preview = dict(task, output_dir=str(path.parent), clips=clips)
     preview[PROJECT_KEY] = _pack(remap_tracks(active_tracks(task, spans), mapping), main_spans(preview))
-    return preview, cursor
+    return preview, cursor, mapping[0][0]
 
 
 def render_preview(payload, context):
@@ -299,7 +299,7 @@ def render_preview(payload, context):
         for source, version in payload["versions"].items():
             if version_of(source) != version:
                 raise ValueError(f"排队期间素材变化：{Path(source).name}")
-        sliced, length = _preview_task(task, path, payload["start"], payload["stop"])
+        sliced, length, timeline_start = _preview_task(task, path, payload["start"], payload["stop"])
         require_media_output(path)
         data_directory(path.parent).ensure(parents=True, exist_ok=False)
         started = True
@@ -308,7 +308,7 @@ def render_preview(payload, context):
             lambda message: context.report(message, None), context.is_canceled,
             output_basename="preview", generate_srt=False, preview_max_edge=840)
         context.check_canceled()
-        return {"preview": result["video"], "duration": length / 1000}
+        return {"preview": result["video"], "duration": length / 1000, "timeline_start_ms": timeline_start}
     except InterruptedError as error:
         if started:
             data_io.rmtree(path.parent, ignore_errors=True)

@@ -2,6 +2,7 @@
 import re
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .google_node_ops import _column, _letters, sheet_cells, sheet_range
 
 
@@ -67,7 +68,7 @@ class SheetRangeEditor(QtWidgets.QWidget):
         except ValueError:
             start_col,start_row,end_col,end_row = 1,1,1,1
         outer.addWidget(self.cells)
-        self.hint = QtWidgets.QLabel(self)
+        self.hint = WrappedHint(self)
         self.hint.setWordWrap(True)
         self.hint.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         outer.addWidget(self.hint)

@@ -3,6 +3,7 @@
 from datetime import datetime
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 from model.ClipboardHelper import set_internal_clipboard_text
 from model.DailyLinkHistory import daily_task_sheet_failures, history_dates
@@ -111,7 +112,7 @@ class DeliveryInboxDialog(QtWidgets.QDialog):
         self.setWindowTitle("交付待办")
         self.resize(1040, 600)
         layout = QtWidgets.QVBoxLayout(self)
-        hint = QtWidgets.QLabel("汇总本地记录，不实时查询网盘或表格；需修改审核状态请进入“审核提醒”。", self)
+        hint = WrappedHint("汇总本地记录，不实时查询网盘或表格；需修改审核状态请进入“审核提醒”。", self)
         hint.setWordWrap(True)
         layout.addWidget(hint)
         filters = QtWidgets.QHBoxLayout()

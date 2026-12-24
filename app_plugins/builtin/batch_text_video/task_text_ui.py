@@ -2,6 +2,7 @@
 from model.QtThreadLifecycle import connect_thread_finished
 import traceback
 from qt_compat import QtCore,QtGui,QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .component_ui import Combo
 from .task_texts import read_sheet_records,entry_from_record,split_title_body
 
@@ -30,7 +31,7 @@ class TaskTextImportDialog(QtWidgets.QDialog):
         self.entries = []
         self.worker = None
         layout = QtWidgets.QVBoxLayout(self)
-        self.note = QtWidgets.QLabel()
+        self.note = WrappedHint()
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
         tools = QtWidgets.QHBoxLayout()
@@ -88,7 +89,7 @@ class TaskTextImportDialog(QtWidgets.QDialog):
         self.preview.setMaximumHeight(150)
         self.preview.setPlaceholderText("选中任务查看完整标题和正文")
         layout.addWidget(self.preview)
-        self.status = QtWidgets.QLabel("读取中…" if path else "")
+        self.status = WrappedHint("读取中…" if path else "")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok |

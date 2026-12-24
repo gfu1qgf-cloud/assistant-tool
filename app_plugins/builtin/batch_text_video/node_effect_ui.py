@@ -1,5 +1,6 @@
 """GUI-only named workflow selection; no graph execution in an editor signal."""
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .node_effects import TYPE_ID
 
 
@@ -33,10 +34,10 @@ class NodeEffectProperties(QtWidgets.QWidget):
         self.open.clicked.connect(lambda: self.open_editor(False))
         self.new.clicked.connect(lambda: self.open_editor(True))
         layout.addLayout(row)
-        self.status = QtWidgets.QLabel(); self.status.setWordWrap(True)
+        self.status = WrappedHint(); self.status.setWordWrap(True)
         self.status.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         layout.addWidget(self.status)
-        note = QtWidgets.QLabel('输入是当前已分配的背景视频、任务／人声SRT、标题正文、最终时长与画布。\n'
+        note = WrappedHint('输入是当前已分配的背景视频、任务／人声SRT、标题正文、最终时长与画布。\n'
             '“返回视频操作”可以连接多个操作节点，按连线顺序合成；不用再接解算或导出节点。\n\n'
             '此控件所在位置决定操作覆盖顺序，上方图层在节点效果之后再叠加。位置、字体等在工作流里设置。\n'
             '默认按视频身份随机，同一视频播放预览与导出可复现；全局循环值按当前完整队列位置提供。\n\n'

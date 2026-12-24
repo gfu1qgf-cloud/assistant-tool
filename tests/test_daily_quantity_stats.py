@@ -24,6 +24,22 @@ from model.DailyQuantityStats import (
 
 
 class DailyQuantityTests(unittest.TestCase):
+    def test_daily_drive_scan_with_unbound_account_fails_before_listing_or_writing(self):
+        from model import GoogleDriveHelper as drive
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "statistics.sqlite3"
+            config = {"drive_parent_folder_id": "parentFolderId12345"}
+            with (patch.object(drive, 'TOKEN_FILE', Path(directory) / 'missing-token.json'),
+                  patch.object(drive, 'require_online'),
+                  patch('model.GoogleAccounts.load_managed_service', return_value=None) as accounts,
+                  patch('model.MaterialDriveSync._folder_children') as listing):
+                with self.assertRaisesRegex(drive.DriveAuthorizationRequired, '网盘账号'):
+                    scan_daily_drive_date(config, directory, '2026-09-26', state_path=path, records=[])
+                accounts.assert_called_once_with('drive', profile='task_delivery')
+                listing.assert_not_called()
+            self.assertFalse(path.exists())
+
     def test_category_loading_is_local_without_creator_url_or_network(self):
         from model.DailyQuantityCategories import CategoryStore
         with tempfile.TemporaryDirectory() as directory:
@@ -48,9 +64,7 @@ class DailyQuantityTests(unittest.TestCase):
         self.assertEqual(preview["daily_counts"][0]["02"], 68)
 
     def test_manual_slot_survives_rescanning_nonperiod_folder(self):
-        config = {"daily_quantity_sheet_url": "fake-id",
-                  "drive_parent_folder_id": "parentFolderId12345",
-                  "task_submission_creator": "本人"}
+        config = {"drive_parent_folder_id": "parentFolderId12345"}
         day = "2026-09-26"
         def children(_service, folder_id):
             if folder_id == "parentFolderId12345":

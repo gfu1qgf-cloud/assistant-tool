@@ -2,6 +2,7 @@
 import copy
 from pathlib import Path
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .component_ui import Combo
 from .pool_ui import ResourceTable
 from .custom_pools import (POOL_TYPES, MAX_POOL_ITEMS, create_pool, get_pool, add_pool_paths,
@@ -20,7 +21,7 @@ class NewPoolDialog(QtWidgets.QDialog):
         self.name.setPlaceholderText("例如：语音池、片头素材、白色水印")
         self.category, self.kind = Combo(), Combo()
         self.category.addItems(["视觉元素", "听觉元素", "文字元素"])
-        self.note = QtWidgets.QLabel()
+        self.note = WrappedHint()
         self.note.setWordWrap(True)
         form.addRow("名称", self.name)
         form.addRow("类别", self.category)
@@ -64,7 +65,7 @@ class ImagePoolBindingDialog(QtWidgets.QDialog):
         self.mode.addItem("逐视频轮换（跟随池更新）", "rotate")
         self.mode.addItem("固定使用其中一张", "fixed")
         self.mode.setCurrentIndex(0 if layer.get("source") == "pool" else 1)
-        self.note = QtWidgets.QLabel()
+        self.note = WrappedHint()
         self.note.setWordWrap(True)
         form.addRow("资源池", self.pool)
         form.addRow("使用方式", self.mode)

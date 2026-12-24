@@ -3,6 +3,7 @@ from datetime import date, timedelta
 from html import escape
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.ClipboardHelper import set_internal_clipboard_text
 from model.ReviewSheetDrafts import (
     HEADERS, RECENT_DAYS, mark_review_drafts_pasted, recover_recent_review_drafts,
@@ -29,7 +30,7 @@ class ReviewDraftDialog(QtWidgets.QDialog):
         self.resize(850, 450)
         self.records, self.visible_rows = [], []
         layout = QtWidgets.QVBoxLayout(self)
-        note = QtWidgets.QLabel("只保存本地。复制后，在 Google 审核表选中第一行空白的「提交日期」格，再粘贴。"
+        note = WrappedHint("只保存本地，今天最新入表的记录排在最上面。复制后，在 Google 审核表选中第一行空白的「提交日期」格，再粘贴。"
                                 "成品栏显示可点击的文件名；只复制三列数据，不带表头。")
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -39,6 +40,9 @@ class ReviewDraftDialog(QtWidgets.QDialog):
         self.day = QtWidgets.QComboBox()
         self.day.currentIndexChanged.connect(self.render)
         bar.addWidget(self.day)
+        self.today_button = QtWidgets.QPushButton("回到今天")
+        self.today_button.clicked.connect(lambda: self.refresh(reset_day=True))
+        bar.addWidget(self.today_button)
         self.show_pasted = QtWidgets.QCheckBox("显示已粘贴／已替换")
         self.show_pasted.toggled.connect(self.render)
         bar.addWidget(self.show_pasted)
@@ -62,7 +66,7 @@ class ReviewDraftDialog(QtWidgets.QDialog):
         layout.addWidget(self.table, 1)
 
         buttons = QtWidgets.QHBoxLayout()
-        self.status = QtWidgets.QLabel()
+        self.status = WrappedHint()
         self.status.setWordWrap(True)
         buttons.addWidget(self.status, 1)
         self.copy_selected_button = QtWidgets.QPushButton("复制所选行")
@@ -79,13 +83,14 @@ class ReviewDraftDialog(QtWidgets.QDialog):
         self.refresh()
 
     def refresh(self, *, recover=False, reset_day=False):
+        today = date.today().isoformat()
+        shown_before = {row["id"] for row in self.records if row["date"] == today and self._pending(row)}
         try:
             recovered = recover_recent_review_drafts(self.load_config()) if recover else 0
             self.records = review_drafts()
         except (OSError, ValueError) as error:
             self.status.setText(str(error))
             return
-        today = date.today().isoformat()
         selected = today if reset_day else self.day.currentData() or today
         threshold = (date.today() - timedelta(days=RECENT_DAYS - 1)).isoformat()
         dates = {row["date"] for row in self.records} | {today}
@@ -96,27 +101,48 @@ class ReviewDraftDialog(QtWidgets.QDialog):
                 self.day.addItem(label, day)
             self.day.setCurrentIndex(max(0, self.day.findData(selected)))
         self.render()
+        if selected == today and (reset_day or any(row["id"] not in shown_before and self._pending(row)
+                                                   for row in self.visible_rows)):
+            self.table.scrollToTop()
         if recover:
             self.status.setText(f"从最近 {RECENT_DAYS} 天本机记录补找 {recovered} 条；未联网、未写云端。")
 
     def render(self, *_):
         day = self.day.currentData()
-        rows = [row for row in self.records if row["date"] == day]
+        today = date.today().isoformat()
+        rows, seen, updates = [], set(), set()
+        today_pending = 0
+        for row in self.records:
+            if row["date"] == day:
+                rows.append(row)
+                if row.get("review_resubmitted") or row["key"] in seen:
+                    updates.add(row["id"])
+            seen.add(row["key"])
+            if row["date"] == today and self._pending(row):
+                today_pending += 1
+        if day == today:
+            rows.reverse()
         pending = sum(self._pending(row) for row in rows)
         pasted = sum(bool(row.get("pasted")) for row in rows)
         replaced = sum(bool(row.get("superseded")) for row in rows)
         self.visible_rows = [row for row in rows if self.show_pasted.isChecked() or self._pending(row)]
+        self.today_button.setVisible(day != today)
+        self.today_button.setText(f"回到今天（{today_pending} 条待填）")
         fallback = review_submitter(self.load_config())
         with QtCore.QSignalBlocker(self.table):
             self.table.clearContents()
             self.table.clearSelection()
             self.table.setRowCount(len(self.visible_rows))
             for index, row in enumerate(self.visible_rows):
-                for col, value in enumerate((row["date"], row["submitter"] or fallback, row["name"])):
+                updated = row["id"] in updates
+                title = ("【更新】" if updated else "") + row["name"]
+                for col, value in enumerate((row["date"], row["submitter"] or fallback, title)):
                     item = QtWidgets.QTableWidgetItem(value)
                     state = "已被同链接新版替换，不再作为待填行" if row.get("superseded") else (
                         "已粘贴" if row.get("pasted") else "未标记粘贴")
                     tip = row["name"] + "\n" + state
+                    if updated:
+                        tip += "\n同一成品链接的后续版本。"
                     if col == 2 and not row.get("superseded"):
                         tip += "\n双击打开：" + row["link"]
                         item.setForeground(self.table.palette().color(QtGui.QPalette.ColorRole.Link))
@@ -164,7 +190,9 @@ class ReviewDraftDialog(QtWidgets.QDialog):
         self._copy([row for row in self._selected() if not row.get("superseded")])
 
     def copy_all(self):
-        self._copy([row for row in self.visible_rows if self._pending(row)])
+        # Keep copy-all in the original receipt order even when today is newest-first onscreen.
+        day = self.day.currentData()
+        self._copy([row for row in self.records if row["date"] == day and self._pending(row)])
 
     def mark_selected_pasted(self):
         ids = {row["id"] for row in self._selected() if self._pending(row)}

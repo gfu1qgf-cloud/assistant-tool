@@ -3,6 +3,7 @@ from functools import wraps
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.AppDataStorage import data_file
 from model.DrivePreviewCache import DrivePreviewCache
 from model.GoogleDriveBrowser import (FOLDER, SHORTCUT, bookmark, configure_client, item_link,
@@ -110,7 +111,7 @@ class DriveBrowserDialog(QtWidgets.QDialog):
         self.thumb_size.setCurrentIndex(1); self.thumb_size.activated.connect(self.resize_thumbnails); row.addWidget(self.thumb_size)
         splitter.addWidget(panel)
         panel = QtWidgets.QWidget(); right = QtWidgets.QVBoxLayout(panel); right.setContentsMargins(0, 0, 0, 0)
-        self.details = QtWidgets.QLabel('单击看完整缩略图，双击打开文件夹／完整预览'); self.details.setWordWrap(True); self.details.setTextFormat(QtCore.Qt.TextFormat.PlainText); right.addWidget(self.details)
+        self.details = WrappedHint('单击看完整缩略图，双击打开文件夹／完整预览'); self.details.setWordWrap(True); self.details.setTextFormat(QtCore.Qt.TextFormat.PlainText); right.addWidget(self.details)
         self.views = QtWidgets.QStackedWidget(); self.image = ImageView(); self.views.addWidget(self.image)
         # Instantiate the decoder only when a video is explicitly opened.
         self.player = None
@@ -126,7 +127,7 @@ class DriveBrowserDialog(QtWidgets.QDialog):
         footer = QtWidgets.QHBoxLayout(); root.addLayout(footer)
         self.progress = QtWidgets.QProgressBar(); self.progress.setRange(0, 100); footer.addWidget(self.progress, 1)
         self.cancel = QtWidgets.QPushButton('取消当前操作'); self.cancel.clicked.connect(self.cancel_job); self.cancel.setEnabled(False); footer.addWidget(self.cancel)
-        self.status = QtWidgets.QLabel('首次准备需要联网；成功缓存后可离线看图。不使用Google裁切缩略图。')
+        self.status = WrappedHint('首次准备需要联网；成功缓存后可离线看图。不使用Google裁切缩略图。')
         self.status.setWordWrap(True); self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText); root.addWidget(self.status)
         for button in self.findChildren(QtWidgets.QPushButton): button.setAutoDefault(False)
         self.cache_root, self.cache_limits = None, {}

@@ -1,4 +1,5 @@
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .google_node_ops import google_id
 from .google_nodes import SPECS, account_rows
 from .sheet_range_editor import SheetRangeEditor
@@ -14,7 +15,7 @@ class SnapshotDialog(QtWidgets.QDialog):
         self.setWindowTitle('Google 表格快照')
         self.resize(840,690)
         layout=QtWidgets.QVBoxLayout(self)
-        hint=QtWidgets.QLabel('手动抓取指定区域后，可在节点里反复使用同一份快照。不自动刷新、不写表。'
+        hint=WrappedHint('手动抓取指定区域后，可在节点里反复使用同一份快照。不自动刷新、不写表。'
                               '每次抓取都形成独立版本，默认只保留在本次会话。')
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -59,7 +60,7 @@ class SnapshotDialog(QtWidgets.QDialog):
         self.table=QtWidgets.QTableWidget()
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         layout.addWidget(self.table,1)
-        self.status=QtWidgets.QLabel()
+        self.status=WrappedHint()
         self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)

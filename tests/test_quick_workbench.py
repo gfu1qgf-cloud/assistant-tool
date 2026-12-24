@@ -1,15 +1,19 @@
 import hashlib
+import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from uuid import UUID
 
 from PIL import Image
 
 from app_plugins.builtin.quick_workbench.images import IMAGE_EXTENSIONS, run_image_split, split_image
+from app_plugins.builtin.quick_workbench.file_wrap import run_file_wrap, wrap_file
 from app_plugins.builtin.quick_workbench.clipboard import CLIP_FILE, ClipboardHistory, clip_mime, make_clip, clip_from_mime
 from app_plugins.builtin.quick_workbench.orbit import DEFAULT_BALL_SIZE, MAX_BALL_SIZE, layout_orbit
 from app_plugins.builtin.quick_workbench.plugin import CONFIG_KEY, HOTKEY_KEY, STATE_FILE, FileOperation, QuickWorkbenchPlugin, QuickWorkbenchSettings
@@ -17,14 +21,235 @@ from app_plugins.builtin.quick_workbench.clipboard_panel import panel_placement
 from app_plugins.builtin.quick_workbench.satellite_ui import MAX_VISIBLE_TRACES, circuit_lines, satellite_layout
 from app_plugins.builtin.quick_workbench.task_progress import TaskIndicator, task_indicator
 from app_plugins.builtin.quick_workbench.route_history import HISTORY_FILE, RouteHistory, file_kind
+from app_plugins.builtin.quick_workbench.video_frames import extract_first_frame, run_video_first_frames
+from app_plugins.builtin.quick_workbench.video_mov import convert_webm_to_mov, run_webm_to_mov
 from model.AppDataStorage import ApplicationStorage
-from model.BackgroundTasks import BackgroundTaskManager, BackgroundTaskResultError, TaskRunContext
+from model.BackgroundTasks import BackgroundTaskCanceled, BackgroundTaskManager, BackgroundTaskResultError, TaskRunContext
 from model.GlobalHotkey import DEFAULT_QUICK_WORKBENCH_HOTKEY, QUICK_WORKBENCH_HOTKEY_ID, GlobalHotkeyManager
+from model.MediaThumbnail import resolve_thumbnail_ffmpeg
+from model.video_retrieval.frames import resolve_tools
 from qt_compat import QtCore, QtGui, QtTest, QtWidgets
 
 
 def _digest(path):
     return hashlib.sha256(path.read_bytes()).digest()
+
+
+def _write_two_frame_video(ffmpeg, path):
+    width, height = 48, 80
+    first = bytes(width * height * 3)
+    second = b"\xff\x20\x10" * (width * height)
+    codec = ["-c:v", "ffv1"] if path.suffix == ".mkv" else ["-c:v", "mpeg4", "-pix_fmt", "yuv420p"]
+    subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                    "-video_size", f"{width}x{height}", "-framerate", "2", "-i", "pipe:0",
+                    *codec, "-threads", "1", str(path)], input=first + second,
+                   capture_output=True, check=True, timeout=15,
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def _media_output(args, data=None):
+    result = subprocess.run(args, input=data, capture_output=True, timeout=15,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if result.returncode:
+        raise AssertionError(result.stderr.decode("utf-8", "replace"))
+    return result.stdout
+
+
+def _write_alpha_webm(ffmpeg, path, audio=False):
+    frame = (b"\x20\xcc\x44\x00" * 24 + b"\x74\x20\xff\xff" * 24) * 80
+    _media_output([ffmpeg, "-nostdin", "-v", "error", "-f", "rawvideo", "-pixel_format", "rgba",
+                   "-video_size", "48x80", "-framerate", "24", "-i", "pipe:0",
+                   *(["-f", "lavfi", "-i", "sine=duration=0.25:sample_rate=48000", "-c:a", "libopus"] if audio else []),
+                   "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-threads", "1",
+                   "-f", "webm", str(path)], frame * 6)
+
+
+class WebmMovTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def test_alpha_rgb_and_audio_match_and_existing_output_is_not_overwritten(self):
+        try:
+            ffmpeg, ffprobe = resolve_tools()
+        except FileNotFoundError:
+            self.skipTest("本机没有 FFmpeg/FFprobe")
+        source = self.root / "竖屏 透明.WEBM"
+        _write_alpha_webm(ffmpeg, source, audio=True)
+        original = _digest(source)
+        prior = source.with_suffix(".mov")
+        prior.write_bytes(b"existing")
+        target = convert_webm_to_mov(source, ffmpeg, ffprobe)
+        self.assertEqual(target.name, "竖屏 透明 (2).mov")
+        self.assertEqual(prior.read_bytes(), b"existing")
+        self.assertEqual(_digest(source), original)
+
+        def video_bytes(path, decoder=()):
+            return _media_output([ffmpeg, "-v", "error", *decoder, "-i", str(path), "-map", "0:v:0",
+                                  "-fps_mode", "passthrough", "-pix_fmt", "argb", "-f", "rawvideo", "-"])
+
+        def audio_bytes(path):
+            return _media_output([ffmpeg, "-v", "error", "-i", str(path), "-map", "0:a:0",
+                                  "-c:a", "pcm_f32le", "-f", "f32le", "-"])
+
+        original_frames = video_bytes(source, ("-c:v", "libvpx-vp9"))
+        self.assertEqual(len(original_frames), 6 * 48 * 80 * 4)
+        self.assertEqual(set(original_frames[0::4]), {0, 255})
+        self.assertEqual(video_bytes(target), original_frames)
+        self.assertEqual(audio_bytes(target), audio_bytes(source))
+
+        def times(path):
+            info = json.loads(_media_output([ffprobe, "-v", "error", "-select_streams", "v:0",
+                    "-show_packets", "-show_entries", "packet=pts_time", "-of", "json", str(path)]))
+            result = [float(packet["pts_time"]) for packet in info["packets"]]
+            return [round(value - result[0], 3) for value in result]
+
+        self.assertEqual(times(target), times(source))
+
+    def test_bad_input_does_not_block_the_other_file(self):
+        try:
+            ffmpeg, _ffprobe = resolve_tools()
+        except FileNotFoundError:
+            self.skipTest("本机没有 FFmpeg/FFprobe")
+        bad, good = self.root / "坏片.webm", self.root / "好片.webm"
+        bad.write_bytes(b"not a video")
+        _write_alpha_webm(ffmpeg, good)
+        context = TaskRunContext(threading.Event(), lambda *_: None, lambda *_: None)
+        with self.assertRaises(BackgroundTaskResultError) as caught:
+            run_webm_to_mov({"files": [str(bad), str(good)]}, context)
+        self.assertEqual(caught.exception.result["paths"], [str(good.with_suffix(".mov"))])
+        self.assertFalse(bad.with_suffix(".mov").exists())
+        self.assertFalse(list(self.root.glob(".quick-mov-*")))
+
+    def test_interrupted_encode_never_leaves_temporary_or_final_file(self):
+        source = self.root / "网页视频.webm"
+        source.write_bytes(b"original")
+        track = {"codec_name": "vp9", "pix_fmt": "yuv420p", "width": 48, "height": 80,
+                 "time_base": "1/1000", "index": 0}
+
+        def interrupted(args, **_options):
+            Path(args[-1]).write_bytes(b"incomplete")
+            raise BackgroundTaskCanceled()
+
+        module = "app_plugins.builtin.quick_workbench.video_mov."
+        with patch(module + "_probe", return_value=(track, [], "1")), \
+                patch(module + "run_process", side_effect=interrupted):
+            with self.assertRaises(BackgroundTaskCanceled):
+                convert_webm_to_mov(source, "ffmpeg", "ffprobe")
+        self.assertEqual(list(self.root.iterdir()), [source])
+        self.assertEqual(source.read_bytes(), b"original")
+
+
+class VideoFirstFrameTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def test_saves_actual_first_frame_and_preserves_source_and_existing_png(self):
+        ffmpeg = resolve_thumbnail_ffmpeg()
+        if not ffmpeg:
+            self.skipTest("本机没有 FFmpeg")
+        source = self.root / "开场 短片 (100%).mkv"
+        _write_two_frame_video(ffmpeg, source)
+        original = _digest(source)
+        prior = source.with_name(source.stem + "_首帧.png")
+        prior.write_bytes(b"existing output")
+        image = extract_first_frame(source, ffmpeg)
+        self.assertEqual(image.name, source.stem + "_首帧 (2).png")
+        with Image.open(image) as output:
+            self.assertEqual(output.size, (48, 80))
+            self.assertEqual(output.convert("RGB").getextrema(), ((0, 0), (0, 0), (0, 0)))
+        self.assertEqual(prior.read_bytes(), b"existing output")
+        self.assertEqual(_digest(source), original)
+
+    def test_corrupt_video_does_not_block_next_video(self):
+        ffmpeg = resolve_thumbnail_ffmpeg()
+        if not ffmpeg:
+            self.skipTest("本机没有 FFmpeg")
+        bad, good = self.root / "损坏.mp4", self.root / "正常.mkv"
+        bad.write_bytes(b"not a video")
+        _write_two_frame_video(ffmpeg, good)
+        context = TaskRunContext(threading.Event(), lambda *_: None, lambda *_: None)
+        with self.assertRaises(BackgroundTaskResultError) as caught:
+            run_video_first_frames({"files": [str(bad), str(good)]}, context)
+        result = caught.exception.result
+        self.assertEqual(result["completed"], 1)
+        self.assertEqual(result["paths"], [str(self.root / "正常_首帧.png")])
+        self.assertEqual(len(result["failures"]), 1)
+        self.assertFalse((self.root / "损坏_首帧.png").exists())
+        self.assertEqual(bad.read_bytes(), b"not a video")
+
+    def test_timed_out_decoder_cannot_publish_a_partial_png(self):
+        source = self.root / "原视频.mp4"
+        source.write_bytes(b"original")
+
+        def timeout(args, **_options):
+            Path(args[-1]).write_bytes(b"incomplete")
+            raise TimeoutError("synthetic timeout")
+
+        with patch("app_plugins.builtin.quick_workbench.video_frames.run_process", side_effect=timeout):
+            with self.assertRaisesRegex(TimeoutError, "读取首帧超时"):
+                extract_first_frame(source, "ffmpeg")
+        self.assertEqual(list(self.root.iterdir()), [source])
+        self.assertEqual(source.read_bytes(), b"original")
+
+
+class FileWrapTests(unittest.TestCase):
+    def test_multiple_types_and_parents_move_into_separate_folders(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            other = root / "别处"
+            other.mkdir()
+            first, second = root / "成品.mp4", other / "说明.txt"
+            first.write_bytes(b"video")
+            second.write_bytes(b"text")
+            context = TaskRunContext(threading.Event(), lambda *_: None, lambda *_: None)
+            result = run_file_wrap({"files": list(map(str, (first, second, first)))}, context)
+            expected = [root / "成品/成品.mp4", other / "说明/说明.txt"]
+            self.assertEqual(result["paths"], list(map(str, expected)))
+            self.assertEqual(result["completed"], 2)
+            self.assertEqual([path.read_bytes() for path in expected], [b"video", b"text"])
+            self.assertFalse(first.exists())
+            self.assertFalse(second.exists())
+
+    def test_collisions_and_extensionless_files_get_numbered_without_overwriting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            existing = root / "相册"
+            existing.mkdir()
+            (existing / "原文件.png").write_bytes(b"keep")
+            first = root / "相册.jpg"
+            second = root / "相册.png"
+            plain = root / "README"
+            for path in (first, second, plain):
+                path.write_text(path.name, encoding="utf-8")
+            self.assertEqual(wrap_file(first)[0], root / "相册 (2)/相册.jpg")
+            self.assertEqual(wrap_file(second)[0], root / "相册 (3)/相册.png")
+            self.assertEqual(wrap_file(plain)[0], root / "README (2)/README")
+            self.assertEqual((existing / "原文件.png").read_bytes(), b"keep")
+
+    def test_failed_move_keeps_source_and_removes_only_its_new_empty_folder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first, second = root / "busy.dat", root / "good.dat"
+            rejected = root / "folder"
+            rejected.mkdir()
+            first.write_bytes(b"keep")
+            second.write_bytes(b"move")
+            with patch("app_plugins.builtin.quick_workbench.file_wrap.move_previewed_file",
+                       side_effect=PermissionError("simulated locked file")):
+                with self.assertRaises(PermissionError):
+                    wrap_file(first)
+            self.assertEqual(first.read_bytes(), b"keep")
+            self.assertFalse((root / "busy").exists())
+            context = TaskRunContext(threading.Event(), lambda *_: None, lambda *_: None)
+            with self.assertRaises(BackgroundTaskResultError) as caught:
+                run_file_wrap({"files": list(map(str, (rejected, second)))}, context)
+            self.assertEqual(caught.exception.result["completed"], 1)
+            self.assertTrue(rejected.is_dir())
+            self.assertEqual((root / "good/good.dat").read_bytes(), b"move")
 
 
 class RouteHistoryTests(unittest.TestCase):
@@ -226,6 +451,37 @@ class ClipboardHistoryTests(unittest.TestCase):
             self.assertEqual(rects[item.key], next_rects[item.key])
         self.assertEqual(updated[new.key], slots[items[1].key])
 
+    def test_satellite_fan_mirrors_inward_on_multi_monitor_and_small_work_areas(self):
+        items = [make_clip("text", str(i)) for i in range(18)]
+        for area in (QtCore.QRect(-1280, -60, 1280, 760), QtCore.QRect(24, 35, 330, 224)):
+            for diameter in (44, 72, 112):
+                inset = diameter // 2 + 11
+                for direction in (1, -1):
+                    x = area.left() + inset if direction == 1 else area.right() - inset
+                    for y in (area.top() + inset, area.center().y(), area.bottom() - inset):
+                        with self.subTest(area=area, diameter=diameter, direction=direction, y=y):
+                            anchor = QtCore.QPoint(x, y)
+                            rects, routes, slots = satellite_layout(anchor, area, diameter, items)
+                            self.assertGreaterEqual(len(rects), 5 if area.height() < 300 else 12)
+                            self.assertEqual(len(rects), len(slots))
+                            self.assert_no_circuit_crossing(routes)
+                            for rect, route in zip(rects.values(), routes.values()):
+                                self.assertTrue(area.contains(rect.adjusted(-6, -6, 6, 6).toAlignedRect()))
+                                self.assertGreater(direction * (rect.center().x() - x), diameter / 2)
+                                self.assertTrue(all(direction * (point.x() - x) > 0 for point in route.points))
+                                self.assertEqual(route.points[-2].y(), route.points[-1].y())
+
+    def test_fan_keeps_existing_geometry_when_the_number_of_items_changes(self):
+        area = QtCore.QRect(0, 0, 1280, 790)
+        anchor = area.center()
+        items = [make_clip("text", str(i)) for i in range(12)]
+        first_rects, routes, assigned = satellite_layout(anchor, area, 72, items[:4])
+        more_rects, more_routes, _ = satellite_layout(anchor, area, 72, items[::-1], assigned)
+        self.assertEqual(len(more_rects), len(items))
+        for item in items[:4]:
+            self.assertEqual(first_rects[item.key], more_rects[item.key])
+            self.assertEqual(routes[item.key], more_routes[item.key])
+
     def test_dashboard_opens_to_right_when_possible_and_stays_within_screen(self):
         area = QtCore.QRect(-1920, 0, 1920, 1000)
         for x, want_right in ((-1450, True), (-85, False)):
@@ -284,6 +540,13 @@ class WorkbenchQtTests(unittest.TestCase):
         hotkey = patch.object(GlobalHotkeyManager, "_register_native", return_value=(True, ""))
         hotkey.start()
         self.addCleanup(hotkey.stop)
+        # These Qt tests drive activated directly. Do not install native
+        # Windows message hooks on the offscreen application's dispatcher.
+        if self.app.platformName() == "offscreen":
+            for hook in ("installNativeEventFilter", "removeNativeEventFilter"):
+                native = patch.object(self.app, hook)
+                native.start()
+                self.addCleanup(native.stop)
         self.plugin = QuickWorkbenchPlugin()
         self.plugin.register_operation(FileOperation("future", "测试视频动作", "第二种动作", frozenset({".mp4"}),
                                                     lambda *_: None, "运行"))
@@ -398,7 +661,7 @@ class WorkbenchQtTests(unittest.TestCase):
         self.assertFalse(self._begin(QtCore.QUrl("https://example.invalid/image.png")).isAccepted())
         self.assertTrue(self._begin(QtCore.QUrl.fromLocalFile(str(self.source))).isAccepted())
         self.assertTrue(window.dragging)
-        self.assertEqual(window.visible_actions, ("image_split", "face_split"))
+        self.assertEqual(window.visible_actions, ("image_split", "face_split", "wrap_files"))
         self.assertIsNone(window.active_action)
         anchor, native_geometry = QtCore.QPoint(window.anchor), window.geometry()
         self.assertIsNone(self.plugin.handle)
@@ -424,7 +687,68 @@ class WorkbenchQtTests(unittest.TestCase):
         self.assertEqual(len(window.paths), 2)
         video = self.source.with_suffix(".mp4")
         self.assertTrue(self._begin(QtCore.QUrl.fromLocalFile(str(video))).isAccepted())
-        self.assertEqual(window.visible_actions, ("future",))
+        self.assertEqual(window.visible_actions, ("video_first_frame", "wrap_files", "future"))
+
+    def test_video_drop_runs_first_frame_without_a_second_menu(self):
+        ffmpeg = resolve_thumbnail_ffmpeg()
+        if not ffmpeg:
+            self.skipTest("本机没有 FFmpeg")
+        source = self.source.with_name("竖屏视频.mp4")
+        _write_two_frame_video(ffmpeg, source)
+        self.plugin.set_visible(True)
+        window = self.plugin.window
+        self.assertTrue(self._begin(QtCore.QUrl.fromLocalFile(str(source))).isAccepted())
+        self.assertEqual(window.visible_actions, ("video_first_frame", "wrap_files", "future"))
+        self.assertFalse(window.orbit.choices["video_first_frame"])
+        chip = window.orbit.actions["video_first_frame"].center()
+        self.assertTrue(self._send(QtGui.QDragMoveEvent, chip).isAccepted())
+        self.assertIsNone(self.plugin.handle)
+        self.assertTrue(self._send(QtGui.QDropEvent, chip).isAccepted())
+        self._settle()
+        self.assertEqual(window.paths, [str(source.with_name("竖屏视频_首帧.png"))])
+        self.assertTrue(Path(window.paths[0]).is_file())
+        self.assertEqual(window._brief, "首帧已保存")
+
+    def test_webm_drag_adds_mov_action_and_drop_saves_result(self):
+        try:
+            ffmpeg, _ffprobe = resolve_tools()
+        except FileNotFoundError:
+            self.skipTest("本机没有 FFmpeg/FFprobe")
+        source = self.source.with_name("透明视频.webm")
+        _write_alpha_webm(ffmpeg, source)
+        self.plugin.set_visible(True)
+        window = self.plugin.window
+        self.assertTrue(self._begin(QtCore.QUrl.fromLocalFile(str(source))).isAccepted())
+        self.assertEqual(window.visible_actions, ("video_first_frame", "webm_to_mov", "wrap_files"))
+        chip = window.orbit.actions["webm_to_mov"].center()
+        self.assertTrue(self._send(QtGui.QDragMoveEvent, chip).isAccepted())
+        self.assertIsNone(self.plugin.handle)
+        self.assertTrue(self._send(QtGui.QDropEvent, chip).isAccepted())
+        self._settle()
+        self.assertEqual(window.paths, [str(source.with_suffix(".mov"))])
+        self.assertTrue(Path(window.paths[0]).is_file())
+
+    def test_wrap_drop_moves_mixed_types_without_extra_clicks(self):
+        other = self.source.with_name("记录.dat")
+        other.write_bytes(b"reference")
+        self.plugin.set_visible(True)
+        window = self.plugin.window
+        self.assertTrue(self._begin(QtCore.QUrl.fromLocalFile(str(self.source)),
+                                    QtCore.QUrl.fromLocalFile(str(other))).isAccepted())
+        self.assertIn("wrap_files", window.visible_actions)
+        self.assertFalse(window.orbit.choices["wrap_files"])
+        chip = window.orbit.actions["wrap_files"].center()
+        self.assertTrue(self._send(QtGui.QDragMoveEvent, chip).isAccepted())
+        self.assertTrue(self.source.exists())
+        event = self._send(QtGui.QDropEvent, chip)
+        self.assertTrue(event.isAccepted())
+        self.assertEqual(event.dropAction(), QtCore.Qt.DropAction.CopyAction)
+        self._settle()
+        self.assertFalse(self.source.exists())
+        self.assertFalse(other.exists())
+        self.assertEqual(window._brief, "封装完成")
+        self.assertEqual(set(map(Path, window.paths)), {
+            self.source.parent / "image/image.png", other.parent / "记录/记录.dat"})
 
     def test_first_drag_enters_glow_then_opens_on_moving_to_main_ball(self):
         self.plugin.set_visible(True)
@@ -512,7 +836,7 @@ class WorkbenchQtTests(unittest.TestCase):
         geometry = window.geometry()
         self.assertTrue(self._send(QtGui.QDragMoveEvent, QtCore.QPointF(window.anchor)).isAccepted())
         self.assertIsNone(window._shortcut)
-        self.assertEqual(tuple(window._action_keys()), ("image_split", "face_split"))
+        self.assertEqual(tuple(window._action_keys()), ("image_split", "face_split", "wrap_files"))
         self._send(QtGui.QDragMoveEvent, window.orbit.actions["image_split"].center())
         self.assertEqual(window.geometry(), geometry)
         self.assertTrue(self._send(QtGui.QDropEvent, window.orbit.choices["image_split"][1].center()).isAccepted())
@@ -615,6 +939,32 @@ class WorkbenchQtTests(unittest.TestCase):
         mime = QtCore.QMimeData()
         mime.setText(text)
         self.fake_clipboard.setMimeData(mime)
+
+    def test_uuid_command_copies_a_new_v4_even_when_ball_is_hidden(self):
+        commands = {call.args[0].command_id: call.args[0] for call in self.context.register_command.call_args_list}
+        command = commands["copy_uuid"]
+        self.assertEqual(command.submenu, "快捷工作台")
+        command.callback([])
+        first = self.fake_clipboard.mimeData().text()
+        command.callback([])
+        second = self.fake_clipboard.mimeData().text()
+        self.assertNotEqual(first, second)
+        for value in (first, second):
+            parsed = UUID(value)
+            self.assertEqual(parsed.version, 4)
+            self.assertEqual(str(parsed), value)
+        self.assertIsNone(self.plugin.window)
+        self.assertIsNone(self.plugin.handle)
+
+    def test_ball_context_menu_uuid_action_copies_without_a_background_task(self):
+        self.plugin.set_visible(True)
+        window = self.plugin.window
+        menu = window._ball_menu()
+        action = next(action for action in menu.actions() if action.text() == "生成 UUID 并复制")
+        action.trigger()
+        self.assertEqual(UUID(self.fake_clipboard.mimeData().text()).version, 4)
+        self.assertEqual(window._brief, "UUID 已复制")
+        self.assertIsNone(self.plugin.handle)
 
     def _hover_clip(self, item):
         window = self.plugin.window

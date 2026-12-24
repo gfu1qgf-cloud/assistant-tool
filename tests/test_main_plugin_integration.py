@@ -93,11 +93,23 @@ class MainPluginIntegrationTests(unittest.TestCase):
                 self.assertIs(window.background_tasks, window.plugin_host.background_tasks)
                 menu_titles = [action.text() for action in window.main_menu_bar.actions()]
                 tool_titles = [action.text() for action in window.tools_menu.actions()]
-                plugin_titles = [action.text() for action in window.plugin_host.menu.actions()]
+                plugin_menu = window.plugin_host.menu
+                direct_titles = [action.text() for action in plugin_menu.actions()]
+                def plugin_actions(menu):
+                    for action in menu.actions():
+                        yield action
+                        if action.menu() is not None:
+                            yield from plugin_actions(action.menu())
+                plugin_titles = [action.text() for action in plugin_actions(plugin_menu)]
                 self.assertIn("插件", menu_titles)
                 self.assertIn("任务提交表自查", tool_titles)
                 self.assertIn("批量切分音频…", tool_titles)
                 self.assertIn("快捷工作台 · 悬浮球", tool_titles)
+                self.assertIn("二维码识别与生成…", tool_titles)
+                self.assertIn("快捷工作台", direct_titles)
+                self.assertIn("二维码识别与生成…", direct_titles)
+                self.assertIn("更多插件", direct_titles)
+                self.assertIn("全部插件", direct_titles)
                 self.assertIn("库存与素材管理器", plugin_titles)
                 self.assertNotIn("素材整理…", plugin_titles)
                 self.assertNotIn("图片/视频素材分类…", plugin_titles)
@@ -142,7 +154,7 @@ class MainPluginIntegrationTests(unittest.TestCase):
                 self.assertIn("任务交付", plugin_titles)
                 delivery_action = next(
                     action
-                    for action in window.plugin_host.menu.actions()
+                    for action in plugin_actions(plugin_menu)
                     if action.text() == "任务交付"
                 )
                 self.assertEqual(

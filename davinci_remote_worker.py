@@ -184,6 +184,37 @@ def _fusion_apply(payload):
     return fusion_batch.apply(api, resolve, timeline, payload)
 
 
+def _workflow_node(payload):
+    from davinci_legacy.node_operations import dispatch
+
+    resolve = _resolve_module().scriptapp("Resolve")
+    if not resolve:
+        raise RuntimeError("无法连接 DaVinci Resolve。请打开 Resolve Studio，启用外部脚本「本地」。")
+    return dispatch(resolve, payload.get("operation"), payload.get("reference", {}),
+                    payload.get("args", {}), allow_write=payload.get("allow_write") is True)
+
+
+def _smart_edit(payload):
+    from davinci_legacy.edit_timing import TIMING_PREFIX, measure, timing_scope
+    from davinci_legacy.smart_edit import dispatch, select_destination, timeline_choices
+
+    action = payload.get("action")
+    if action not in {"snapshot", "timelines", "apply", "music", "subtitle", "subtitles", "gap_plan", "gap_repair", "number_slots"}:
+        raise ValueError("智能剪辑的达芬奇操作无效。")
+    def log_timing(message):
+        print(TIMING_PREFIX + message, flush=True)
+
+    with timing_scope(log_timing if payload.get("timing") is True else None):
+        with measure("连接 Resolve 并读取当前时间线"):
+            resolve, project, timeline = _current_timeline()
+        if action == "timelines":
+            return timeline_choices(project, timeline)
+        if action in {"apply", "music", "subtitle", "subtitles", "number_slots"}:
+            with measure("确认目标时间线"):
+                timeline = select_destination(resolve, project, payload["reference"])
+        return dispatch(resolve, project, timeline, action, payload)
+
+
 _ACTIONS = {
     "probe": _probe,
     "export": _export,
@@ -192,6 +223,8 @@ _ACTIONS = {
     "jump": _jump,
     "fusion_preview": _fusion_preview,
     "fusion_apply": _fusion_apply,
+    "workflow_node": _workflow_node,
+    "smart_edit": _smart_edit,
 }
 
 
@@ -203,7 +236,10 @@ def main(args=None):
             raise ValueError("未知达芬奇命令：{}".format(action))
         payload = json.load(sys.stdin)
         result = _ACTIONS[action](payload)
-        print(RESULT_PREFIX + json.dumps({"ok": True, "data": result}, ensure_ascii=False))
+        encoded = json.dumps({"ok": True, "data": result}, ensure_ascii=False, allow_nan=action != "workflow_node")
+        if action == "workflow_node" and len(encoded.encode("utf-8")) > 1024 * 1024:
+            raise ValueError("节点结果超过 1 MB，请缩小分页或读取更具体的对象。")
+        print(RESULT_PREFIX + encoded)
         return 0
     except BaseException as exc:
         traceback.print_exc()

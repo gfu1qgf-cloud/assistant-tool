@@ -1,5 +1,6 @@
 """GUI-only, compact two-ended window editor. Rendering remains headless."""
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from PYUI.node_input_bindings import lock_wired_parameter
 from .component_ui import Spin, Combo
 from .overlay_timing import DEFAULTS, ENTER_CHOICES, EXIT_CHOICES, normalize_timing
@@ -47,7 +48,7 @@ class TimingNodeEditor(QtWidgets.QWidget):
             ("restart", "出现时从头播放"), ("global", "跟随全片时间")))
         self.note(form, "自动：素材出现时从头播放；字幕保留SRT原时间。\n从头播放：字幕时间相对开始秒；跟随全片：隐藏时也继续。" if mode == 'node' else
                   "GIF／视频默认从出现时播放；图片不受时钟选择影响。\n动画快览显示素材首帧，完整动作请用播放预览。")
-        self.error = QtWidgets.QLabel()
+        self.error = WrappedHint()
         self.error.setWordWrap(True); self.error.setStyleSheet("color:#c33442")
         root.addWidget(self.error)
         self.loading = False
@@ -80,7 +81,7 @@ class TimingNodeEditor(QtWidgets.QWidget):
         return form
 
     def note(self, form, text):
-        label = QtWidgets.QLabel(text); label.setWordWrap(True)
+        label = WrappedHint(text); label.setWordWrap(True)
         label.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         form.addRow(label)
 

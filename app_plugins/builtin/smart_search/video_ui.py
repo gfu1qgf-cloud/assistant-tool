@@ -4,13 +4,14 @@ import os
 from pathlib import Path
 import time
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.BackgroundTasks import directory_resource
 from model.MediaPlayback import QtMediaReviewSurface
 from model.QtThreadLifecycle import connect_thread_finished
 from model.image_retrieval.encoder import ChineseImageEncoder, MODEL_SPECS, combine_search_vectors
 from PYUI.playback_controls import PlaybackControls
 from model.AppDataStorage import application_storage
-from model.video_retrieval.index import DELETED_VIDEOS_FOLDER, VideoSearchIndex
+from model.video_retrieval.index import Canceled, DELETED_VIDEOS_FOLDER, VideoSearchIndex
 from .settings import VideoSettingsPage, normalize_video_settings
 from .video_jobs import run_video_delete_job, run_video_index_job
 
@@ -76,6 +77,7 @@ class ReferenceEdit(QtWidgets.QLineEdit):
 class QueryWorker(QtCore.QThread):
     completed = QtCore.pyqtSignal(object)
     failed = QtCore.pyqtSignal(str)
+    progress = QtCore.pyqtSignal(str)
 
     def __init__(self, task, parent):
         super().__init__(parent); self.task = task
@@ -86,6 +88,8 @@ class QueryWorker(QtCore.QThread):
             if not self.isInterruptionRequested():
                 self.completed.emit(result)
         except Exception as error:
+            if isinstance(error, Canceled) or self.isInterruptionRequested():
+                return
             log.exception('智能搜视频查询失败')
             self.failed.emit(f'{type(error).__name__}: {error}')
 
@@ -103,11 +107,12 @@ class VideoSearchPanel(QtWidgets.QWidget):
         self.worker = None; self._shutting_down = False; self._pending_settings = None
         self._delete_reported = False
         self._rows = []; self._shown = 0; self._errors = []
+        self._ranking, self._rank_offset = None, 0
         self._preview_path = None
         self._preview_duration = 0
         self._preview_at_end = False
         layout = QtWidgets.QVBoxLayout(self)
-        note = QtWidgets.QLabel('中文描述或参考图片搜索视频画面，命中帧可直接预览。首次建立索引后，搜索不重新扫描视频。原文件只读。')
+        note = WrappedHint('中文描述或参考图片搜索视频画面，命中帧可直接预览。首次建立索引后，搜索不重新扫描视频。原文件只读。')
         note.setWordWrap(True); layout.addWidget(note)
         row = QtWidgets.QHBoxLayout(); self.model = QtWidgets.QComboBox()
         for key, spec in MODEL_SPECS.items(): self.model.addItem(spec['label'], key)
@@ -153,12 +158,12 @@ class VideoSearchPanel(QtWidgets.QWidget):
         self.player.positionChanged.connect(self._position_changed)
         self.player.playingChanged.connect(self.playback_controls.set_playing)
         preview_layout.addWidget(self.playback_controls)
-        self.status = QtWidgets.QLabel('请先设置视频库，再建立索引。可多选拖入达芬奇，不移动原视频。')
+        self.status = WrappedHint('请先设置视频库，再建立索引。可多选拖入达芬奇，不移动原视频。')
         self.player.errorOccurred.connect(lambda message: self.status.setText('预览：' + message))
         self.splitter.addWidget(preview)
         self.splitter.setSizes([740, 340]); layout.addWidget(self.splitter, 1)
         row = QtWidgets.QHBoxLayout()
-        self.more = QtWidgets.QPushButton('加载更多'); self.more.clicked.connect(self.append_page); self.more.hide(); row.addWidget(self.more)
+        self.more = QtWidgets.QPushButton('加载更多'); self.more.clicked.connect(self.load_more); self.more.hide(); row.addWidget(self.more)
         self.details_button = QtWidgets.QPushButton('查看失败详情'); self.details_button.clicked.connect(self.show_errors)
         self.details_button.hide(); row.addWidget(self.details_button); row.addStretch()
         self.delete_button = QtWidgets.QPushButton('删除选中视频…')
@@ -173,7 +178,8 @@ class VideoSearchPanel(QtWidgets.QWidget):
         self.status.setWordWrap(True); layout.addWidget(self.status); self.refresh_count()
 
     def refresh_count(self):
-        videos, frames = self.index.count(); self.count_label.setText(f'{videos:,} 个视频 · {frames:,} 个代表帧')
+        videos, frames = self.index.count()
+        self.count_label.setText(f'{videos:,} 个视频 · {frames:,} 个代表帧')
 
     def update_settings(self, settings):
         settings = normalize_video_settings(settings)
@@ -239,7 +245,8 @@ class VideoSearchPanel(QtWidgets.QWidget):
         if percent is not None: self.progress.setValue(percent)
 
     def _indexed(self, result):
-        self.index.release(); self.refresh_count(); self._errors = result.get('errors', [])
+        self.index.release(); self.refresh_count(); self.show_results([])
+        self._errors = result.get('errors', [])
         self.details_button.setVisible(bool(self._errors))
         self.status.setText(f"更新 {result['updated']}，未变 {result['unchanged']}，移除失效 {result['removed']}，失败 {len(self._errors)}。")
 
@@ -259,26 +266,81 @@ class VideoSearchPanel(QtWidgets.QWidget):
             return
         try:
             if not query and not reference: raise ValueError('请输入描述，或拖入参考图片。')
-            if not self.index.count()[0]: raise ValueError('当前模型尚无视频索引，请先建立 / 更新索引。')
-            if not self._confirm_model(): return
+            if not self.index.count()[0]:
+                raise ValueError('当前模型尚无视频索引，请先建立 / 更新索引。')
+            if not getattr(self.encoder, 'is_loaded', False) and not self._confirm_model():
+                return
             encoder, index = self.encoder, self.index
+            limit = self.settings['result_limit']
             def task():
-                started = time.monotonic(); text_vector = encoder.text(query) if query else None
+                started = time.monotonic()
+                thread = QtCore.QThread.currentThread()
+                progress, canceled = thread.progress.emit, thread.isInterruptionRequested
+                if not getattr(encoder, 'is_loaded', False) and hasattr(encoder, 'prepare'):
+                    progress('正在加载中文 CLIP（首次搜索）…')
+                    encoder.prepare()
+                if canceled():
+                    raise Canceled()
+                if query:
+                    progress('正在编码搜索描述…')
+                text_vector = encoder.text(query) if query else None
+                if canceled():
+                    raise Canceled()
+                if reference:
+                    progress('正在编码参考图…')
                 vector = combine_search_vectors(encoder.image(reference), text_vector, .35) if reference else text_vector
-                return index.search(vector, encoder.model_id, allowed_roots=roots), time.monotonic() - started
-            self.worker = QueryWorker(task, self)
-            self.worker.completed.connect(self._searched); self.worker.failed.connect(self.failed)
-            connect_thread_finished(self.worker, self, 'worker', self._finished, pass_thread=True)
-            self.set_busy(True); self.status.setText('正在分析查询并搜索画面…'); self.worker.start()
+                ranking = index.rank(vector, encoder.model_id, allowed_roots=roots,
+                                     progress=progress, canceled=canceled)
+                progress('正在核对第一页命中视频…')
+                rows, offset = ranking.page(0, limit, canceled=canceled)
+                return ranking, rows, offset, time.monotonic() - started
+            self._start_query(task, self._searched, '正在准备搜索…')
         except Exception as error:
             log.exception('视频查询启动失败'); self.failed(str(error))
 
+    def _start_query(self, task, callback, message):
+        self.worker = QueryWorker(task, self)
+        self.worker.completed.connect(callback)
+        self.worker.failed.connect(self.failed)
+        self.worker.progress.connect(self._query_progress)
+        connect_thread_finished(self.worker, self, 'worker', self._finished, pass_thread=True)
+        self.set_busy(True)
+        self.status.setText(message)
+        self.worker.start()
+
+    @QtCore.pyqtSlot(str)
+    def _query_progress(self, message):
+        if self.worker is not None and not self.worker.isInterruptionRequested():
+            self.status.setText(message)
+
     def _searched(self, result):
-        rows, elapsed = result; self.show_results(rows)
-        self.status.setText(f'找到 {len(rows):,} 个视频，查询耗时 {elapsed:.2f} 秒（含条件编码）。分数不是准确率。')
+        ranking, rows, offset, elapsed = result
+        self.show_results(rows)
+        self._ranking, self._rank_offset = ranking, offset
+        self._update_more_button()
+        self.status.setText(f'首屏显示 {len(rows):,} 个视频，用时 {elapsed:.2f} 秒。' if rows
+                            else f'当前视频库没有可显示的命中，用时 {elapsed:.2f} 秒。')
 
     def show_results(self, rows):
+        self._ranking, self._rank_offset = None, 0
         self._rows = list(rows); self._shown = 0; self.results.clear(); self.append_page()
+
+    def load_more(self):
+        if self.is_busy() or self._shutting_down:
+            return
+        if self._shown < len(self._rows) or self._ranking is None:
+            self.append_page()
+            return
+        ranking, offset, limit = self._ranking, self._rank_offset, self.settings['result_limit']
+        def task():
+            return ranking.page(offset, limit, canceled=QtCore.QThread.currentThread().isInterruptionRequested)
+        self._start_query(task, self._loaded_more, '正在核对下一页命中视频…')
+
+    def _loaded_more(self, result):
+        rows, self._rank_offset = result
+        self._rows.extend(rows)
+        self.append_page()
+        self.status.setText(f'已显示 {self._shown:,} 个视频。')
 
     def append_page(self):
         end = min(len(self._rows), self._shown + self.settings['result_limit'])
@@ -287,7 +349,14 @@ class VideoSearchPanel(QtWidgets.QWidget):
             item.setData(QtCore.Qt.ItemDataRole.UserRole, row); item.setIcon(fitted_icon(row['thumbnail']))
             item.setToolTip(row['path'] + '\n命中位置：' + ', '.join(time_label(hit['seconds']) for hit in row['hits']))
             self.results.addItem(item)
-        self._shown = end; self.more.setVisible(end < len(self._rows)); self.more.setText(f'加载更多 · 已显示 {end}/{len(self._rows)}')
+        self._shown = end
+        self._update_more_button()
+
+    def _update_more_button(self):
+        has_more = self._shown < len(self._rows) or (
+            self._ranking is not None and self._rank_offset < len(self._ranking))
+        self.more.setVisible(has_more)
+        self.more.setText(f'加载更多 · 已显示 {self._shown:,}')
 
     def selected(self):
         item = self.results.currentItem()
@@ -407,7 +476,14 @@ class VideoSearchPanel(QtWidgets.QWidget):
         deleted = {os.path.normcase(path) for path in result['deleted']}
         if deleted:
             self.index.release()
-            self.show_results([row for row in self._rows if os.path.normcase(row['path']) not in deleted])
+            for position in reversed(range(self.results.count())):
+                item = self.results.item(position)
+                row = item.data(QtCore.Qt.ItemDataRole.UserRole)
+                if os.path.normcase(row['path']) in deleted:
+                    self.results.takeItem(position)
+            self._rows = [row for row in self._rows if os.path.normcase(row['path']) not in deleted]
+            self._shown = self.results.count()
+            self._update_more_button()
             self.refresh_count()
         if result['permanent']:
             message = f'已永久删除 {len(deleted)} 个视频。'
@@ -495,7 +571,10 @@ class VideoSearchPanel(QtWidgets.QWidget):
 
     def _finished(self, worker=None):
         worker = worker or self.worker; self.worker = None
-        if isinstance(worker, QueryWorker): worker.task = None
+        if isinstance(worker, QueryWorker):
+            worker.task = None
+            if self.status.text().startswith('正在停止'):
+                self.status.setText('已停止搜索。')
         self.set_busy(False)
         if self._pending_settings is not None:
             value, self._pending_settings = self._pending_settings, None; self.update_settings(value)
@@ -503,5 +582,6 @@ class VideoSearchPanel(QtWidgets.QWidget):
     def shutdown(self):
         if self.is_busy(): self.cancel_work(); return False
         self._shutting_down = True; self.player.release(); self.encoder.release(); self.index.release()
+        self._ranking = None
         self._pending_settings = None
         return True

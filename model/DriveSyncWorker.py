@@ -35,17 +35,20 @@ def read(directory, name, default=None):
     return file.read_json() if file.exists() else default
 
 
-def worker_command(data_root):
+def worker_command(data_root, profile_id=None):
     worker = ['--drive-sync-worker', str(data_root)]
+    if profile_id is not None:
+        worker.append(profile_id)
     return [sys.executable, *([] if getattr(sys, 'frozen', False) else [str(APP_ROOT/'main.py')]), *worker]
 
 
-def launch(data_root):
+def launch(data_root, profile_id=None):
     env = os.environ.copy()
     # PyInstaller must unpack/use independent runtime resources rather than
     # sharing a temporary directory that belongs to the GUI bootloader.
     env['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
-    return subprocess.Popen(worker_command(data_root), cwd=str(APP_ROOT), env=env, close_fds=True,
+    command = worker_command(data_root, profile_id) if profile_id is not None else worker_command(data_root)
+    return subprocess.Popen(command, cwd=str(APP_ROOT), env=env, close_fds=True,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS)
 
@@ -92,12 +95,24 @@ def singleton():
         dll.CloseHandle(handle)
 
 
-def open_storage(requested):
+def open_storage(requested, profile_id=None):
     from model.ProtectedStorage import (read_bootstrap, read_marker, VolumeSession, StorageUnavailable,
-                                        active_volume_id, same_storage_marker)
+                                        active_volume_id, same_storage_marker, valid_identity)
+    from model.StorageProfiles import read_profiles
+    from model.PrivateDataCatalog import PROFILE_INDEX, no_reparse
     from model.VeraCryptVolumes import VeraCryptVolumes
     bootstrap = read_bootstrap(APP_ROOT)
+    if profile_id is not None:
+        if not valid_identity(profile_id, 32):
+            raise ValueError('后台同步的配置身份无效。')
+        if bootstrap is None or bootstrap['storage_id'] != profile_id:
+            profile = next((p for p in read_profiles(APP_ROOT, bootstrap) if p.storage_id == profile_id), None)
+            if profile is None:
+                raise StorageUnavailable('后台同步所用的加密配置未登记。')
+            bootstrap = profile.binding
     if bootstrap is None:
+        if os.path.lexists(APP_ROOT / PROFILE_INDEX):
+            raise StorageUnavailable('后台同步未指定加密配置，不能改用程序目录。')
         if requested != APP_ROOT:
             raise ValueError('非加密模式只能使用程序的既有数据目录。')
         return ApplicationStorage(APP_ROOT)
@@ -105,6 +120,7 @@ def open_storage(requested):
         raise ValueError('后台只接受已绑定的加密数据目录。')
     provider = VeraCryptVolumes()
     volume = provider.verify(requested.anchor, identity=active_volume_id(bootstrap))
+    no_reparse(requested, Path(volume.root))
     marker = read_marker(requested)
     if not same_storage_marker(marker, bootstrap):
         raise StorageUnavailable('加密卷身份与原绑定不一致。')
@@ -329,19 +345,22 @@ def synchronize(storage, cfg, native=None, *, request=load_google_service, inter
 
 
 def main(args):
-    if os.name != 'nt' or len(args) != 1:
+    if os.name != 'nt' or len(args) not in (1, 2):
         return 2
     requested = Path(args[0]).absolute()
+    profile_id = args[1] if len(args) == 2 else None
     with singleton() as first:
         if not first:
             return 0
         from model.ProtectedStorage import BOOTSTRAP, StorageUnavailable
         from model.VeraCryptVolumes import VolumeError
-        protected = (APP_ROOT / BOOTSTRAP).exists()
+        from model.PrivateDataCatalog import PROFILE_INDEX
+        protected = (profile_id is not None or os.path.lexists(APP_ROOT / BOOTSTRAP)
+                     or os.path.lexists(APP_ROOT / PROFILE_INDEX))
         while True:
             storage = None
             try:
-                storage = open_storage(requested)
+                storage = open_storage(requested, profile_id)
                 store = directory(storage)
                 cfg = read(store, 'settings.json')
                 if not cfg or not cfg.get('enabled'):

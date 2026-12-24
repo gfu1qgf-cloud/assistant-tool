@@ -2,6 +2,7 @@
 import base64
 import uuid
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 
 class VideoCatalogDialog(QtWidgets.QDialog):
@@ -14,7 +15,7 @@ class VideoCatalogDialog(QtWidgets.QDialog):
         self.setWindowTitle('选择 Flow 视频恢复下载')
         self.resize(960, 670)
         layout = QtWidgets.QVBoxLayout(self)
-        target = QtWidgets.QLabel('保存为：' + job['payload']['output'], self)
+        target = WrappedHint('保存为：' + job['payload']['output'], self)
         target.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         target.setWordWrap(True); layout.addWidget(target)
         bar = QtWidgets.QHBoxLayout()
@@ -37,7 +38,7 @@ class VideoCatalogDialog(QtWidgets.QDialog):
         layout.addWidget(self.table, 1)
         self.detail = QtWidgets.QPlainTextEdit(self); self.detail.setReadOnly(True); self.detail.setMaximumHeight(110)
         self.detail.setPlaceholderText('选择视频后，在这里核对提示词和视频编号。'); layout.addWidget(self.detail)
-        self.note = QtWidgets.QLabel('正在读取…', self); self.note.setWordWrap(True); layout.addWidget(self.note)
+        self.note = WrappedHint('正在读取…', self); self.note.setWordWrap(True); layout.addWidget(self.note)
         actions = QtWidgets.QHBoxLayout(); actions.addStretch()
         self.use_button = QtWidgets.QPushButton('使用所选视频恢复下载', self); self.use_button.setEnabled(False)
         self.use_button.setToolTip('手动指定此任务下载哪条视频；保留原生成回执，只恢复下载。')

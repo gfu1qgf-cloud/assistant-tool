@@ -36,6 +36,8 @@ class DaVinciRemotePlugin:
             factory=self.create_panel,
             order=10,
         ))
+        from .workflow_nodes import register_workflow_nodes
+        register_workflow_nodes(context)
 
     def create_panel(self, parent=None):
         self.panel = DaVinciRemotePanel(self, parent)

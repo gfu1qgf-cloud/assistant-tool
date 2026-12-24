@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 import os
+import json
 import ssl
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from qt_compat import QtWidgets
 
 from PYUI.review_status_pyui import ReviewStatusDialog, format_history_time
+from PYUI.review_sheet_lex import parse_trial_sample
 
 from model.ReviewStatusMonitor import (
     ReviewStatusMonitorThread,
@@ -20,6 +22,7 @@ from model.ReviewStatusMonitor import (
     statuses_from_review_values,
 )
 from model.GoogleSheetsHelper import _plan_review_rows
+from model.ReviewSheetLex import DEFAULT_CODE, DEFAULT_RANGE, SAMPLE, load_rule, save_rule, statuses_from_values
 from model.ReviewSubmissionHistory import (
     acknowledge_review_items,
     apply_review_statuses,
@@ -61,6 +64,65 @@ HEADERS = [
     "成品视频-问题",
     "文字建议",
 ]
+
+
+class ReviewSheetLexTests(unittest.TestCase):
+    def test_sheet_changes_only_need_top_parameters_and_can_be_pasted(self):
+        code, marker, implementation = DEFAULT_CODE.partition("# ===== 下方通常不用改 =====")
+        self.assertTrue(marker)
+        code = (code.replace("HEADER_ROW = 0", "HEADER_ROW = 3")
+                .replace('("审核结果1",)', '("审核结果1", "复核结论")')
+                .replace('PASS_WORDS = ("可以使用",)', 'PASS_WORDS = ("可交付",)')
+                .replace("MATCH_STATUS_SUBSTRING = True", "MATCH_STATUS_SUBSTRING = False"))
+        values = parse_trial_sample("新版审核表\n备注\n复核结论\t成品链接\n可交付\t" + SAMPLE[1][0]
+                                    + "\n暂不可交付\t" + SAMPLE[2][0])
+        result = statuses_from_values(values, code + marker + implementation, trial=True)
+        self.assertEqual(result["google:example_pass"]["status"], "passed")
+        self.assertEqual(result["google:example_pass"]["sheet_row"], 4)
+        self.assertEqual(result["google:example_pending"]["status"], "pending")
+
+    def test_builtin_and_real_lex_worker_match_on_the_same_sample(self):
+        self.assertEqual(statuses_from_values(SAMPLE), statuses_from_values(SAMPLE, DEFAULT_CODE, trial=True))
+
+    def test_edited_header_and_status_flow_through_normalized_contract(self):
+        code = DEFAULT_CODE.replace("审核结果1", "复核结果").replace("可以使用", "可交付")
+        values = [["复核结果", "成品链接"], ["可交付", SAMPLE[1][0]]]
+        self.assertEqual(statuses_from_values(values, code)["google:example_pass"]["status"], "passed")
+        with self.assertRaisesRegex(ValueError, "未找到|没有找到"):
+            statuses_from_values(values)
+
+    def test_unapproved_edited_range_is_not_loaded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "rule.json"
+            self.assertEqual(load_rule(file), (DEFAULT_CODE, DEFAULT_RANGE))
+            save_rule(DEFAULT_CODE, "a:az", file)
+            self.assertEqual(load_rule(file), (DEFAULT_CODE, "A:AZ"))
+            document = json.loads(file.read_text(encoding="utf-8"))
+            document["range"] = "A:BB"
+            file.write_text(json.dumps(document), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "未经批准"):
+                load_rule(file)
+
+    def test_invalid_script_result_is_not_accepted(self):
+        with self.assertRaisesRegex(ValueError, "无效字段"):
+            statuses_from_values(SAMPLE, DEFAULT_CODE.replace('"needs_changes"', '"unknown"'))
+
+    def test_trial_does_not_allow_writes_and_reports_script_line(self):
+        code = "def main(inputs, ctx):\n    open('not-a-review-sample.txt', 'w')\n"
+        with self.assertRaisesRegex(ValueError, "第 2 行.*只读"):
+            statuses_from_values(SAMPLE, code, trial=True)
+
+    def test_monitor_passes_custom_range_and_consumes_canonical_results(self):
+        code = DEFAULT_CODE.replace("审核结果1", "复核结果").replace("可以使用", "可交付")
+        values = [["复核结果", "成品链接"], ["可交付", SAMPLE[1][0]]]
+        thread = ReviewStatusMonitorThread({})
+        service = object()
+        with mock.patch("model.ReviewStatusMonitor.load_rule", return_value=(code, "A:AZ")), \
+             mock.patch.object(thread, "_read_values", return_value=values) as read:
+            returned, statuses = thread._read_statuses_with_retry(service)
+        self.assertIs(returned, service)
+        read.assert_called_once_with(service, "A:AZ")
+        self.assertEqual(statuses["google:example_pass"]["status"], "passed")
 
 
 class ReviewStatusParsingTests(unittest.TestCase):

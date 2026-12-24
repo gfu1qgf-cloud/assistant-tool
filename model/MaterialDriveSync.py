@@ -26,6 +26,8 @@ from model.GoogleDriveHelper import (
 )
 from model.MaterialDuplicateIndex import MaterialDuplicateIndex
 from model.InventoryArchive import finish_download, suffix as archive_suffix
+from model.InventoryDownloadPool import DOWNLOAD_WORKERS, DriveDownloadClients, FileProgress, completed_downloads
+from model.TransferConcurrency import file_workers
 from model.MaterialSourceDownloader import (
     GOOGLE_FOLDER_MIME,
     GOOGLE_NATIVE_PREFIX,
@@ -251,6 +253,17 @@ def _signature(item):
     ))
 
 
+def _destination_keys(item):
+    parts = _download_parts(item) or item.get("relative_parts") or ()
+    if not parts:
+        return ()
+    raw = Path(parts[-1])
+    names = [raw.name]
+    if raw.suffix.casefold() == ".jfif":
+        names.extend(raw.with_suffix(ext).name for ext in (".jpg", ".jpeg", ".png"))
+    return tuple("/".join((*parts[:-1], name)).casefold() for name in names)
+
+
 def _download_item(service, item, local_root, progress_callback=None, cancelled=None):
     from googleapiclient.http import MediaIoBaseDownload
 
@@ -299,6 +312,8 @@ def sync_material_drive_folder(
     progress_callback=None,
     material_root=None,
     cancelled=None,
+    file_progress=None,
+    workers=DOWNLOAD_WORKERS,
 ):
     settings = normalize_material_sync_settings({
         MATERIAL_SYNC_CONFIG_KEYS[key]: value for key, value in settings.items()
@@ -334,20 +349,25 @@ def sync_material_drive_folder(
     # overwriting whichever one happened to be listed first.
     path_groups = {}
     for item in remote_files:
-        key = "/".join(item.get("relative_parts") or ()).casefold()
-        path_groups.setdefault(key, []).append(item)
-    for group in path_groups.values():
-        if len(group) < 2:
+        for key in _destination_keys(item):
+            path_groups.setdefault(key, []).append(item)
+    collisions = {id(item) for group in path_groups.values() if len(group) > 1 for item in group}
+    reserved = {key for key, group in path_groups.items() if all(id(item) not in collisions for item in group)}
+    for item in sorted(remote_files, key=lambda item: str(item.get("id") or "")):
+        if id(item) not in collisions:
             continue
-        for item in group:
-            parts = list(item.get("relative_parts") or ())
-            if not parts:
-                continue
-            path = Path(parts[-1])
-            parts[-1] = (
-                f"{path.stem} [{str(item.get('id') or '')[:8]}]{path.suffix}"
-            )
-            item["relative_parts"] = tuple(parts)
+        parts = list(item["relative_parts"])
+        path = Path(parts[-1])
+        token = _safe_part(str(item.get("id") or "")[:8], "文件")
+        counter = 1
+        while True:
+            suffix = token if counter == 1 else f"{token}-{counter}"
+            item["relative_parts"] = (*parts[:-1], f"{path.stem} [{suffix}]{path.suffix}")
+            keys = _destination_keys(item)
+            if not reserved.intersection(keys):
+                reserved.update(keys)
+                break
+            counter += 1
     force_ids = {str(value) for value in (force_ids or ())}
     current_ids = {str(item.get("id") or "") for item in remote_files}
     downloaded = []
@@ -355,6 +375,7 @@ def sync_material_drive_folder(
     duplicates = 0
     errors = []
     now = time.time()
+    jobs = []
 
     for item in remote_files:
         if cancelled and cancelled():
@@ -409,88 +430,109 @@ def sync_material_drive_folder(
             state["files"][file_id] = previous
             skipped += 1
             continue
-        try:
-            parts = _download_parts(item)
-            extract = bool(settings["auto_extract"] and parts and archive_suffix(parts[-1]))
-            if file_id not in force_ids and not extract:
-                if duplicate_index is None:
-                    duplicate_index = MaterialDuplicateIndex(
-                        [local_root, material_root]
-                        if material_root is not None else [local_root]
-                    )
-                duplicate = duplicate_index.find_remote_md5(
-                    item.get("size"), item.get("md5Checksum")
-                )
-                if duplicate is not None:
-                    previous["local_path"] = str(duplicate.resolve())
-                    previous["local_status"] = "duplicate"
-                    previous["remote_signature"] = signature
-                    previous["deduplicated_at"] = now
-                    previous.pop("last_error", None)
-                    state["files"][file_id] = previous
-                    skipped += 1
-                    duplicates += 1
-                    if progress_callback:
-                        progress_callback(
-                            f"跳过重复素材：{previous['name']}（已存在：{duplicate.name}）"
-                        )
-                    continue
-            target = _download_item(
-                service,
-                item,
-                local_root,
-                progress_callback=progress_callback,
-                **({"cancelled": cancelled} if cancelled is not None else {}),
-            )
-            if target is None:
-                previous["local_status"] = "unsupported"
-                previous["remote_signature"] = signature
-                skipped += 1
-            else:
-                duplicate = (
-                    duplicate_index.find_same_content(target)
-                    if file_id not in force_ids and not extract else None
-                )
-                if duplicate is not None:
-                    data_file(target).unlink()
-                    previous["local_path"] = str(duplicate.resolve())
-                    previous["local_status"] = "duplicate"
-                    previous["deduplicated_at"] = now
-                    previous["remote_signature"] = signature
-                    previous.pop("last_error", None)
-                    skipped += 1
-                    duplicates += 1
-                    if progress_callback:
-                        progress_callback(
-                            f"跳过重复素材：{previous['name']}（已存在：{duplicate.name}）"
-                        )
-                    state["files"][file_id] = previous
-                    continue
-                if extract:
-                    target,extracted=finish_download(target,True,log=progress_callback,cancelled=cancelled)
-                    if extracted:
-                        previous["archive_directory"]=True
+        parts = _download_parts(item)
+        extract = bool(settings["auto_extract"] and parts and archive_suffix(parts[-1]))
+        if file_id not in force_ids and not extract and duplicate_index is None:
+            duplicate_index = MaterialDuplicateIndex(
+                [local_root, material_root] if material_root is not None else [local_root])
+        jobs.append((item, previous, signature, parts, extract))
+
+    def mark_duplicate(previous, signature, duplicate):
+        nonlocal skipped, duplicates
+        previous.update(local_path=str(duplicate.resolve()), local_status="duplicate",
+                        remote_signature=signature, deduplicated_at=now)
+        previous.pop("last_error", None)
+        previous.pop("archive_directory", None)
+        state["files"][previous["id"]] = previous
+        skipped += 1
+        duplicates += 1
+        if progress_callback:
+            progress_callback(f"跳过重复素材：{previous['name']}（已存在：{duplicate.name}）")
+
+    if jobs:
+        meter = FileProgress(len(jobs), "网盘同步文件已处理", progress_callback, file_progress)
+        workers = min(file_workers("inventory", workers), len(jobs))
+        with (data_io.TemporaryDirectory(prefix=".material-sync-", suffix=".tmp", dir=local_root) as temporary,
+              DriveDownloadClients(service_factory, seed=service) as clients):
+            workers = clients.limit(workers)
+
+            def pending():
+                for index, (item, previous, signature, parts, extract) in enumerate(jobs):
+                    if cancelled and cancelled():
+                        return
+                    if previous["id"] not in force_ids and not extract:
+                        duplicate = duplicate_index.find_remote_md5(item.get("size"), item.get("md5Checksum"))
+                        if duplicate is not None:
+                            mark_duplicate(previous, signature, duplicate)
+                            meter.advance()
+                            continue
+                    yield (Path(temporary) / str(index), item, previous, signature, parts, extract)
+
+            def transfer(job):
+                stage, item, *_ = job
+                data_directory(stage).ensure()
+                options = {"progress_callback": progress_callback}
+                if cancelled is not None:
+                    options["cancelled"] = cancelled
+
+                def request(client):
+                    if cancelled and cancelled():
+                        raise InterruptedError("网盘同步已取消，未开始下载此文件。")
+                    return _download_item(client, item, stage, **options)
+
+                if workers == 1:
+                    return request(service)
+                return clients.call(request)
+
+            for job, staged, error in completed_downloads(pending(), transfer, workers=workers, cancelled=cancelled):
+                stage, item, previous, signature, parts, extract = job
+                file_id = previous["id"]
+                try:
+                    if error is not None:
+                        raise error
+                    if staged is None:
+                        previous.update(local_status="unsupported", remote_signature=signature)
+                        skipped += 1
                     else:
-                        previous.pop("archive_directory",None)
-                else:
-                    previous.pop("archive_directory",None)
-                if duplicate_index is not None and target.is_file():
-                    duplicate_index.register(target)
-                previous["local_path"] = str(target.resolve())
-                previous["local_status"] = "present"
-                previous["downloaded_at"] = now
-                previous["remote_signature"] = signature
-                previous.pop("last_error", None)
-                downloaded.append(str(target))
-        except InterruptedError:
-            if cancelled and cancelled():
-                break
-            raise
-        except Exception as error:
-            previous["local_status"] = "error"
-            previous["last_error"] = f"{type(error).__name__}: {error}"
-            errors.append(f"{previous['name']}：{error}")
-        state["files"][file_id] = previous
+                        target = local_root.joinpath(*Path(staged).relative_to(stage).parts)
+                        duplicate = (duplicate_index.find_same_content(staged)
+                                     if file_id not in force_ids and not extract else None)
+                        # The previous revision at this file's own destination
+                        # is not a second copy (serial downloads excluded it).
+                        if duplicate is not None and duplicate.resolve() != target.resolve():
+                            data_file(staged).unlink()
+                            mark_duplicate(previous, signature, duplicate)
+                            meter.advance()
+                            continue
+                        data_directory(target.parent).ensure(parents=True, exist_ok=True)
+                        data_io.replace(staged, target)
+                        requested = local_root.joinpath(*parts)
+                        if target != requested and requested.suffix.casefold() == ".jfif":
+                            data_file(requested).unlink(missing_ok=True)
+                        if extract:
+                            target, extracted = finish_download(target, True, log=progress_callback, cancelled=cancelled)
+                        else:
+                            extracted = False
+                        if extracted:
+                            previous["archive_directory"] = True
+                        else:
+                            previous.pop("archive_directory", None)
+                        if duplicate_index is not None and target.is_file():
+                            duplicate_index.register(target)
+                        previous.update(local_path=str(target.resolve()), local_status="present",
+                                        downloaded_at=now, remote_signature=signature)
+                        previous.pop("last_error", None)
+                        downloaded.append(str(target))
+                except InterruptedError:
+                    if cancelled and cancelled():
+                        continue
+                    raise
+                except Exception as error:
+                    previous["local_status"] = "error"
+                    previous["last_error"] = f"{type(error).__name__}: {error}"
+                    errors.append(f"{previous['name']}：{error}")
+                state["files"][file_id] = previous
+                meter.advance()
 
     for file_id, record in state["files"].items():
         if file_id not in current_ids:

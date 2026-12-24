@@ -1,5 +1,6 @@
 """Native-size horizontal composition using the bundled FFmpeg, never editing sources."""
 from model.AppDataStorage import data_directory, data_file, data_io
+from model.MediaEncoding import nvenc_video_args, run_nvenc_encode
 from dataclasses import dataclass
 from fractions import Fraction
 import json
@@ -218,7 +219,7 @@ def composition_filters(media, plan, video_labels=None, audio_labels=None, prefi
     return filters, video, audio
 
 
-def build_command(ffmpeg, media, plan, destination, audio_cycle=None):
+def build_command(ffmpeg, media, plan, destination, audio_cycle=None, *, nvenc=False):
     duration = f"{plan['duration']:.9f}"
     args = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
             "-filter_complex_threads", "1"]
@@ -236,8 +237,9 @@ def build_command(ffmpeg, media, plan, destination, audio_cycle=None):
         args += ["-map", "["+audio+"]", "-c:a", "aac", "-b:a", "192k"]
     else:
         args += ["-an"]
-    return args + ["-c:v", "libx264", "-preset", "fast", "-crf", "20", "-threads", "2",
-                   "-pix_fmt", plan["pixel_format"], "-t", duration,
+    encoding = (nvenc_video_args(preset="p4", cq=20) if nvenc else
+                ["-c:v", "libx264", "-preset", "fast", "-crf", "20", "-threads", "2"])
+    return args + encoding + ["-pix_fmt", plan["pixel_format"], "-t", duration,
                    "-map_metadata", "-1", "-metadata:s:v:0", "rotate=0", "-movflags", "+faststart",
                    "-progress", "pipe:1", "-nostats", str(destination)]
 
@@ -277,7 +279,7 @@ def prepare_audio_cycle(media, plan, ffmpeg, directory, cancel=None):
 
 
 def export_pair(left, right, output, *, basis=0, audio="basis", compatible=True,
-                overwrite=False, cancel=None, progress=None, report=None):
+                overwrite=False, cancel=None, progress=None, report=None, encoder_report=None):
     output = Path(output).expanduser().resolve()
     from model.MediaStorage import require_media_output
     require_media_output(output)
@@ -302,8 +304,18 @@ def export_pair(left, right, output, *, basis=0, audio="basis", compatible=True,
     try:
         with data_io.TemporaryDirectory(prefix=".video-stitch-audio-", dir=output.parent) as cycle_folder:
             audio_cycle = prepare_audio_cycle(media, plan, ffmpeg, cycle_folder, cancel)
-            run_process(build_command(ffmpeg, media, plan, temporary, audio_cycle), cancel, progress, plan["duration"],
-                        timeout=max(180, plan["duration"] * 30 + 60), output_path=temporary)
+
+            def encode(nvenc):
+                run_process(build_command(ffmpeg, media, plan, temporary, audio_cycle, nvenc=nvenc),
+                            cancel, progress, plan["duration"], timeout=max(180, plan["duration"] * 30 + 60),
+                            output_path=temporary)
+                return "nvenc" if nvenc else "cpu"
+
+            try:
+                encoder = run_nvenc_encode(ffmpeg, encode, codec="h264" if plan["pixel_format"] == "yuv420p" else None,
+                                           cancel=cancel, report=encoder_report)
+            except InterruptedError as error:
+                raise Canceled("操作已取消，源视频未改动。") from error
         result = probe(temporary, ffprobe, cancel)
         tolerance = max(0.15, 2 / float(Fraction(plan["fps"])))
         if (result.width, result.height) != (plan["width"], plan["height"]) or abs(result.duration - plan["duration"]) > tolerance:
@@ -325,7 +337,7 @@ def export_pair(left, right, output, *, basis=0, audio="basis", compatible=True,
             data_file(temporary).remove()
         if progress:
             progress(100)
-        return {"output": str(output), "plan": plan}
+        return {"output": str(output), "plan": plan, "video_encoder": encoder}
     finally:
         if temporary.exists():
             data_file(temporary).remove()

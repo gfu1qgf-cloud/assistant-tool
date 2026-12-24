@@ -6,6 +6,7 @@ working without copying forms or maintaining a second settings model.
 """
 
 from qt_compat import QtCore, QtWidgets
+from .wrapped_hint import WrappedHint
 
 
 class SettingsNavigation(QtWidgets.QWidget):
@@ -47,8 +48,7 @@ class SettingsNavigation(QtWidgets.QWidget):
         content.setMinimumWidth(0)
         content_layout = QtWidgets.QVBoxLayout(content)
         content_layout.setContentsMargins(0, 0, 0, 0)
-        self.heading = QtWidgets.QLabel(content)
-        self.heading.setWordWrap(True)
+        self.heading = WrappedHint(parent=content)
         font = self.heading.font()
         font.setPointSize(font.pointSize() + 3)
         font.setBold(True)

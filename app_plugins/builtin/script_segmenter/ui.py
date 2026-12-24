@@ -2,6 +2,7 @@ from pathlib import Path
 import traceback
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.ClipboardHelper import set_internal_clipboard_text
 from .engine import CONFIG_KEY, format_result, normalize_settings, run_segmentation
 from .duration_warning import CopyDurationGuard, duration_check, duration_text, warning_text
@@ -27,7 +28,7 @@ class ScriptSegmenterDialog(QtWidgets.QDialog):
         menu.addAction("复制选中分段", lambda: self.copy_selected())
         menu.addAction("复制选中文案（不带段号/秒数）", lambda: self.copy_selected(False))
         layout.setMenuBar(menu_bar)
-        note = QtWidgets.QLabel("原有四种时长规则保留；可选择减少段数或优先完整句。只分段，不改写、不翻译。")
+        note = WrappedHint("原有四种时长规则保留；可选择减少段数或优先完整句。只分段，不改写、不翻译。")
         note.setWordWrap(True)
         layout.addWidget(note)
         tools = QtWidgets.QHBoxLayout()
@@ -54,8 +55,8 @@ class ScriptSegmenterDialog(QtWidgets.QDialog):
         strategy_row.addWidget(QtWidgets.QLabel("断句策略"))
         self.strategy = QtWidgets.QComboBox()
         self.strategy.addItem("减少段数（原策略）", "fewest")
-        self.strategy.addItem("优先完整句（放不下就退回停顿处）", "punctuation_first")
-        self.strategy.setToolTip("优先在逗号、句号等停顿处结束；单句太长或没有标点时按完整词拆分。末段预计朗读不超过3秒时并入上一段，合并后含预留最多超出所选时长3秒，超时会明确提醒。自动模式按估时选6/8/10秒。不能替代实际音频计时。")
+        self.strategy.addItem("优先完整句", "punctuation_first")
+        self.strategy.setToolTip("综合整篇的句末、分句和预计时长来选断点。相邻分句可合并，超出所选时长越多，越倾向拆开。超出0.3秒会提示，合并最多可超3秒（含预留）。无合适停顿时按完整词切分。")
         strategy_row.addWidget(self.strategy)
         strategy_row.addStretch()
         layout.addLayout(strategy_row)
@@ -105,7 +106,7 @@ class ScriptSegmenterDialog(QtWidgets.QDialog):
         self.input.setPlaceholderText("粘贴完整文案；或者在主界面任务右键选择“智能文案分段”。")
         self.input.textChanged.connect(self.edit_source)
         ll.addWidget(self.input, 1)
-        label = QtWidgets.QLabel("编辑仅影响本次分段，不会回写登记表。")
+        label = WrappedHint("编辑仅影响本次分段，不会回写登记表。")
         label.setWordWrap(True)
         ll.addWidget(label)
         row = QtWidgets.QHBoxLayout()
@@ -116,10 +117,10 @@ class ScriptSegmenterDialog(QtWidgets.QDialog):
         row.addWidget(self.generate_button)
         row.addWidget(self.generate_all_button)
         ll.addLayout(row)
-        self.summary = QtWidgets.QLabel()
+        self.summary = WrappedHint()
         self.summary.setWordWrap(True)
         rl.addWidget(self.summary)
-        self.duration_note = QtWidgets.QLabel()
+        self.duration_note = WrappedHint()
         self.duration_note.setWordWrap(True)
         self.duration_note.hide()
         rl.addWidget(self.duration_note)
@@ -158,7 +159,7 @@ class ScriptSegmenterDialog(QtWidgets.QDialog):
         splitter.setStretchFactor(1, 2)
         splitter.setSizes([340, 700])
         layout.addWidget(splitter, 1)
-        self.status = QtWidgets.QLabel("本地处理，不需要API Key，不会上传文案。")
+        self.status = WrappedHint("本地处理，不需要API Key，不会上传文案。")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         saved = normalize_settings(context.load_config().get(CONFIG_KEY))

@@ -1,5 +1,6 @@
 """An embedded render queue: global plans above the current project's jobs."""
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .property_sections import PropertySection
 from .row_progress import install_row_progress, set_row_progress
 from .render_progress import summary
@@ -52,7 +53,7 @@ class GlobalRenderQueuePanel(QtWidgets.QWidget):
         self.table.addAction(self.delete_action)
         install_row_progress(self.table, status_column=1)
         global_layout.addWidget(self.table)
-        self.empty_label = QtWidgets.QLabel('没有勾选的视频。请在下方生成列表勾选，计划会自动刷新。')
+        self.empty_label = WrappedHint('没有勾选的视频。请在下方生成列表勾选，计划会自动刷新。')
         self.empty_label.setWordWrap(True)
         global_layout.addWidget(self.empty_label)
         row = QtWidgets.QHBoxLayout()
@@ -77,7 +78,7 @@ class GlobalRenderQueuePanel(QtWidgets.QWidget):
         row.addWidget(refresh)
         global_layout.addLayout(row)
         self.global_section = PropertySection('按项目管理计划', global_widget, expanded=False)
-        self.current_label = QtWidgets.QLabel()
+        self.current_label = WrappedHint()
         self.current_label.setWordWrap(True)
         from .render_timing_ui import RenderTimingPanel
         self.timing = RenderTimingPanel(owner, self)

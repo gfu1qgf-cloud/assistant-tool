@@ -1,6 +1,7 @@
 import math
 import os
 from qt_compat import QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.image_retrieval.encoder import MODEL_SPECS
 from ..smart_image_search.settings import SmartImageSearchSettingsPage
 from ..smart_music_search.settings import SmartMusicSearchSettingsPage
@@ -42,7 +43,7 @@ class VideoSettingsPage:
     def __init__(self, parent=None):
         self.widget = QtWidgets.QWidget(parent)
         layout = QtWidgets.QVBoxLayout(self.widget)
-        note = QtWidgets.QLabel('按代表帧搜索画面，结果定位到秒。不是对白、剧情或完整动作理解。'
+        note = WrappedHint('按代表帧搜索画面，结果定位到秒。不是对白、剧情或完整动作理解。'
                                '只在建立索引时读取原视频；搜索不重新解码整库。长视频达到帧数上限后会均匀覆盖全片。')
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -69,7 +70,7 @@ class VideoSettingsPage:
         self.ffmpeg.setPlaceholderText('留空使用程序附带的标准 FFmpeg')
         form.addRow('FFmpeg 路径', self.ffmpeg)
         layout.addLayout(form)
-        scope_note = QtWidgets.QLabel('视频库（只扫描手动添加的文件夹及子目录；不会自动加入库存或人物素材，也不会移动原文件）')
+        scope_note = WrappedHint('视频库（只扫描手动添加的文件夹及子目录；不会自动加入库存或人物素材，也不会移动原文件）')
         scope_note.setWordWrap(True)
         layout.addWidget(scope_note)
         self.roots = QtWidgets.QListWidget(); self.roots.setMaximumHeight(160)

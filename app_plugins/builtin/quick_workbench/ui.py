@@ -6,7 +6,7 @@ from qt_compat import QtCore, QtGui, QtWidgets, is_qobject_deleted
 from .clipboard import clip_mime
 from .clipboard_panel import ClipboardPanel, clip_caption, panel_placement
 from .orbit import PADDING, connector, layout_orbit
-from .satellite_ui import SatellitePreview, circuit_lines, paint_connections, paint_ports, paint_satellite, satellite_layout
+from .satellite_ui import SatellitePreview, paint_connections, paint_ports, paint_satellite, rounded_route, satellite_layout
 from .task_progress import TaskIndicator, task_indicator
 
 
@@ -48,7 +48,8 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self._moved = False
         self.satellites = {}
         self._satellite_routes = {}
-        self._satellite_lines = []
+        self._satellite_paths = {}
+        self._satellite_idle_path = QtGui.QPainterPath()
         self._satellite_slots = {}
         self._clip_hover = self._clip_press = self._clip_flash = None
         self._clip_preview = None
@@ -157,7 +158,10 @@ class WorkbenchWindow(QtWidgets.QWidget):
             self.satellites, self._satellite_routes, self._satellite_slots = satellite_layout(
                 self.anchor, area, self.diameter, items, self._satellite_slots)
             self._overflow = len(items) - len(self.satellites)
-        self._satellite_lines = circuit_lines(self._satellite_routes.values())
+        self._satellite_paths = {key: rounded_route(route) for key, route in self._satellite_routes.items()}
+        self._satellite_idle_path = QtGui.QPainterPath()
+        for path in self._satellite_paths.values():
+            self._satellite_idle_path.addPath(path)
         bounds = self.orbit.bounds
         for rect in self.satellites.values():
             bounds = bounds.united(rect.adjusted(-6, -6, 6, 6).toAlignedRect())
@@ -476,9 +480,12 @@ class WorkbenchWindow(QtWidgets.QWidget):
     def show_result(self, result):
         self.paths = result["paths"]
         failures = result["failures"]
-        brief = ("部分未完成" if failures and self.paths else "未完成") if failures else "切割完成" if result.get("completed") else "处理完成"
-        if failures and not self.paths and all("没检测到人脸" in failure for failure in failures):
-            brief = "未检测到人脸"
+        if failures:
+            brief = "部分未完成" if self.paths else "未完成"
+            if not self.paths and all("没检测到人脸" in failure for failure in failures):
+                brief = "未检测到人脸"
+        else:
+            brief = result.get("brief") or ("切割完成" if result.get("completed") else "处理完成")
         self.set_status(result["summary"] + ("\n" + "\n".join(failures[:3]) if failures else ""), brief=brief)
 
     def _schedule_progress_refresh(self, _task_id):
@@ -588,7 +595,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
             if self._moved:
                 self.plugin.remember_anchor(self.anchor)
             else:
-                self.set_status("拖住文件 → 经过功能 → 在方向上松手", brief="拖入文件")
+                self.set_status("拖住文件，在对应的功能或子选项上松手。", brief="拖入文件")
             event.accept()
         else:
             super().mouseReleaseEvent(event)
@@ -634,15 +641,19 @@ class WorkbenchWindow(QtWidgets.QWidget):
         if item is not None:
             self._clip_menu(item).exec(event.globalPos())
             return
+        self._ball_menu().exec(event.globalPos())
+
+    def _ball_menu(self):
         menu = QtWidgets.QMenu(self)
         menu.addAction("选择文件…", self._browse).setEnabled(not self.busy)
         if self.paths:
             menu.addAction("打开上次成品目录", self._open_output)
+        menu.addAction("生成 UUID 并复制", self.plugin.copy_uuid)
         self._add_clip_overflow(menu)
         if any(not clip.locked for clip in self.plugin.clipboard_items()):
             menu.addAction("清空未锁定的剪贴板小球", lambda: self.plugin.clipboard_action("clear"))
         menu.addAction("隐藏悬浮球", lambda: self.plugin.set_visible(False))
-        menu.exec(event.globalPos())
+        return menu
 
     def _browse(self):
         paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "选择要处理的文件")
@@ -873,7 +884,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
             self._chip(painter, orbit.actions[_STATUS], self._brief, muted=True)
         if self.satellites:
             items = self.plugin.clipboard_items()
-            paint_connections(painter, self._satellite_lines, self._satellite_routes.get(self._clip_hover))
+            paint_connections(painter, self._satellite_idle_path, self._satellite_paths.get(self._clip_hover))
             for item in items:
                 rect = self.satellites.get(item.key)
                 if rect is not None:

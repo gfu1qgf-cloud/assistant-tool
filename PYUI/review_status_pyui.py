@@ -2,6 +2,7 @@ from collections import defaultdict
 from datetime import datetime
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 from model.ClipboardHelper import set_internal_clipboard_text
 from model.ReviewSubmissionHistory import (
@@ -37,7 +38,7 @@ class ReviewStatusDialog(QtWidgets.QDialog):
         self.setWindowTitle("审核结果提醒")
         self.resize(980, 590)
         layout = QtWidgets.QVBoxLayout(self)
-        self.summary_label = QtWidgets.QLabel(self)
+        self.summary_label = WrappedHint(self)
         self.summary_label.setWordWrap(True)
         layout.addWidget(self.summary_label)
 
@@ -56,7 +57,7 @@ class ReviewStatusDialog(QtWidgets.QDialog):
         self.tabs.addTab(self.history_tree, "提交历史")
         layout.addWidget(self.tabs, 1)
 
-        hint = QtWidgets.QLabel(
+        hint = WrappedHint(
             "选中一条或多条后按 Ctrl+C 可直接复制 Google Drive 链接；"
             "双击可打开视频。标记只清除当前提醒，"
             "如果该视频以后进入返修或出现新审核结果，仍会再次提醒。",

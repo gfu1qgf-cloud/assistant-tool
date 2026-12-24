@@ -1,9 +1,10 @@
 """Host-owned task chips. No disk/network reads while painting or filtering."""
-import html
 import os
 
 from qt_compat import QtCore, QtGui, QtWidgets
 from app_plugins.api import TaskBadge
+from .task_color_marks import TaskColorDelegate
+from .task_language_tooltip import TASK_HOVER_TEXT_ROLE, tooltip_html
 
 DIRECTORY_ROLE = int(QtCore.Qt.ItemDataRole.UserRole) + 310
 COLORS = {'success': ('#DCF6E6', '#15603A'), 'warning': ('#FFF0C7', '#805300'),
@@ -13,7 +14,7 @@ COLORS = {'success': ('#DCF6E6', '#15603A'), 'warning': ('#FFF0C7', '#805300'),
 def task_badge_key(path): return os.path.normcase(os.path.abspath(str(path)))
 
 
-class TaskBadgeDelegate(QtWidgets.QStyledItemDelegate):
+class TaskBadgeDelegate(TaskColorDelegate):
     def __init__(self, controller): super().__init__(controller.table); self.controller = controller
     def badges(self, index): return self.controller.badges(index.data(DIRECTORY_ROLE))
     def widths(self, option, badges): return [option.fontMetrics.horizontalAdvance(badge.text) + 16 for badge in badges]
@@ -30,6 +31,7 @@ class TaskBadgeDelegate(QtWidgets.QStyledItemDelegate):
         # Paint the full original row/selection background first, then the
         # ordinary text and separate opaque chips. Never recolor item data.
         background = QtWidgets.QStyleOptionViewItem(option); self.initStyleOption(background, index); background.text = ''
+        self.apply_row_color(background, self.row_color(index))
         (option.widget.style() if option.widget else QtWidgets.QApplication.style()).drawControl(
             QtWidgets.QStyle.ControlElement.CE_ItemViewItem, background, painter, option.widget)
         super().paint(painter, base, index)
@@ -46,8 +48,9 @@ class TaskBadgeDelegate(QtWidgets.QStyledItemDelegate):
     def helpEvent(self, event, view, option, index):
         badges = self.badges(index)
         if not badges: return super().helpEvent(event, view, option, index)
-        parts = [str(index.data(QtCore.Qt.ItemDataRole.ToolTipRole) or ''), *[badge.tooltip for badge in badges]]
-        QtWidgets.QToolTip.showText(event.globalPos(), '<br>'.join(html.escape(text).replace('\n', '<br>') for text in parts if text), view)
+        base = index.data(TASK_HOVER_TEXT_ROLE) or index.data(QtCore.Qt.ItemDataRole.ToolTipRole)
+        parts = [str(base or ''), *[badge.tooltip for badge in badges]]
+        QtWidgets.QToolTip.showText(event.globalPos(), tooltip_html(parts), view)
         return True
 
 
