@@ -22,6 +22,7 @@ from .inventory_ui import InventoryBagWidget, RPG_EQUIP_MIME, list_inventory_poo
 from .loadout_tooltip import HoverCardController, build_accessory_card, build_core_slot_card
 from .custom_pools import accepted_suffixes, create_pool, get_pool
 from .custom_pool_ui import NewPoolDialog
+from . import thumbnails
 
 
 ACCESSORY_KINDS = ("image", "text", "watermark", "audio_visualizer", "node_effect")
@@ -63,11 +64,17 @@ def caption_layers(layers):
 
 
 def _first_image_thumbnail(paths):
+    fallback = ""
     for p in paths or ():
         path = Path(str(p))
-        if path.suffix.casefold() in IMAGE_SUFFIXES and path.is_file():
+        if not path.is_file():
+            continue
+        suf = path.suffix.casefold()
+        if suf in IMAGE_SUFFIXES:
             return str(path)
-    return ""
+        if not fallback and suf in (VIDEO_SUFFIXES | {".gif"}):
+            fallback = str(path)
+    return fallback
 
 
 def summarize_loadout(state, layers=None):
@@ -309,6 +316,8 @@ class RpgSocketWidget(QtWidgets.QWidget):
         self.enchant_state = "idle"
         self._thumb_path = ""
         self._pixmap = None
+        self._thumb_payload = None
+        self._thumb_owner = f"rpg_sock_{uuid.uuid4().hex[:8]}"
         self._hover_card_data = None
         self._hovered = False
         self._drag_over = False
@@ -319,6 +328,20 @@ class RpgSocketWidget(QtWidgets.QWidget):
         self.setMouseTracking(True)
         self.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         self.setFixedSize(size + 18, size + 24)
+        try:
+            thumbnails.service().changed.connect(self._on_thumb_ready)
+        except Exception:
+            pass
+
+    def _on_thumb_ready(self, payload):
+        if not self._thumb_payload or tuple(payload) != tuple(self._thumb_payload):
+            return
+        icon = thumbnails.service().icon(payload)
+        if not icon.isNull():
+            pm = icon.pixmap(128, 128)
+            if not pm.isNull():
+                self._pixmap = pm
+                self.update()
 
     def set_data(self, *, state, caption=None, badge="", thumb_path="", enchant_state="idle", tooltip="", glyph_kind=None, hover_card=None):
         self.state = state
@@ -332,10 +355,27 @@ class RpgSocketWidget(QtWidgets.QWidget):
         if thumb_path != self._thumb_path:
             self._thumb_path = thumb_path or ""
             self._pixmap = None
+            self._thumb_payload = None
             if self._thumb_path and Path(self._thumb_path).is_file():
-                pm = QtGui.QPixmap(self._thumb_path)
-                if not pm.isNull():
-                    self._pixmap = pm
+                if Path(self._thumb_path).suffix.casefold() in IMAGE_SUFFIXES:
+                    pm = QtGui.QPixmap(self._thumb_path)
+                    if not pm.isNull():
+                        self._pixmap = pm
+                if self._pixmap is None:
+                    payload = thumbnails.descriptor(self._thumb_path)
+                    if payload:
+                        self._thumb_payload = payload
+                        try:
+                            svc = thumbnails.service()
+                            icon = svc.icon(payload)
+                            if not icon.isNull():
+                                pm = icon.pixmap(128, 128)
+                                if not pm.isNull():
+                                    self._pixmap = pm
+                            else:
+                                svc.want(self._thumb_owner, [payload])
+                        except Exception:
+                            pass
         if self._hover_card_data is not None:
             self.setToolTip("")
         elif tooltip:
@@ -611,6 +651,7 @@ class HeroCoreStage(QtWidgets.QWidget):
     """Central 9:16 RPG 'Hero Portrait' representing the assembled video build."""
 
     clicked = QtCore.pyqtSignal()
+    rightClicked = QtCore.pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -619,12 +660,28 @@ class HeroCoreStage(QtWidgets.QWidget):
         self._profile_name = "默认套装"
         self._thumb_path = ""
         self._pixmap = None
+        self._thumb_payload = None
+        self._thumb_owner = f"rpg_hero_{uuid.uuid4().hex[:8]}"
         self._power_count = 0
         self._has_caption = False
         self._has_music = False
         self._has_voice = False
         self._acc_count = 0
-        self.setToolTip("视频核心立绘 · 点击切入「工坊精调」细调图层与参数（右侧可实时预览）")
+        self.setToolTip("点击直接播放／暂停右侧实时预览 · 右键可快速预览或进入「工坊精调」")
+        try:
+            thumbnails.service().changed.connect(self._on_thumb_ready)
+        except Exception:
+            pass
+
+    def _on_thumb_ready(self, payload):
+        if not self._thumb_payload or tuple(payload) != tuple(self._thumb_payload):
+            return
+        icon = thumbnails.service().icon(payload)
+        if not icon.isNull():
+            pm = icon.pixmap(128, 128)
+            if not pm.isNull():
+                self._pixmap = pm
+                self.update()
 
     def set_hero_state(self, *, profile_name, thumb_path, power_count, has_voice, has_caption, has_music, acc_count):
         self._profile_name = profile_name or "默认套装"
@@ -636,10 +693,27 @@ class HeroCoreStage(QtWidgets.QWidget):
         if thumb_path != self._thumb_path:
             self._thumb_path = thumb_path or ""
             self._pixmap = None
+            self._thumb_payload = None
             if self._thumb_path and Path(self._thumb_path).is_file():
-                pm = QtGui.QPixmap(self._thumb_path)
-                if not pm.isNull():
-                    self._pixmap = pm
+                if Path(self._thumb_path).suffix.casefold() in IMAGE_SUFFIXES:
+                    pm = QtGui.QPixmap(self._thumb_path)
+                    if not pm.isNull():
+                        self._pixmap = pm
+                if self._pixmap is None:
+                    payload = thumbnails.descriptor(self._thumb_path)
+                    if payload:
+                        self._thumb_payload = payload
+                        try:
+                            svc = thumbnails.service()
+                            icon = svc.icon(payload)
+                            if not icon.isNull():
+                                pm = icon.pixmap(128, 128)
+                                if not pm.isNull():
+                                    self._pixmap = pm
+                            else:
+                                svc.want(self._thumb_owner, [payload])
+                        except Exception:
+                            pass
         self.update()
 
     def paintEvent(self, _event):
@@ -720,6 +794,10 @@ class HeroCoreStage(QtWidgets.QWidget):
     def mousePressEvent(self, event):
         if event.button() == QtCore.Qt.MouseButton.LeftButton:
             self.clicked.emit()
+            event.accept()
+            return
+        if event.button() == QtCore.Qt.MouseButton.RightButton:
+            self.rightClicked.emit()
             event.accept()
             return
         super().mousePressEvent(event)
@@ -837,8 +915,8 @@ class LoadoutBoard(QtWidgets.QFrame):
         self.hero = self.arena.hero
 
         for core_slot in (self.bg_slot, self.copy_slot, self.voice_slot, self.music_slot, self.rune_slot):
-            core_slot.hoverEntered.connect(self._hover_ctrl.schedule_show)
-            core_slot.hoverLeft.connect(self._hover_ctrl.hide)
+            core_slot.hoverEntered.connect(self._on_slot_hover_enter)
+            core_slot.hoverLeft.connect(self._on_slot_hover_leave)
 
         self.bg_slot.clicked.connect(self._open_bg_menu)
         self.bg_slot.rightClicked.connect(self._open_bg_menu)
@@ -857,7 +935,8 @@ class LoadoutBoard(QtWidgets.QFrame):
         self.music_slot.rightClicked.connect(self._open_music_menu)
         self.music_slot.filesDropped.connect(self._drop_music)
         self.music_slot.equipDropped.connect(lambda p: self.equip_payload(p, "music"))
-        self.hero.clicked.connect(lambda: self.owner.set_workspace_mode("studio"))
+        self.hero.clicked.connect(self._trigger_hero_preview)
+        self.hero.rightClicked.connect(self._open_hero_menu)
         root.addWidget(self.arena)
 
         # Bottom Accessory Belt (square icon sockets with real thumbnails)
@@ -882,11 +961,36 @@ class LoadoutBoard(QtWidgets.QFrame):
         self.inventory_bag.filesDroppedToPool.connect(self._drop_files_to_pool)
         self.inventory_bag.renamePoolRequested.connect(self._rename_custom_pool)
         self.inventory_bag.deletePoolRequested.connect(self._delete_custom_pool)
-        root.addWidget(self.inventory_bag)
+        root.addWidget(self.inventory_bag, 1)
+
+    def _on_slot_hover_enter(self, widget, data):
+        self._hover_ctrl.schedule_show(widget, data)
+        if hasattr(self.owner, "preview") and hasattr(self.owner.preview, "set_hover_highlight"):
+            hl = data.get("preview_highlight") if isinstance(data, dict) else None
+            self.owner.preview.set_hover_highlight(hl)
+
+    def _on_slot_hover_leave(self, widget=None):
+        self._hover_ctrl.hide(widget)
+        if hasattr(self.owner, "preview") and hasattr(self.owner.preview, "set_hover_highlight"):
+            self.owner.preview.set_hover_highlight(None)
+
+    def _trigger_hero_preview(self):
+        if hasattr(self.owner, "play_preview"):
+            self.owner.play_preview()
+        elif hasattr(self.owner, "update_preview"):
+            self.owner.update_preview()
+
+    def _open_hero_menu(self):
+        menu = QtWidgets.QMenu(self)
+        menu.addAction("▶ 播放／暂停实时预览", self._trigger_hero_preview)
+        if hasattr(self.owner, "quick_preview"):
+            menu.addAction("⚡ 快速预览", self.owner.quick_preview)
+        menu.addSeparator()
+        menu.addAction("🔧 去「工坊精调」细调图层与参数 →", lambda: self.owner.set_workspace_mode("studio"))
+        menu.exec(QtGui.QCursor.pos())
 
     def hideEvent(self, event):
-        if hasattr(self, "_hover_ctrl"):
-            self._hover_ctrl.hide()
+        self._on_slot_hover_leave()
         super().hideEvent(event)
 
     def set_busy(self, busy):
@@ -948,7 +1052,7 @@ class LoadoutBoard(QtWidgets.QFrame):
         self.arena.update()
 
     def _rebuild_accessories(self, accessories):
-        self._hover_ctrl.hide()
+        self._on_slot_hover_leave()
         while self.acc_layout.count():
             item = self.acc_layout.takeAt(0)
             widget = item.widget()
@@ -964,9 +1068,8 @@ class LoadoutBoard(QtWidgets.QFrame):
                 accent = {"image": "cyan", "text": "amber", "watermark": "violet",
                           "audio_visualizer": "emerald", "node_effect": "rose"}.get(kind, "cyan")
                 enabled = bool(layer.get("enabled", True))
-                thumb = str(layer.get("thumbnail") or layer.get("path") or "") if kind == "image" else ""
-                if thumb and Path(thumb).suffix.casefold() not in IMAGE_SUFFIXES:
-                    thumb = ""
+                card_data = build_accessory_card(layer, self.owner.state)
+                thumb = str(card_data.get("thumb") or card_data.get("media_source") or "") if kind == "image" else ""
                 badge = SOURCE_SHORT.get(layer.get("source", "file"), "固")
                 sock = RpgSocketWidget(kind, str(layer.get("name") or kind_name), accent=accent, size=56,
                                        has_mini_controls=True, parent=self.acc_container)
@@ -975,7 +1078,7 @@ class LoadoutBoard(QtWidgets.QFrame):
                     caption=str(layer.get("name") or kind_name),
                     badge=badge,
                     thumb_path=thumb,
-                    hover_card=build_accessory_card(layer, self.owner.state),
+                    hover_card=card_data,
                 )
                 lid = layer["id"]
                 sock.clicked.connect(lambda l=lid: self._open_accessory_menu(l))
@@ -1010,8 +1113,8 @@ class LoadoutBoard(QtWidgets.QFrame):
                 sock.rightClicked.connect(self._open_empty_accessory_menu)
                 sock.filesDropped.connect(self._drop_accessory)
                 sock.equipDropped.connect(lambda p: self.equip_payload(p, "accessory"))
-            sock.hoverEntered.connect(self._hover_ctrl.schedule_show)
-            sock.hoverLeft.connect(self._hover_ctrl.hide)
+            sock.hoverEntered.connect(self._on_slot_hover_enter)
+            sock.hoverLeft.connect(self._on_slot_hover_leave)
             self.acc_layout.addWidget(sock)
         self.acc_layout.addStretch()
 

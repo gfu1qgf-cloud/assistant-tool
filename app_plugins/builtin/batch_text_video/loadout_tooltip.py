@@ -1,8 +1,11 @@
 """RPG-style Floating Item Inspector Card ("装备悬浮预览小窗") for batch_text_video."""
 
 from pathlib import Path
+import uuid
 from qt_compat import QtCore, QtGui, QtWidgets
 from .layers import IMAGE_SUFFIXES
+from .engine import VIDEO_SUFFIXES
+from . import thumbnails
 
 
 ACCENT_MAP = {
@@ -88,34 +91,66 @@ def build_accessory_card(layer, state):
     stage_box = None
     watermark_corners = None
 
+    media_source = ""
+    media_legacy = ""
+    text_style = None
+    preview_highlight = None
+    accent_hex = ACCENT_MAP.get(accent, "#69F7D7")
+    hl_prefix = "⏸ 已停用区域 · " if not enabled else "🎯 影响区域 · "
+
+    def _pick_first_media(items):
+        for it in items or ():
+            if isinstance(it, dict):
+                p = str(it.get("path") or "")
+                leg = str(it.get("thumbnail") or "")
+            else:
+                p, leg = str(it or ""), ""
+            if p and Path(p).is_file():
+                return p, leg
+            if leg and Path(leg).is_file():
+                return leg, ""
+        return "", ""
+
     if kind == "image":
         stage_box = (x, y, w, h, rot)
-        raw_thumb = str(layer.get("thumbnail") or layer.get("path") or "")
-        if raw_thumb and Path(raw_thumb).suffix.casefold() in IMAGE_SUFFIXES and Path(raw_thumb).is_file():
-            thumb = raw_thumb
+        preview_highlight = {
+            "mode": "layer",
+            "layer_ids": [layer.get("id", "")],
+            "boxes": [] if enabled else [(x, y, w, h)],
+            "color": accent_hex,
+            "disabled": not enabled,
+            "label": f"{hl_prefix}{title}",
+        }
+        raw_path = str(layer.get("path") or "")
+        raw_legacy = str(layer.get("thumbnail") or "")
+        if raw_path and Path(raw_path).is_file():
+            media_source, media_legacy = raw_path, raw_legacy
+        elif raw_legacy and Path(raw_legacy).is_file():
+            media_source = raw_legacy
         src = str(layer.get("source") or "file")
         effects.append(f"在画面 ({int(round(x))}%, {int(round(y))}%) 叠加视觉层，尺寸约 {int(round(w))}% × {int(round(h))}%")
         if src == "pool":
             pname, pcount = _pool_name_and_count(state, str(layer.get("pool_id") or ""))
             effects.append(f"来源：{SOURCE_LABELS[src]} · 「{pname}」（{pcount} 项）")
-            if not thumb:
-                # Try first image thumbnail from bound pool
+            if not media_source:
                 pool_items = (
                     state.get("image_pool", [])
                     if not layer.get("pool_id")
                     else next((p.get("items", []) for p in state.get("resource_pools", []) if p.get("id") == layer.get("pool_id")), [])
                 )
-                for it in pool_items:
-                    p = str(it.get("path", "") if isinstance(it, dict) else it)
-                    if p and Path(p).suffix.casefold() in IMAGE_SUFFIXES and Path(p).is_file():
-                        thumb = p
-                        break
+                media_source, media_legacy = _pick_first_media(pool_items)
         elif src == "sequence":
-            seq_n = len(layer.get("sequence_items", []) or ())
-            effects.append(f"来源：{SOURCE_LABELS[src]}（共 {seq_n} 个素材依次切换）")
+            seq_items = layer.get("sequence_items", []) or ()
+            effects.append(f"来源：{SOURCE_LABELS[src]}（共 {len(seq_items)} 个素材依次切换）")
+            if not media_source:
+                media_source, media_legacy = _pick_first_media(seq_items)
         else:
-            fname = Path(str(layer.get("path") or "")).name if layer.get("path") else "未指定文件"
+            fname = Path(raw_path).name if raw_path else "未指定文件"
             effects.append(f"来源：固定素材 · {fname}")
+        if media_source and Path(media_source).suffix.casefold() in IMAGE_SUFFIXES:
+            thumb = media_source
+        elif media_legacy and Path(media_legacy).suffix.casefold() in IMAGE_SUFFIXES and Path(media_legacy).is_file():
+            thumb = media_legacy
         style_bits = [f"不透明度 {opacity}%"]
         if abs(rot) >= 0.5:
             style_bits.append(f"旋转 {rot:+.0f}°")
@@ -127,8 +162,21 @@ def build_accessory_card(layer, state):
 
     elif kind == "text":
         stage_box = (x, y, w, h, rot)
+        preview_highlight = {
+            "mode": "layer",
+            "layer_ids": [layer.get("id", "")],
+            "boxes": [] if enabled else [(x, y, w, h)],
+            "color": accent_hex,
+            "disabled": not enabled,
+            "label": f"{hl_prefix}{title}",
+        }
         raw_text = str(layer.get("text") or layer.get("content") or "").strip()
         preview_text = (raw_text[:48] + "…") if len(raw_text) > 48 else (raw_text or "（动态/绑定文本内容）")
+        text_style = {
+            "color": str(layer.get("color") or "#FFFFFF"),
+            "outline": str(layer.get("outline_color") or "#000000") if float(layer.get("outline_width", 0) or 0) > 0 else "",
+            "bg": str(layer.get("background_color") or "#0D172B") if layer.get("background_enabled") else "",
+        }
         effects.append(f"在画面 ({int(round(x))}%, {int(round(y))}%) 叠加文本框，区域 {int(round(w))}% × {int(round(h))}%")
         fmin = int(round(float(layer.get("font_min", 26))))
         fmax = int(round(float(layer.get("font_max", 42))))
@@ -177,6 +225,42 @@ def build_accessory_card(layer, state):
         effects.append("作用：渲染时对当前视频画面执行自定义节点滤镜／合成特效")
         effects.append(f"混合强度 / 不透明度：{opacity}%")
 
+    if preview_highlight is None:
+        if kind == "watermark":
+            corner_boxes = []
+            corner_map = {"top_left": (25, 7, 44, 8), "top_right": (75, 7, 44, 8), "bottom_left": (25, 93, 44, 8), "bottom_right": (75, 93, 44, 8)}
+            corners_dict = layer.get("corners") or {}
+            for ckey in (watermark_corners or ()):
+                child = corners_dict.get(ckey) if isinstance(corners_dict, dict) else None
+                if isinstance(child, dict) and all(k in child for k in ("x", "y", "width", "height")):
+                    corner_boxes.append((child["x"], child["y"], child["width"], child["height"]))
+                elif ckey in corner_map:
+                    corner_boxes.append(corner_map[ckey])
+            if corner_boxes:
+                preview_highlight = {
+                    "mode": "corners",
+                    "boxes": corner_boxes,
+                    "color": accent_hex,
+                    "disabled": not enabled,
+                    "label": f"{hl_prefix}{title}",
+                }
+        elif kind == "audio_visualizer":
+            preview_highlight = {
+                "mode": "layer",
+                "layer_ids": [layer.get("id", "")],
+                "boxes": [] if enabled else [(x, y, w, h)],
+                "color": accent_hex,
+                "disabled": not enabled,
+                "label": f"{hl_prefix}{title}",
+            }
+        elif kind == "node_effect":
+            preview_highlight = {
+                "mode": "canvas",
+                "color": accent_hex,
+                "disabled": not enabled,
+                "label": f"{hl_prefix}全画面节点特效 · {title}",
+            }
+
     t_sum = _timing_summary(layer)
     if t_sum:
         effects.append(t_sum)
@@ -188,9 +272,13 @@ def build_accessory_card(layer, state):
         "state": "equipped" if enabled else "disabled",
         "accent": accent,
         "thumb": thumb,
+        "media_source": media_source,
+        "media_legacy": media_legacy,
         "preview_text": preview_text,
+        "text_style": text_style,
         "stage_box": stage_box,
         "watermark_corners": watermark_corners,
+        "preview_highlight": preview_highlight,
         "effects": effects,
         "footer": "左键/右键：停用、切换来源或去工坊精调 · 拖拽背包物品到此替换",
     }
@@ -202,8 +290,12 @@ def build_core_slot_card(slot_key, snap_entry, state, layers):
     st = snap_entry.get("state", "empty")
     title = snap_entry.get("title", KIND_LABELS.get(slot_key, "槽位"))
     accent = {"background": "sky", "copy": "amber", "voice": "emerald", "music": "violet", "rune": "gold"}.get(slot_key, "sky")
+    accent_hex = ACCENT_MAP.get(accent, "#38BDF8")
     thumb = snap_entry.get("thumb", "")
+    media_source = str(snap_entry.get("media_source") or thumb or "")
+    media_legacy = ""
     preview_text = ""
+    preview_highlight = None
     effects = []
 
     if slot_key == "background":
@@ -219,14 +311,38 @@ def build_core_slot_card(slot_key, snap_entry, state, layers):
             bg_pool_id = str(settings.get("background_pool_id") or "")
             if bg_pool_id == "builtin:background":
                 effects.append(f"轮换模式：背景池自动轮换（共 {len(state.get('backgrounds', []))} 个素材）")
+                if not media_source:
+                    for p in state.get("backgrounds", ()):
+                        if p and Path(str(p)).is_file():
+                            media_source = str(p)
+                            break
             elif bg_pool_id:
                 pname, pcount = _pool_name_and_count(state, bg_pool_id)
                 effects.append(f"轮换模式：自定义池「{pname}」（{pcount} 项）")
+                if not media_source:
+                    pool = next((p for p in state.get("resource_pools", []) if p.get("id") == bg_pool_id), None)
+                    for it in (pool.get("items", []) if pool else ()):
+                        p = str(it.get("path", "") if isinstance(it, dict) else it)
+                        if p and Path(p).is_file():
+                            media_source = p
+                            media_legacy = str(it.get("thumbnail", "") if isinstance(it, dict) else "")
+                            break
             else:
                 effects.append("模式：按队列中每条任务绑定的背景视频／图片渲染")
+                if not media_source:
+                    for p in state.get("backgrounds", ()):
+                        if p and Path(str(p)).is_file():
+                            media_source = str(p)
+                            break
             dim = float(settings.get("background_dim", 0) or 0)
             if dim > 0:
                 effects.append(f"画面压暗：{int(round(dim))}%（提升上层文字可读性）")
+        preview_highlight = {
+            "mode": "canvas",
+            "color": accent_hex,
+            "disabled": st == "disabled",
+            "label": "⏸ 已关闭底层背景" if st == "disabled" else f"🎯 底层背景 · {title}",
+        }
         footer = "拖入视频/图片或背包视觉池即可替换 · 点击切换轮换模式"
 
     elif slot_key == "copy":
@@ -285,6 +401,28 @@ def build_core_slot_card(slot_key, snap_entry, state, layers):
         effects.append("全局特效／滤镜符文槽位（预留扩展）")
         footer = "后续将支持一键装载全局调色 LUT 与动态转场符文"
 
+    if preview_highlight is None:
+        if slot_key == "copy":
+            text_ids = [l["id"] for l in (layers or ()) if isinstance(l, dict) and l.get("kind") in ("title", "body") and l.get("id")]
+            if text_ids:
+                preview_highlight = {
+                    "mode": "layer",
+                    "layer_ids": text_ids,
+                    "color": accent_hex,
+                    "disabled": st != "equipped",
+                    "label": f"🎯 文案渲染区 · {title}",
+                }
+        elif slot_key == "voice":
+            cap_ids = [l["id"] for l in (layers or ()) if isinstance(l, dict) and l.get("kind") == "caption" and l.get("id")]
+            if cap_ids:
+                preview_highlight = {
+                    "mode": "layer",
+                    "layer_ids": cap_ids,
+                    "color": accent_hex,
+                    "disabled": st == "disabled",
+                    "label": "🎯 动态字幕渲染区",
+                }
+
     return {
         "title": title,
         "kind": slot_key,
@@ -292,9 +430,13 @@ def build_core_slot_card(slot_key, snap_entry, state, layers):
         "state": st,
         "accent": accent,
         "thumb": thumb,
+        "media_source": media_source,
+        "media_legacy": media_legacy,
         "preview_text": preview_text,
+        "text_style": None,
         "stage_box": None,
         "watermark_corners": None,
+        "preview_highlight": preview_highlight,
         "effects": effects,
         "footer": footer,
     }
@@ -327,16 +469,50 @@ class RpgItemHoverCard(QtWidgets.QWidget):
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._data = None
         self._pixmap = None
-        self._card_w = 336
+        self._pending_payload = None
+        self._thumb_owner = f"rpg_hover_{uuid.uuid4().hex[:8]}"
+        self._card_w = 344
+        try:
+            thumbnails.service().changed.connect(self._on_thumbnail_ready)
+        except Exception:
+            pass
+
+    def _on_thumbnail_ready(self, payload):
+        if not self._pending_payload or tuple(payload) != tuple(self._pending_payload):
+            return
+        icon = thumbnails.service().icon(payload)
+        if not icon.isNull():
+            pm = icon.pixmap(128, 128)
+            if not pm.isNull():
+                self._pixmap = pm
+                self._resize_to_fit()
+                self.update()
 
     def set_card_data(self, data):
         self._data = dict(data or {})
         self._pixmap = None
-        thumb = str(self._data.get("thumb") or "")
-        if thumb and Path(thumb).is_file():
-            pm = QtGui.QPixmap(thumb)
+        self._pending_payload = None
+        media_src = str(self._data.get("media_source") or self._data.get("thumb") or "")
+        media_leg = str(self._data.get("media_legacy") or "")
+        if media_src and Path(media_src).suffix.casefold() in IMAGE_SUFFIXES and Path(media_src).is_file():
+            pm = QtGui.QPixmap(media_src)
             if not pm.isNull():
                 self._pixmap = pm
+        if self._pixmap is None and (media_src or media_leg):
+            payload = thumbnails.descriptor(media_src, media_leg)
+            if payload:
+                self._pending_payload = payload
+                try:
+                    svc = thumbnails.service()
+                    icon = svc.icon(payload)
+                    if not icon.isNull():
+                        pm = icon.pixmap(128, 128)
+                        if not pm.isNull():
+                            self._pixmap = pm
+                    else:
+                        svc.want(self._thumb_owner, [payload])
+                except Exception:
+                    pass
         self._resize_to_fit()
         self.update()
 
@@ -345,6 +521,7 @@ class RpgItemHoverCard(QtWidgets.QWidget):
             return False
         return bool(
             self._pixmap is not None
+            or self._pending_payload is not None
             or self._data.get("stage_box") is not None
             or self._data.get("watermark_corners") is not None
             or self._data.get("preview_text")
@@ -463,17 +640,20 @@ class RpgItemHoverCard(QtWidgets.QWidget):
                        "⏸ 已临时停用：装备与参数保留，当前不参与渲染")
             y += 30
 
-        # 3. Visual Preview Row (Thumbnail / Text Sample + 9:16 Mini Stage Position Map)
+        # 3. Visual Preview Row (Real Asset Thumbnail / Styled Text + 9:16 Mini Stage Map)
         if self._has_visual_row():
-            row_h = 86
+            row_h = 90
             left_x = x
-            stage_w = 50
+            stage_w = 52
             has_stage = self._data.get("stage_box") is not None or self._data.get("watermark_corners") is not None
             left_w = cw - (stage_w + 10) if has_stage else cw
+            media_src = str(self._data.get("media_source") or "")
+            is_video_media = bool(media_src) and Path(media_src).suffix.casefold() in VIDEO_SUFFIXES
+            is_gif_media = bool(media_src) and Path(media_src).suffix.casefold() == ".gif"
 
-            # Left preview panel (thumbnail or text preview)
             if self._pixmap is not None:
-                thumb_rect = QtCore.QRectF(left_x, y, min(86, left_w), row_h)
+                thumb_w = min(148, left_w) if has_stage else min(168, left_w)
+                thumb_rect = QtCore.QRectF(left_x, y, thumb_w, row_h)
                 p.save()
                 clip = QtGui.QPainterPath()
                 clip.addRoundedRect(thumb_rect, 6, 6)
@@ -487,38 +667,63 @@ class RpgItemHoverCard(QtWidgets.QWidget):
                 dx = thumb_rect.left() + (thumb_rect.width() - scaled.width()) / 2
                 dy = thumb_rect.top() + (thumb_rect.height() - scaled.height()) / 2
                 if state == "disabled":
-                    p.setOpacity(0.65)
+                    p.setOpacity(0.72)
                 p.drawPixmap(QtCore.QPointF(dx, dy), scaled)
                 p.restore()
-                p.setPen(QtGui.QPen(border_color, 1.0))
+                p.setPen(QtGui.QPen(border_color, 1.1))
                 p.setBrush(QtCore.Qt.BrushStyle.NoBrush)
                 p.drawRoundedRect(thumb_rect, 6, 6)
-
-                # Brief caption beside thumbnail inside left area
+                if is_video_media or is_gif_media:
+                    tag = "🎬 视频帧" if is_video_media else "🎞 动图"
+                    tf2 = QtGui.QFont(p.font())
+                    tf2.setPointSize(6)
+                    tf2.setBold(True)
+                    p.setFont(tf2)
+                    tr = QtCore.QRectF(thumb_rect.left() + 4, thumb_rect.bottom() - 16, 46, 13)
+                    p.setPen(QtCore.Qt.PenStyle.NoPen)
+                    p.setBrush(QtGui.QColor(7, 12, 24, 215))
+                    p.drawRoundedRect(tr, 3, 3)
+                    p.setPen(QtGui.QColor("#69F7D7"))
+                    p.drawText(tr, QtCore.Qt.AlignmentFlag.AlignCenter, tag)
                 info_x = thumb_rect.right() + 8
                 info_w = left_w - thumb_rect.width() - 8
-                if info_w > 40:
+                if info_w > 46:
                     nf = QtGui.QFont(p.font())
                     nf.setPointSize(7)
                     p.setFont(nf)
                     p.setPen(QtGui.QColor("#94A3B8"))
+                    fname = Path(media_src).name if media_src else ""
+                    cap_txt = f"素材预览\n{fname}" if fname else "素材实际预览图样"
                     p.drawText(
-                        QtCore.QRectF(info_x, y + 6, info_w, row_h - 12),
+                        QtCore.QRectF(info_x, y + 4, info_w, row_h - 8),
                         QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter | QtCore.Qt.TextFlag.TextWordWrap,
-                        "透明棋盘底纹显示实际叠加图样；右侧蓝框标出它在 9:16 画面中的位置与大小。"
-                        if has_stage else "当前装备实际预览图样。",
+                        cap_txt,
                     )
-            elif self._data.get("preview_text"):
+            elif self._pending_payload is not None:
                 box = QtCore.QRectF(left_x, y, left_w, row_h)
-                p.setBrush(QtGui.QColor("#0D172B"))
-                p.setPen(QtGui.QPen(QtGui.QColor("#283E63"), 1.0))
+                _draw_checkerboard(p, box, cell=6)
+                p.setPen(QtGui.QPen(border_color, 1.0))
+                p.setBrush(QtCore.Qt.BrushStyle.NoBrush)
                 p.drawRoundedRect(box, 6, 6)
                 pf = QtGui.QFont(p.font())
                 pf.setPointSize(8)
                 p.setFont(pf)
-                p.setPen(QtGui.QColor("#E2F1FF"))
+                p.setPen(QtGui.QColor("#9DD9F3"))
+                p.drawText(box, QtCore.Qt.AlignmentFlag.AlignCenter, "🎬 正在读取素材预览帧…")
+            elif self._data.get("preview_text"):
+                box = QtCore.QRectF(left_x, y, left_w, row_h)
+                ts = self._data.get("text_style") or {}
+                bg_col = QtGui.QColor(ts["bg"]) if ts.get("bg") else QtGui.QColor("#0D172B")
+                p.setBrush(bg_col)
+                p.setPen(QtGui.QPen(QtGui.QColor(ts.get("outline") or "#283E63"), 1.2))
+                p.drawRoundedRect(box, 6, 6)
+                pf = QtGui.QFont(p.font())
+                pf.setPointSize(9)
+                pf.setBold(True)
+                p.setFont(pf)
+                p.setPen(QtGui.QColor(ts.get("color") or "#E2F1FF"))
                 p.drawText(box.adjusted(8, 6, -8, -6),
-                           QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter | QtCore.Qt.TextFlag.TextWordWrap,
+                           QtCore.Qt.AlignmentFlag.AlignCenter | QtCore.Qt.TextFlag.TextWordWrap,
                            f"「{self._data['preview_text']}」")
             elif has_stage:
                 box = QtCore.QRectF(left_x, y, left_w, row_h)
@@ -531,7 +736,7 @@ class RpgItemHoverCard(QtWidgets.QWidget):
                 p.setPen(QtGui.QColor("#9DD9F3"))
                 p.drawText(box.adjusted(8, 6, -8, -6),
                            QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter | QtCore.Qt.TextFlag.TextWordWrap,
-                           "右侧 9:16 示意框标出了此饰品叠加在成品视频中的具体位置与覆盖范围。")
+                           "此装备为动态生成图层；右侧实时预览已同步高亮它的影响区域。")
 
             # Right 9:16 Mini Video Stage Position Map!
             if has_stage:

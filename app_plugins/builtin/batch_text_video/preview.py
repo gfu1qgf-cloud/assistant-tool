@@ -84,6 +84,7 @@ class Preview(QtWidgets.QWidget):
         self._pending_drag = None
         self.guides_visible, self.snapping_enabled = True, True
         self._alignment_guides = []
+        self._hover_highlight = None
         self.setToolTip(self.toolTip()+' 右键可对齐、调整层级；拖动时智能吸附，按住Alt临时关闭。')
 
     @property
@@ -115,6 +116,13 @@ class Preview(QtWidgets.QWidget):
         self.snapping_enabled = bool(enabled)
         self._alignment_guides = []
         self.update()
+
+    def set_hover_highlight(self, spec):
+        """Highlight the affected region(s) of a hovered RPG equipment slot (never exported)."""
+        new_val = copy.deepcopy(spec) if isinstance(spec, dict) else None
+        if new_val != self._hover_highlight:
+            self._hover_highlight = new_val
+            self.update()
 
     def canvas_rect(self):
         target = QtCore.QSizeF(self.canvas_size)
@@ -236,8 +244,98 @@ class Preview(QtWidgets.QWidget):
                         coordinate = canvas.top()+canvas.height()*value/100
                         painter.drawLine(QtCore.QPointF(canvas.left(),coordinate),QtCore.QPointF(canvas.right(),coordinate))
                 painter.restore()
+            if self._hover_highlight:
+                self._paint_hover_highlight(painter, canvas, self._hover_highlight)
         finally:
             painter.end()
+
+    def _paint_hover_highlight(self, painter, canvas, spec):
+        mode = spec.get('mode', 'layer')
+        disabled = bool(spec.get('disabled'))
+        color = QtGui.QColor('#F59E0B' if disabled else (spec.get('color') or '#38BDF8'))
+        boxes = []
+        if mode == 'canvas':
+            boxes.append(QtCore.QRectF(canvas))
+        else:
+            wanted_ids = set(spec.get('layer_ids') or ())
+            if wanted_ids:
+                for layer in self.layers:
+                    if layer.get('id') in wanted_ids and all(k in layer for k in GEOMETRY_KEYS):
+                        boxes.append(self.layer_rect(layer))
+            for raw in spec.get('boxes') or ():
+                if len(raw) >= 4:
+                    bx, by, bw, bh = float(raw[0]), float(raw[1]), float(raw[2]), float(raw[3])
+                    boxes.append(QtCore.QRectF(
+                        canvas.left() + canvas.width() * (bx - bw / 2) / 100,
+                        canvas.top() + canvas.height() * (by - bh / 2) / 100,
+                        canvas.width() * bw / 100,
+                        canvas.height() * bh / 100,
+                    ))
+        if not boxes:
+            return
+        painter.save()
+        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        painter.setClipRect(canvas.adjusted(-2, -2, 2, 2))
+        # Dim outside area very slightly so the highlighted equipment zone pops
+        if mode != 'canvas':
+            dim_path = QtGui.QPainterPath()
+            dim_path.addRect(canvas)
+            cut_path = QtGui.QPainterPath()
+            for b in boxes:
+                cut_path.addRect(b)
+            painter.fillPath(dim_path.subtracted(cut_path), QtGui.QColor(4, 10, 22, 85))
+        for box in boxes:
+            fill = QtGui.QColor(color)
+            fill.setAlpha(38 if not disabled else 32)
+            painter.fillRect(box, fill)
+            if disabled:
+                painter.save()
+                painter.setClipRect(box)
+                hatch = QtGui.QPen(QtGui.QColor(245, 158, 11, 72), 1.6)
+                painter.setPen(hatch)
+                span = int(box.height())
+                for off in range(-span, int(box.width()) + 12, 14):
+                    painter.drawLine(
+                        QtCore.QPointF(box.left() + off, box.top()),
+                        QtCore.QPointF(box.left() + off + box.height(), box.bottom()),
+                    )
+                painter.restore()
+            glow = QtGui.QColor(color)
+            glow.setAlpha(95)
+            painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+            painter.setPen(QtGui.QPen(glow, 5.0))
+            painter.drawRect(box)
+            pen_style = QtCore.Qt.PenStyle.DashLine if disabled else QtCore.Qt.PenStyle.SolidLine
+            painter.setPen(QtGui.QPen(color, 2.2, pen_style))
+            painter.drawRect(box)
+            # Precision HUD corner brackets
+            arm = min(14.0, box.width() * 0.25, box.height() * 0.25)
+            if arm >= 5.0:
+                painter.setPen(QtGui.QPen(QtGui.QColor('#F8FAFC' if not disabled else '#FEF3C7'), 2.2))
+                for sx, sy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
+                    cx = box.left() if sx > 0 else box.right()
+                    cy = box.top() if sy > 0 else box.bottom()
+                    painter.drawLine(QtCore.QPointF(cx, cy), QtCore.QPointF(cx + sx * arm, cy))
+                    painter.drawLine(QtCore.QPointF(cx, cy), QtCore.QPointF(cx, cy + sy * arm))
+        # Floating label tag above/inside the first highlighted region
+        label = str(spec.get('label') or '').strip()
+        if label:
+            first = boxes[0]
+            font = QtGui.QFont(self.font())
+            font.setPixelSize(12)
+            font.setBold(True)
+            painter.setFont(font)
+            tw = min(canvas.width() - 8, painter.fontMetrics().horizontalAdvance(label) + 16)
+            th = 22
+            lx = min(max(canvas.left() + 4, first.left()), canvas.right() - tw - 4)
+            ly = first.top() - th - 4 if first.top() - th - 4 >= canvas.top() + 4 else min(canvas.bottom() - th - 4, first.top() + 4)
+            tag_rect = QtCore.QRectF(lx, ly, tw, th)
+            painter.setPen(QtGui.QPen(color, 1.2))
+            painter.setBrush(QtGui.QColor(10, 18, 34, 232))
+            painter.drawRoundedRect(tag_rect, 5, 5)
+            painter.setPen(QtGui.QColor('#FEF3C7' if disabled else '#E2F1FF'))
+            painter.drawText(tag_rect.adjusted(6, 0, -6, 0), QtCore.Qt.AlignmentFlag.AlignVCenter | QtCore.Qt.AlignmentFlag.AlignLeft, label)
+        painter.restore()
 
     def _paint_background(self, painter, canvas):
         painter.fillRect(canvas, QtCore.Qt.GlobalColor.black)
