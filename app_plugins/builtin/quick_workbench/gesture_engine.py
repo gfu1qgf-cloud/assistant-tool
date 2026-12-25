@@ -986,6 +986,27 @@ class GestureOverlay(QtWidgets.QWidget):
             self.setGeometry(geo)
         return pos
 
+    def _cover_screens_for(self, pt_a, pt_b):
+        sa = QtGui.QGuiApplication.screenAt(pt_a) or QtGui.QGuiApplication.primaryScreen()
+        sb = QtGui.QGuiApplication.screenAt(pt_b) or sa
+        ga = sa.geometry() if sa else QtCore.QRect(0, 0, 1920, 1080)
+        gb = sb.geometry() if sb else ga
+        geo = ga.united(gb)
+        if geo != self._screen_geo:
+            self._screen_geo = geo
+            self.setGeometry(geo)
+
+    def _ensure_topmost(self):
+        self.raise_()
+        if IS_WINDOWS:
+            try:
+                user32.SetWindowPos(
+                    int(self.winId()), HWND_TOPMOST, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+            except Exception:
+                pass
+
     def _stop_animations(self):
         self._anim_timer.stop()
         self._anim_mode = ""
@@ -1013,7 +1034,7 @@ class GestureOverlay(QtWidgets.QWidget):
         if self._show_trail or self._show_label:
             if not self.isVisible():
                 self.show()
-            self.raise_()
+            self._ensure_topmost()
             self.repaint()
 
     def append_stroke(self, arrows_text, action_text, matched):
@@ -1048,7 +1069,7 @@ class GestureOverlay(QtWidgets.QWidget):
         self._text_hint_sub = "松开后可继续补画，按 Esc 取消"
         if not self.isVisible():
             self.show()
-        self.raise_()
+        self._ensure_topmost()
         self.repaint()
 
     def append_text_point(self):
@@ -1072,15 +1093,16 @@ class GestureOverlay(QtWidgets.QWidget):
     def play_fly_to_ball(self, target_global_pt, *, char_text="", action_label="", on_arrived=None):
         """Shrink all drawn text strokes and fly them smoothly to the floating ball."""
         self._toast_timer.stop()
-        strokes = [list(s) for s in self._text_strokes if len(s) >= 2]
+        old_origin = self._screen_geo.topLeft()
+        raw_strokes = [list(s) for s in self._text_strokes if len(s) >= 2]
         if len(self._current_text_stroke) >= 2:
-            strokes.append(list(self._current_text_stroke))
+            raw_strokes.append(list(self._current_text_stroke))
         self._text_strokes = []
         self._current_text_stroke = []
         self._text_hint_title = ""
         self._text_hint_sub = ""
 
-        if not strokes:
+        if not raw_strokes:
             if callable(on_arrived):
                 on_arrived()
             if char_text:
@@ -1089,22 +1111,27 @@ class GestureOverlay(QtWidgets.QWidget):
                 self._clear_all()
             return
 
-        # Compute centroid of drawn strokes in current overlay coords
-        all_pts = [pt for s in strokes for pt in s]
-        cx = sum(pt.x() for pt in all_pts) / len(all_pts)
-        cy = sum(pt.y() for pt in all_pts) / len(all_pts)
+        # Convert strokes to global coords, expand overlay to cover both draw screen & ball screen
+        global_strokes = [[pt + old_origin for pt in s] for s in raw_strokes]
+        all_global = [pt for s in global_strokes for pt in s]
+        gx = sum(pt.x() for pt in all_global) / len(all_global)
+        gy = sum(pt.y() for pt in all_global) / len(all_global)
+        self._cover_screens_for(QtCore.QPoint(int(gx), int(gy)), target_global_pt)
+
+        new_origin = self._screen_geo.topLeft()
+        strokes = [[QtCore.QPointF(pt - new_origin) for pt in s] for s in global_strokes]
         self._fly_strokes = strokes
-        self._fly_origin = QtCore.QPointF(cx, cy)
-        self._fly_target = QtCore.QPointF(target_global_pt - self._screen_geo.topLeft())
+        self._fly_origin = QtCore.QPointF(gx - new_origin.x(), gy - new_origin.y())
+        self._fly_target = QtCore.QPointF(target_global_pt - new_origin)
         self._fly_char = char_text
         self._fly_action_label = action_label
         self._fly_on_arrived = on_arrived
         self._anim_mode = "fly"
-        self._anim_duration = 0.28
+        self._anim_duration = 0.38
         self._anim_start_ts = time.monotonic()
         if not self.isVisible():
             self.show()
-        self.raise_()
+        self._ensure_topmost()
         self._anim_timer.start()
         self.update()
 
@@ -1113,28 +1140,28 @@ class GestureOverlay(QtWidgets.QWidget):
         self._toast_timer.stop()
         self._cover_screen_at(target_global_pt)
         local_center = QtCore.QPointF(target_global_pt - self._screen_geo.topLeft())
-        self._burn_center = QtCore.QPointF(local_center.x(), local_center.y() - 10.0)
+        self._burn_center = QtCore.QPointF(local_center.x(), local_center.y())
         self._burn_char = char_text
         self._burn_label = action_label
         self._burn_particles = []
         rng = random.Random()
-        for _ in range(42):
+        for _ in range(52):
             self._burn_particles.append({
-                "x": self._burn_center.x() + rng.uniform(-24.0, 24.0),
-                "y": self._burn_center.y() + rng.uniform(-16.0, 22.0),
-                "vx": rng.uniform(-22.0, 22.0),
-                "vy": rng.uniform(-95.0, -35.0),
-                "size": rng.uniform(2.0, 4.6),
-                "delay": rng.uniform(0.0, 0.36),
-                "life": rng.uniform(0.38, 0.72),
+                "x": self._burn_center.x() + rng.uniform(-28.0, 28.0),
+                "y": self._burn_center.y() + rng.uniform(-18.0, 24.0),
+                "vx": rng.uniform(-26.0, 26.0),
+                "vy": rng.uniform(-110.0, -38.0),
+                "size": rng.uniform(2.2, 5.0),
+                "delay": rng.uniform(0.0, 0.42),
+                "life": rng.uniform(0.42, 0.85),
                 "warm": rng.random(),
             })
         self._anim_mode = "burn"
-        self._anim_duration = 0.78
+        self._anim_duration = 0.95
         self._anim_start_ts = time.monotonic()
         if not self.isVisible():
             self.show()
-        self.raise_()
+        self._ensure_topmost()
         self._anim_timer.start()
         self.update()
 
@@ -1145,7 +1172,10 @@ class GestureOverlay(QtWidgets.QWidget):
                 callback = self._fly_on_arrived
                 char_text = self._fly_char
                 action_label = self._fly_action_label
-                target_global = self._fly_target.toPoint() + self._screen_geo.topLeft()
+                target_global = QtCore.QPoint(
+                    int(round(self._fly_target.x())) + self._screen_geo.left(),
+                    int(round(self._fly_target.y())) + self._screen_geo.top(),
+                )
                 self._stop_animations()
                 if callable(callback):
                     callback()
@@ -1287,40 +1317,48 @@ class GestureOverlay(QtWidgets.QWidget):
             cx = self._burn_center.x()
             cy = self._burn_center.y()
 
-            # Soft radial warm glow pulse on floating ball
-            pulse_alpha = int(125 * math.sin(min(1.0, t * 1.4) * math.pi))
+            # Soft radial warm glow pulse + expanding impact ring on floating ball
+            pulse_alpha = int(175 * math.sin(min(1.0, t * 1.35) * math.pi))
             if pulse_alpha > 0:
-                grad = QtGui.QRadialGradient(cx, cy + 10, 56)
-                grad.setColorAt(0.0, QtGui.QColor(251, 146, 60, pulse_alpha))
-                grad.setColorAt(0.55, QtGui.QColor(234, 88, 12, int(pulse_alpha * 0.45)))
+                grad = QtGui.QRadialGradient(cx, cy, 68)
+                grad.setColorAt(0.0, QtGui.QColor(255, 237, 213, pulse_alpha))
+                grad.setColorAt(0.45, QtGui.QColor(251, 146, 60, int(pulse_alpha * 0.72)))
                 grad.setColorAt(1.0, QtGui.QColor(234, 88, 12, 0))
                 painter.setPen(QtCore.Qt.PenStyle.NoPen)
                 painter.setBrush(grad)
-                painter.drawEllipse(QtCore.QPointF(cx, cy + 10), 56, 56)
+                painter.drawEllipse(QtCore.QPointF(cx, cy), 68, 68)
 
-            # Character dissolving bottom-to-top
-            burn_progress = min(1.0, max(0.0, (t - 0.08) / 0.62))
-            char_box = QtCore.QRectF(cx - 56, cy - 42, 112, 76)
+            if t < 0.45:
+                ring_t = t / 0.45
+                ring_r = 28.0 + 44.0 * (1.0 - (1.0 - ring_t) ** 2)
+                ring_a = int(210 * (1.0 - ring_t))
+                painter.setPen(QtGui.QPen(QtGui.QColor(253, 186, 116, ring_a), 2.4))
+                painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+                painter.drawEllipse(QtCore.QPointF(cx, cy), ring_r, ring_r)
+
+            # Character dissolving bottom-to-top right over the floating ball
+            burn_progress = min(1.0, max(0.0, (t - 0.10) / 0.65))
+            char_box = QtCore.QRectF(cx - 58, cy - 42, 116, 80)
             if burn_progress < 1.0:
                 remain_h = char_box.height() * (1.0 - burn_progress)
                 clip_rect = QtCore.QRectF(char_box.left(), char_box.top(), char_box.width(), remain_h)
                 painter.save()
                 painter.setClipRect(clip_rect)
-                font_char = QtGui.QFont("Microsoft YaHei UI", 34, QtGui.QFont.Weight.Bold)
+                font_char = QtGui.QFont("Microsoft YaHei UI", 36, QtGui.QFont.Weight.Bold)
                 painter.setFont(font_char)
                 # Outer warm glow
-                painter.setPen(QtGui.QColor(251, 146, 60, int(190 * (1.0 - burn_progress * 0.4))))
+                painter.setPen(QtGui.QColor(249, 115, 22, int(225 * (1.0 - burn_progress * 0.35))))
                 painter.drawText(char_box.adjusted(0, 2, 0, 2), QtCore.Qt.AlignmentFlag.AlignCenter, self._burn_char)
                 # Bright white-gold core
-                painter.setPen(QtGui.QColor(255, 247, 237, int(245 * (1.0 - burn_progress * 0.3))))
+                painter.setPen(QtGui.QColor(255, 251, 235, int(250 * (1.0 - burn_progress * 0.25))))
                 painter.drawText(char_box, QtCore.Qt.AlignmentFlag.AlignCenter, self._burn_char)
                 painter.restore()
 
                 # Glowing ember line along the active burn edge
                 edge_y = char_box.top() + remain_h
-                edge_pen = QtGui.QPen(QtGui.QColor(253, 186, 116, int(210 * (1.0 - burn_progress))), 2.2)
+                edge_pen = QtGui.QPen(QtGui.QColor(254, 215, 170, int(235 * (1.0 - burn_progress))), 2.6)
                 painter.setPen(edge_pen)
-                painter.drawLine(QtCore.QPointF(cx - 26, edge_y), QtCore.QPointF(cx + 26, edge_y))
+                painter.drawLine(QtCore.QPointF(cx - 28, edge_y), QtCore.QPointF(cx + 28, edge_y))
 
             # Rising ember particles
             painter.setPen(QtCore.Qt.PenStyle.NoPen)
@@ -1332,26 +1370,28 @@ class GestureOverlay(QtWidgets.QWidget):
                 px = p["x"] + p["vx"] * dt + math.sin(dt * 9.0 + p["warm"] * 6.0) * 5.0
                 py = p["y"] + p["vy"] * dt
                 r = p["size"] * (1.0 - 0.65 * pt_t)
-                a = int(245 * (1.0 - pt_t) ** 1.4)
+                a = int(250 * (1.0 - pt_t) ** 1.35)
                 if pt_t < 0.35:
-                    col = QtGui.QColor(255, 247, 237, a)
+                    col = QtGui.QColor(255, 251, 235, a)
                 elif pt_t < 0.72:
                     col = QtGui.QColor(251, 146, 60, a)
                 else:
-                    col = QtGui.QColor(220, 38, 38, int(a * 0.75))
+                    col = QtGui.QColor(220, 38, 38, int(a * 0.8))
                 painter.setBrush(col)
                 painter.drawEllipse(QtCore.QPointF(px, py), r, r)
 
-            # Subtle action feedback caption below floating ball
+            # Action feedback caption clamped inside screen bounds
             if self._burn_label:
-                fade = 1.0 if t < 0.7 else max(0.0, (1.0 - t) / 0.3)
+                fade = 1.0 if t < 0.72 else max(0.0, (1.0 - t) / 0.28)
                 font_lbl = QtGui.QFont("Microsoft YaHei UI", 10, QtGui.QFont.Weight.DemiBold)
                 fm = QtGui.QFontMetrics(font_lbl)
-                lw = fm.horizontalAdvance(self._burn_label) + 22
+                lw = fm.horizontalAdvance(self._burn_label) + 24
                 lh = fm.height() + 10
-                lrect = QtCore.QRectF(cx - lw / 2.0, cy + 48, lw, lh)
-                painter.setPen(QtGui.QPen(QtGui.QColor(251, 146, 60, int(185 * fade)), 1.2))
-                painter.setBrush(QtGui.QColor(15, 23, 42, int(215 * fade)))
+                lx = max(10.0, min(float(self.width()) - lw - 10.0, cx - lw / 2.0))
+                ly = cy + 48.0 if (cy + 48.0 + lh + 10.0) <= self.height() else max(10.0, cy - 48.0 - lh)
+                lrect = QtCore.QRectF(lx, ly, lw, lh)
+                painter.setPen(QtGui.QPen(QtGui.QColor(251, 146, 60, int(195 * fade)), 1.2))
+                painter.setBrush(QtGui.QColor(15, 23, 42, int(220 * fade)))
                 painter.drawRoundedRect(lrect, 10, 10)
                 painter.setFont(font_lbl)
                 painter.setPen(QtGui.QColor(255, 237, 213, int(245 * fade)))
@@ -1479,9 +1519,11 @@ class MouseGestureController(QtCore.QObject):
         win = getattr(self.workbench, "window", None)
         if win is not None and win.isVisible():
             if getattr(win, "orbit", None) is not None:
-                return win.mapToGlobal(win.orbit.ball.center().toPoint())
+                center = win.orbit.ball.center()
+                return QtCore.QPoint(int(round(center.x())), int(round(center.y())))
             if getattr(win, "anchor", None) is not None:
                 return QtCore.QPoint(win.anchor)
+            return win.frameGeometry().center()
         return QtGui.QCursor.pos()
 
     def _reset_text_session(self):
