@@ -35,6 +35,7 @@ class ImagePreview(QtWidgets.QFrame):
     def __init__(self, parent):
         super().__init__(parent)
         self.pixmap = QtGui.QPixmap()
+        self._loaded_key = None
         self.setFrameShape(QtWidgets.QFrame.Shape.StyledPanel)
         self.setBackgroundRole(QtGui.QPalette.ColorRole.Base)
         self.setAutoFillBackground(True)
@@ -43,6 +44,18 @@ class ImagePreview(QtWidgets.QFrame):
         self.set_image('')
 
     def set_image(self, path):
+        path = str(path or '')
+        if path:
+            try:
+                stat = Path(path).stat()
+                key = (path, stat.st_mtime_ns, stat.st_size)
+            except OSError:
+                key = (path, None, None)
+        else:
+            key = ('', None, None)
+        if key == self._loaded_key and (not path or not self.pixmap.isNull()):
+            return
+        self._loaded_key = key
         self.pixmap = thumbnail(path, QtCore.QSize(1600, 1600)) if path else QtGui.QPixmap()
         self.message = ('图片暂时无法读取，请检查文件是否存在。' if path else '选择参考图或生成结果查看完整画面')
         self.setAccessibleName(self.message if self.pixmap.isNull() else '图片预览')
@@ -431,7 +444,7 @@ class RemixDialog(QtWidgets.QDialog):
             if refs is not None and (not isinstance(refs, list) or len(refs) > 4
                                      or any(not isinstance(ref, str) or not ref for ref in refs)):
                 raise ValueError('批量草稿参考图格式异常，未覆盖原草稿。')
-        with QtCore.QSignalBlocker(self.prompt_table):
+        with QtCore.QSignalBlocker(self.prompt_table), QtCore.QSignalBlocker(self.prompt_table.model()):
             self.prompt_table.setRowCount(0)
             for index in range(max(3, len(rows))):
                 self.append_prompt_row()
@@ -748,9 +761,11 @@ class RemixDialog(QtWidgets.QDialog):
                 if batch:
                     if self.plugin.submit_many(specs, draft_after={**draft, 'batch_rows': []}):
                         self.restore_batch_rows([])
+                        self.draft_timer.stop()
                     else:
                         self.status.setText('未提交。批量草稿已保存。')
                 elif self.plugin.submit(spec):
+                    self.draft_timer.stop()
                     if not self.plugin.queued_ids:
                         self.status.setText('已保存任务，正在提交。关闭此窗口不取消。')
         except Exception as error:
@@ -895,52 +910,61 @@ class RemixDialog(QtWidgets.QDialog):
         primary = self.selected_job()
         primary_id = primary['id'] if primary else None
         self.jobs = jobs
+        header = self.history.horizontalHeader()
+        self.history.setUpdatesEnabled(False)
         self.history.blockSignals(True)
-        self.history.setRowCount(len(jobs))
-        restore_rows = []
-        primary_row = -1
-        for row, job in enumerate(jobs):
-            done, failed, counts = summary(job)
-            cloud = counts.get('completed', 0)
-            status = LABELS.get(job['status'], job['status'])
-            mode = '即时' if job['spec'].get('mode', 'batch') == 'instant' else 'Batch'
-            text = f'{mode} · {status} · 已收取 {done}/{len(job["items"])}'
-            target = completion_target(job)
-            if target:
-                text += f' · 可补全 {len(target["item_ids"])} 张' if 'item_ids' in target else ' · 可重试提示词创新'
-            exhausted = 0 if repair_active(job) else sum(i['status'] == 'failed' and moderation_blocked(i) and bool(i.get('safety_repair')) for i in job['items'])
-            if exhausted: text += f' · 审核后未生成 {exhausted} 张'
-            if job.get('planning') and job['planning']['state'] != 'done':
-                planned = sum(len(c['indices']) for c in job['planning']['chunks'] if c['state'] == 'done')
-                text += f' · 创意方案 {planned}/{len(job["items"])}'
-            if mode == 'Batch' and job['status'] in ('running', 'cancelling'): text += f' · 云端完成 {cloud}'
-            values = [time.strftime('%m-%d %H:%M', time.localtime(job['created'])),
-                      job['spec']['prompt'].replace('\n', ' ')[:120], text,
-                      str(job['spec']['innovation']), job['spec']['model'].removeprefix('gpt-image-')]
-            detail = job.get('error') or '\n'.join(i['error'] for i in job['items'] if i.get('error'))[:2500]
-            for column, value in enumerate(values):
-                item = QtWidgets.QTableWidgetItem(value)
-                note = '继续等待不会自动补全。点击「重试全部失败」可一次提交可重试的任务。\n' if column == 2 and target else ''
-                item.setToolTip(note + (detail or value)); self.history.setItem(row, column, item)
-            if job['id'] in selected_ids:
-                restore_rows.append(row)
-            if job['id'] == primary_id:
-                primary_row = row
-        self.history.clearSelection()
-        if restore_rows:
-            model = self.history.model()
-            selection = self.history.selectionModel()
-            item_selection = QtCore.QItemSelection()
-            for row in restore_rows:
-                idx = model.index(row, 0)
-                item_selection.select(idx, idx)
-            flags = QtCore.QItemSelectionModel.SelectionFlag.Select | QtCore.QItemSelectionModel.SelectionFlag.Rows
-            selection.select(item_selection, flags)
-            focus_row = primary_row if primary_row >= 0 else restore_rows[0]
-            selection.setCurrentIndex(model.index(focus_row, 0), QtCore.QItemSelectionModel.SelectionFlag.NoUpdate)
-        elif not selected_ids and jobs:
-            self.history.selectRow(0)
-        self.history.blockSignals(False)
+        try:
+            for column in (0, 2, 3, 4):
+                header.setSectionResizeMode(column, QtWidgets.QHeaderView.ResizeMode.Interactive)
+            self.history.setRowCount(len(jobs))
+            restore_rows = []
+            primary_row = -1
+            for row, job in enumerate(jobs):
+                done, failed, counts = summary(job)
+                cloud = counts.get('completed', 0)
+                status = LABELS.get(job['status'], job['status'])
+                mode = '即时' if job['spec'].get('mode', 'batch') == 'instant' else 'Batch'
+                text = f'{mode} · {status} · 已收取 {done}/{len(job["items"])}'
+                target = completion_target(job)
+                if target:
+                    text += f' · 可补全 {len(target["item_ids"])} 张' if 'item_ids' in target else ' · 可重试提示词创新'
+                exhausted = 0 if repair_active(job) else sum(i['status'] == 'failed' and moderation_blocked(i) and bool(i.get('safety_repair')) for i in job['items'])
+                if exhausted: text += f' · 审核后未生成 {exhausted} 张'
+                if job.get('planning') and job['planning']['state'] != 'done':
+                    planned = sum(len(c['indices']) for c in job['planning']['chunks'] if c['state'] == 'done')
+                    text += f' · 创意方案 {planned}/{len(job["items"])}'
+                if mode == 'Batch' and job['status'] in ('running', 'cancelling'): text += f' · 云端完成 {cloud}'
+                values = [time.strftime('%m-%d %H:%M', time.localtime(job['created'])),
+                          job['spec']['prompt'].replace('\n', ' ')[:120], text,
+                          str(job['spec']['innovation']), job['spec']['model'].removeprefix('gpt-image-')]
+                detail = job.get('error') or '\n'.join(i['error'] for i in job['items'] if i.get('error'))[:2500]
+                for column, value in enumerate(values):
+                    item = QtWidgets.QTableWidgetItem(value)
+                    note = '继续等待不会自动补全。点击「重试全部失败」可一次提交可重试的任务。\n' if column == 2 and target else ''
+                    item.setToolTip(note + (detail or value)); self.history.setItem(row, column, item)
+                if job['id'] in selected_ids:
+                    restore_rows.append(row)
+                if job['id'] == primary_id:
+                    primary_row = row
+            self.history.clearSelection()
+            if restore_rows:
+                model = self.history.model()
+                selection = self.history.selectionModel()
+                item_selection = QtCore.QItemSelection()
+                for row in restore_rows:
+                    idx = model.index(row, 0)
+                    item_selection.select(idx, idx)
+                flags = QtCore.QItemSelectionModel.SelectionFlag.Select | QtCore.QItemSelectionModel.SelectionFlag.Rows
+                selection.select(item_selection, flags)
+                focus_row = primary_row if primary_row >= 0 else restore_rows[0]
+                selection.setCurrentIndex(model.index(focus_row, 0), QtCore.QItemSelectionModel.SelectionFlag.NoUpdate)
+            elif not selected_ids and jobs:
+                self.history.selectRow(0)
+            for column in (0, 2, 3, 4):
+                self.history.resizeColumnToContents(column)
+        finally:
+            self.history.blockSignals(False)
+            self.history.setUpdatesEnabled(True)
         self.generate.setEnabled(not self.plugin.stopping); self.check.setEnabled(not busy)
         self.refresh_models.setEnabled(not busy)
         self.status.setText(message)

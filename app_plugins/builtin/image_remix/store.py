@@ -14,33 +14,51 @@ from .prompts import validate_spec, variant_prompt
 from .reference_inputs import snapshot_reference
 
 
+_INIT_LOCK = threading.RLock()
+_INITIALIZED_DBS = set()
+
+
 class Store:
     def __init__(self, root):
         self.root = Path(root).resolve()
-        data_directory(self.root).ensure()
         self.database = data_file(self.root / 'jobs.sqlite3')
         self.lock = threading.RLock()
-        with self.connection() as db:
-            version = db.execute('PRAGMA user_version').fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5):
-                raise ValueError('图片翻版记录来自更新版本，不能覆盖。')
-            db.executescript('''CREATE TABLE IF NOT EXISTS jobs (
-                id TEXT PRIMARY KEY, value TEXT NOT NULL, created REAL NOT NULL);
-                CREATE TABLE IF NOT EXISTS drafts (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);''')
-            if version == 0: db.execute('PRAGMA user_version=1')
+        db_key = str(self.database.path)
+        with _INIT_LOCK:
+            if db_key not in _INITIALIZED_DBS or not self.database.path.exists():
+                data_directory(self.root).ensure()
+                with self.connection() as db:
+                    version = db.execute('PRAGMA user_version').fetchone()[0]
+                    if version not in (0, 1, 2, 3, 4, 5):
+                        raise ValueError('图片翻版记录来自更新版本，不能覆盖。')
+                    db.executescript('''CREATE TABLE IF NOT EXISTS jobs (
+                        id TEXT PRIMARY KEY, value TEXT NOT NULL, created REAL NOT NULL);
+                        CREATE TABLE IF NOT EXISTS drafts (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);''')
+                    if version == 0:
+                        db.execute('PRAGMA user_version=1')
+                    try:
+                        db.execute('PRAGMA journal_mode=WAL')
+                        db.execute('PRAGMA synchronous=NORMAL')
+                    except sqlite3.Error:
+                        pass
+                _INITIALIZED_DBS.add(db_key)
 
     @contextmanager
-    def connection(self):
+    def connection(self, *, read_only=False):
         with self.lock:
-            db = self.database.connect(timeout=5)
+            db = self.database.connect(timeout=5, read_only=read_only)
             try:
-                with db:
+                db.execute('PRAGMA busy_timeout=5000')
+                if read_only:
                     yield db
+                else:
+                    with db:
+                        yield db
             finally:
                 db.close()
 
     def all(self):
-        with self.connection() as db:
+        with self.connection(read_only=True) as db:
             return [json.loads(row[0]) for row in db.execute('SELECT value FROM jobs ORDER BY created DESC')]
 
     @contextmanager
@@ -70,7 +88,7 @@ class Store:
                     fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
     def get(self, identifier):
-        with self.connection() as db:
+        with self.connection(read_only=True) as db:
             row = db.execute('SELECT value FROM jobs WHERE id=?', (identifier,)).fetchone()
         if row is None:
             raise ValueError('该生成记录已不存在。')
@@ -90,9 +108,12 @@ class Store:
             db.execute('PRAGMA user_version=' + str(target_version))
 
     def draft(self, value=None):
+        if value is None:
+            with self.connection(read_only=True) as db:
+                row = db.execute('SELECT value FROM drafts WHERE id=1').fetchone()
+            return json.loads(row[0]) if row else {}
         with self.connection() as db:
-            if value is not None:
-                self._save_draft(db, value)
+            self._save_draft(db, value)
             row = db.execute('SELECT value FROM drafts WHERE id=1').fetchone()
         return json.loads(row[0]) if row else {}
 
@@ -102,7 +123,7 @@ class Store:
                    (json.dumps(value, ensure_ascii=False),))
 
     def latest_spec(self):
-        with self.connection() as db:
+        with self.connection(read_only=True) as db:
             row = db.execute('SELECT value FROM jobs ORDER BY created DESC LIMIT 1').fetchone()
         return json.loads(row[0])['spec'] if row else {}
 
