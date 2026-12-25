@@ -17,8 +17,37 @@ def prepare_source_entrypoint():
             os.environ['PATH'] = ffmpeg_dir + os.pathsep + path
 
 
+def install_windows_no_window_default():
+    """Default Windows child processes to CREATE_NO_WINDOW so detached GUI runs never flash CMD boxes."""
+    if os.name != 'nt':
+        return
+    import subprocess
+    create_no_window = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    if not create_no_window:
+        return
+    if getattr(subprocess.Popen.__init__, '_no_window_default_installed', False):
+        return
+    skip_mask = (
+        create_no_window
+        | getattr(subprocess, 'DETACHED_PROCESS', 0x00000008)
+        | getattr(subprocess, 'CREATE_NEW_CONSOLE', 0x00000010)
+    )
+    orig_init = subprocess.Popen.__init__
+
+    def _patched_init(self, *args, **kwargs):
+        if len(args) <= 13:
+            flags = int(kwargs.get('creationflags', 0) or 0)
+            if not (flags & skip_mask):
+                kwargs['creationflags'] = flags | create_no_window
+        return orig_init(self, *args, **kwargs)
+
+    _patched_init._no_window_default_installed = True
+    subprocess.Popen.__init__ = _patched_init
+
+
 if __name__ == '__main__':
     prepare_source_entrypoint()
+    install_windows_no_window_default()
 
 # Dispatch without private storage/configuration initialization or Qt imports.
 if len(sys.argv) == 2 and sys.argv[1] == '--lex-worker':
