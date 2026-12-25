@@ -23,6 +23,14 @@ class GrowingBackground:
         self.radius = layer['background_radius']*scale
         self.color = QtGui.QColor(layer['background_color'])
         self.opacity = round(layer['background_opacity']*255/100)
+        # Pre-calculate horizontal bounds across all rows so the box width stays
+        # consistent and never jumps wider/narrower as lines scroll into view.
+        if len(self.rows):
+            self._min_x = math.floor(max(0, self.rows[:, 0].min())-left)
+            self._max_x = math.ceil(min(self.width, self.rows[:, 2].max())+right)
+        else:
+            self._min_x = 0
+            self._max_x = 0
 
     def rect_at(self, y, *, since=None):
         # Match the integer Y position of the native text overlay.
@@ -31,11 +39,11 @@ class GrowingBackground:
         rows = self.rows[(self.rows[:, 1]+min_y < self.height) & (self.rows[:, 3]+max_y > 0)]
         if not self.opacity or not len(rows):
             return None
-        left, top, right, bottom = self.expansion
-        # Clip the text bounds first so the background can extend past them.
-        return (math.floor(max(0, rows[:, 0].min())-left),
+        _, top, _, bottom = self.expansion
+        # Clip the text vertical bounds first so the background can extend past them.
+        return (self._min_x,
                 math.floor(max(0, rows[:, 1].min()+min_y)-top),
-                math.ceil(min(self.width, rows[:, 2].max())+right),
+                self._max_x,
                 math.ceil(min(self.height, rows[:, 3].max()+max_y)+bottom))
 
     def _hold_position(self, first, direction):
