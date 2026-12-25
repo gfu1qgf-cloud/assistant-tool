@@ -98,6 +98,7 @@ def rounded_route(route):
 
 def paint_connections(painter, idle_path, selected, *, routes=None, hot_key=None, phase=0.0):
     painter.save()
+    painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
     pen = QtGui.QPen()
     pen.setCapStyle(QtCore.Qt.PenCapStyle.RoundCap)
     pen.setJoinStyle(QtCore.Qt.PenJoinStyle.RoundJoin)
@@ -125,6 +126,7 @@ def paint_connections(painter, idle_path, selected, *, routes=None, hot_key=None
 
     # 3. Active / hovered 3-layer laser fiber beam + live traveling photon pulse
     if selected is not None:
+        painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
         for color, width in (("#3638BDF8", 6.8), ("#C85CF2DE", 2.4), ("#F5ECFFFF", 1.0)):
             pen.setWidthF(width)
             pen.setColor(QtGui.QColor(color))
