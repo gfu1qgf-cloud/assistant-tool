@@ -19,6 +19,9 @@ from qt_compat import QtCore, QtGui, QtWidgets
 from .layers import IMAGE_SUFFIXES, normalize_layers
 from .engine import AUDIO_SUFFIXES, VIDEO_SUFFIXES
 from .inventory_ui import InventoryBagWidget, RPG_EQUIP_MIME, list_inventory_pools
+from .loadout_tooltip import HoverCardController, build_accessory_card, build_core_slot_card
+from .custom_pools import accepted_suffixes, create_pool, get_pool
+from .custom_pool_ui import NewPoolDialog
 
 
 ACCESSORY_KINDS = ("image", "text", "watermark", "audio_visualizer", "node_effect")
@@ -290,6 +293,8 @@ class RpgSocketWidget(QtWidgets.QWidget):
     enchantClicked = QtCore.pyqtSignal()
     toggleClicked = QtCore.pyqtSignal()
     removeClicked = QtCore.pyqtSignal()
+    hoverEntered = QtCore.pyqtSignal(object, dict)
+    hoverLeft = QtCore.pyqtSignal(object)
 
     def __init__(self, glyph_kind, caption, *, accent="sky", size=68, has_enchant=False, has_mini_controls=False, parent=None):
         super().__init__(parent)
@@ -304,6 +309,7 @@ class RpgSocketWidget(QtWidgets.QWidget):
         self.enchant_state = "idle"
         self._thumb_path = ""
         self._pixmap = None
+        self._hover_card_data = None
         self._hovered = False
         self._drag_over = False
         self._enchant_rect = QtCore.QRectF()
@@ -314,7 +320,7 @@ class RpgSocketWidget(QtWidgets.QWidget):
         self.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         self.setFixedSize(size + 18, size + 24)
 
-    def set_data(self, *, state, caption=None, badge="", thumb_path="", enchant_state="idle", tooltip="", glyph_kind=None):
+    def set_data(self, *, state, caption=None, badge="", thumb_path="", enchant_state="idle", tooltip="", glyph_kind=None, hover_card=None):
         self.state = state
         if caption is not None:
             self.caption = caption
@@ -322,6 +328,7 @@ class RpgSocketWidget(QtWidgets.QWidget):
             self.glyph_kind = glyph_kind
         self.badge = badge or ""
         self.enchant_state = enchant_state
+        self._hover_card_data = hover_card if isinstance(hover_card, dict) else None
         if thumb_path != self._thumb_path:
             self._thumb_path = thumb_path or ""
             self._pixmap = None
@@ -329,7 +336,9 @@ class RpgSocketWidget(QtWidgets.QWidget):
                 pm = QtGui.QPixmap(self._thumb_path)
                 if not pm.isNull():
                     self._pixmap = pm
-        if tooltip:
+        if self._hover_card_data is not None:
+            self.setToolTip("")
+        elif tooltip:
             self.setToolTip(tooltip)
         self.update()
 
@@ -371,7 +380,10 @@ class RpgSocketWidget(QtWidgets.QWidget):
             bg.setColorAt(1.0, QtGui.QColor("#0B1324"))
             p.fillPath(path, bg)
         elif disabled:
-            p.fillPath(path, QtGui.QColor("#0F1726"))
+            bg = QtGui.QLinearGradient(rect.topLeft(), rect.bottomRight())
+            bg.setColorAt(0.0, QtGui.QColor("#271B0D"))
+            bg.setColorAt(1.0, QtGui.QColor("#111726"))
+            p.fillPath(path, bg)
         else:
             p.fillPath(path, QtGui.QColor("#09101E"))
 
@@ -388,26 +400,26 @@ class RpgSocketWidget(QtWidgets.QWidget):
             sx = (scaled.width() - inner.width()) / 2
             sy = (scaled.height() - inner.height()) / 2
             if disabled:
-                p.setOpacity(0.35)
+                p.setOpacity(0.74)
             p.drawPixmap(inner, scaled, QtCore.QRectF(sx, sy, inner.width(), inner.height()))
             p.setOpacity(1.0)
         else:
-            if equipped:
-                # Subtle inner rarity radial highlight behind vector icon
+            if equipped or disabled:
                 ig = QtGui.QRadialGradient(inner.center(), inner.width() * 0.55)
-                ic = QtGui.QColor(bright)
-                ic.setAlpha(60)
+                ic = QtGui.QColor(bright if equipped else "#F59E0B")
+                ic.setAlpha(60 if equipped else 36)
                 ig.setColorAt(0.0, ic)
                 ig.setColorAt(1.0, QtGui.QColor(0, 0, 0, 0))
                 p.fillRect(inner, ig)
-            icon_color = bright if equipped else (QtGui.QColor("#64748B") if disabled else QtGui.QColor("#3B5274"))
-            _draw_slot_glyph(p, "empty" if empty and self.glyph_kind == "empty" else self.glyph_kind, inner, icon_color, muted=not equipped)
+            icon_color = bright if equipped else (QtGui.QColor("#F59E0B") if disabled else QtGui.QColor("#3B5274"))
+            _draw_slot_glyph(p, "empty" if empty and self.glyph_kind == "empty" else self.glyph_kind, inner, icon_color, muted=empty)
 
-        # Disabled diagonal hatch overlay so OFF state is unmistakable
+        # Disabled amber caution stripes: unmistakable 'equipped but paused/sealed' visual
         if disabled:
-            hatch = QtGui.QPen(QtGui.QColor(15, 23, 42, 160), 2)
+            p.fillRect(inner, QtGui.QColor(245, 158, 11, 24))
+            hatch = QtGui.QPen(QtGui.QColor(245, 158, 11, 82), 2.2)
             p.setPen(hatch)
-            for offset in range(-int(inner.height()), int(inner.width()), 10):
+            for offset in range(-int(inner.height()), int(inner.width()), 11):
                 p.drawLine(
                     QtCore.QPointF(inner.left() + offset, inner.top()),
                     QtCore.QPointF(inner.left() + offset + inner.height(), inner.bottom()),
@@ -420,18 +432,29 @@ class RpgSocketWidget(QtWidgets.QWidget):
         elif equipped:
             border_pen = QtGui.QPen(bright.lighter(115) if self._hovered else bright, 2.0)
         elif disabled:
-            border_pen = QtGui.QPen(QtGui.QColor("#475569"), 1.5)
+            border_pen = QtGui.QPen(QtGui.QColor("#FBBF24" if self._hovered else "#F59E0B"), 2.0, QtCore.Qt.PenStyle.DashLine)
         else:
             border_pen = QtGui.QPen(QtGui.QColor("#69F7D7" if self._hovered else "#2E4363"), 1.4, QtCore.Qt.PenStyle.DashLine)
         p.setPen(border_pen)
         p.setBrush(QtCore.Qt.BrushStyle.NoBrush)
         p.drawPath(path)
 
-        # 5. Top-left active rarity gem dot
+        # 5. Top-left status marker: active rarity dot OR amber paused seal pill
         if equipped:
             p.setPen(QtCore.Qt.PenStyle.NoPen)
             p.setBrush(bright)
             p.drawEllipse(QtCore.QPointF(rect.left() + 9, rect.top() + 9), 3.2, 3.2)
+        elif disabled:
+            pf = p.font()
+            pf.setPointSize(6)
+            pf.setBold(True)
+            p.setFont(pf)
+            pill = QtCore.QRectF(rect.left() + 2, rect.top() + 2, 32, 13)
+            p.setPen(QtGui.QPen(QtGui.QColor("#F59E0B"), 0.9))
+            p.setBrush(QtGui.QColor(28, 20, 10, 238))
+            p.drawRoundedRect(pill, 4, 4)
+            p.setPen(QtGui.QColor("#FDE68A"))
+            p.drawText(pill, QtCore.Qt.AlignmentFlag.AlignCenter, "⏸停用")
 
         # 6. Bottom-right stack/mode badge pill (classic RPG item count badge)
         if self.badge:
@@ -445,10 +468,10 @@ class RpgSocketWidget(QtWidgets.QWidget):
             bx = rect.right() - tw - 3 if not self.has_enchant else rect.left() + 3
             by = rect.bottom() - th - 3
             badge_rect = QtCore.QRectF(bx, by, tw, th)
-            p.setPen(QtGui.QPen(QtGui.QColor("#475569" if disabled else bright), 0.9))
-            p.setBrush(QtGui.QColor(9, 15, 28, 225))
+            p.setPen(QtGui.QPen(QtGui.QColor("#D97706" if disabled else bright), 0.9))
+            p.setBrush(QtGui.QColor(24, 17, 9, 230) if disabled else QtGui.QColor(9, 15, 28, 225))
             p.drawRoundedRect(badge_rect, 4, 4)
-            p.setPen(QtGui.QColor("#94A3B8" if disabled else "#F8FAFC"))
+            p.setPen(QtGui.QColor("#FDE68A" if disabled else "#F8FAFC"))
             p.drawText(badge_rect, QtCore.Qt.AlignmentFlag.AlignCenter, self.badge)
 
         # 7. Embedded Diamond Subtitle Enchantment Gem (bottom-right of Voice slot!)
@@ -506,23 +529,28 @@ class RpgSocketWidget(QtWidgets.QWidget):
         lbl_rect = QtCore.QRectF(0, rect.bottom() + 2, self.width(), 17)
         lf = p.font()
         lf.setPointSize(8)
-        lf.setBold(equipped)
+        lf.setBold(equipped or disabled)
+        lf.setStrikeOut(disabled)
         p.setFont(lf)
-        p.setPen(QtGui.QColor("#E2F1FF" if equipped else ("#64748B" if disabled else "#7C93B0")))
+        p.setPen(QtGui.QColor("#E2F1FF" if equipped else ("#FCD34D" if disabled else "#7C93B0")))
         short = self.caption if len(self.caption) <= 7 else self.caption[:6] + "…"
         p.drawText(lbl_rect, QtCore.Qt.AlignmentFlag.AlignHCenter | QtCore.Qt.AlignmentFlag.AlignTop, short)
 
     def enterEvent(self, event):
         self._hovered = True
         self.update()
+        if self._hover_card_data is not None:
+            self.hoverEntered.emit(self, self._hover_card_data)
         super().enterEvent(event)
 
     def leaveEvent(self, event):
         self._hovered = False
         self.update()
+        self.hoverLeft.emit(self)
         super().leaveEvent(event)
 
     def mousePressEvent(self, event):
+        self.hoverLeft.emit(self)
         pos = event.position() if hasattr(event, "position") else QtCore.QPointF(event.pos())
         if event.button() == QtCore.Qt.MouseButton.LeftButton:
             if self.has_enchant and self._enchant_rect.contains(pos):
@@ -547,6 +575,7 @@ class RpgSocketWidget(QtWidgets.QWidget):
         super().mousePressEvent(event)
 
     def dragEnterEvent(self, event):
+        self.hoverLeft.emit(self)
         md = event.mimeData()
         if md.hasFormat(RPG_EQUIP_MIME) or md.hasUrls():
             self._drag_over = True
@@ -747,6 +776,7 @@ class LoadoutArena(QtWidgets.QWidget):
             start = slot.socket_center_in_parent()
             bright, _ = RARITY_COLORS.get(slot.accent, RARITY_COLORS["sky"])
             equipped = slot.state == "equipped"
+            disabled = slot.state == "disabled"
             mid_x = (start.x() + hc.x()) / 2
             path = QtGui.QPainterPath()
             path.moveTo(start)
@@ -757,6 +787,8 @@ class LoadoutArena(QtWidgets.QWidget):
                 p.setPen(glow)
                 p.drawPath(path)
                 core_pen = QtGui.QPen(bright, 1.8)
+            elif disabled:
+                core_pen = QtGui.QPen(QtGui.QColor("#D97706"), 1.6, QtCore.Qt.PenStyle.DashLine)
             else:
                 core_pen = QtGui.QPen(QtGui.QColor(51, 65, 85, 130), 1.2, QtCore.Qt.PenStyle.DashLine)
             p.setPen(core_pen)
@@ -783,10 +815,12 @@ class LoadoutBoard(QtWidgets.QFrame):
         root.setContentsMargins(12, 8, 12, 8)
         root.setSpacing(4)
 
+        self._hover_ctrl = HoverCardController(self)
+
         header = QtWidgets.QHBoxLayout()
         self.header_title = QtWidgets.QLabel("⚔️ 视频角色配装", self)
         self.header_title.setObjectName("loadoutHeader")
-        header_sub = QtWidgets.QLabel("亮边=已装备 · 暗格=空槽 · 拖入文件即穿戴 · 右下角菱形宝石=字幕附魔", self)
+        header_sub = QtWidgets.QLabel("亮实边=生效中 · 琥珀虚边+⏸=临时停用 · 暗格=空槽 · 悬停看效果预览", self)
         header_sub.setObjectName("loadoutSub")
         header.addWidget(self.header_title)
         header.addStretch()
@@ -799,7 +833,12 @@ class LoadoutBoard(QtWidgets.QFrame):
         self.copy_slot = self.arena.copy_slot
         self.voice_slot = self.arena.voice_slot
         self.music_slot = self.arena.music_slot
+        self.rune_slot = self.arena.rune_slot
         self.hero = self.arena.hero
+
+        for core_slot in (self.bg_slot, self.copy_slot, self.voice_slot, self.music_slot, self.rune_slot):
+            core_slot.hoverEntered.connect(self._hover_ctrl.schedule_show)
+            core_slot.hoverLeft.connect(self._hover_ctrl.hide)
 
         self.bg_slot.clicked.connect(self._open_bg_menu)
         self.bg_slot.rightClicked.connect(self._open_bg_menu)
@@ -838,7 +877,17 @@ class LoadoutBoard(QtWidgets.QFrame):
         self.inventory_bag = InventoryBagWidget(self)
         self.inventory_bag.equipRequested.connect(self.equip_payload)
         self.inventory_bag.managePoolRequested.connect(self._jump_pool_in_studio)
+        self.inventory_bag.createPoolRequested.connect(self._create_new_pool)
+        self.inventory_bag.addAssetsToPoolRequested.connect(self._add_assets_to_pool)
+        self.inventory_bag.filesDroppedToPool.connect(self._drop_files_to_pool)
+        self.inventory_bag.renamePoolRequested.connect(self._rename_custom_pool)
+        self.inventory_bag.deletePoolRequested.connect(self._delete_custom_pool)
         root.addWidget(self.inventory_bag)
+
+    def hideEvent(self, event):
+        if hasattr(self, "_hover_ctrl"):
+            self._hover_ctrl.hide()
+        super().hideEvent(event)
 
     def set_busy(self, busy):
         self._busy = bool(busy)
@@ -855,26 +904,31 @@ class LoadoutBoard(QtWidgets.QFrame):
         profile_name = profile.get("name", "默认配置") if profile else "默认配置"
         self.header_title.setText(f"⚔️ 视频角色配装 · 套装「{profile_name}」")
 
-        snap = summarize_loadout(state, self._layers())
+        layers = self._layers()
+        snap = summarize_loadout(state, layers)
         bg = snap["background"]
         self.bg_slot.set_data(
             state=bg["state"], caption=bg["title"], badge=bg["badge"], thumb_path=bg.get("thumb", ""),
-            tooltip=f"【背景槽】{bg['title']}\n拖入视频/图片直接装备；点击切换轮换模式或卸下。",
+            hover_card=build_core_slot_card("background", bg, state, layers),
         )
         cp = snap["copy"]
         self.copy_slot.set_data(
             state=cp["state"], caption=cp["title"], badge=cp["badge"],
-            tooltip=f"【文案槽】{cp['title']}\n拖入任务目录或点击导入表格文案。",
+            hover_card=build_core_slot_card("copy", cp, state, layers),
         )
         vc = snap["voice"]
         self.voice_slot.set_data(
             state=vc["state"], caption=vc["title"], badge=vc["badge"], enchant_state=vc["enchant_state"],
-            tooltip=f"【人声槽】{vc['title']} · {vc['enchant_text']}\n点击主槽开关人声；点击右下角「字」宝石附魔动态字幕。",
+            hover_card=build_core_slot_card("voice", vc, state, layers),
         )
         ms = snap["music"]
         self.music_slot.set_data(
             state=ms["state"], caption=ms["title"], badge=ms["badge"],
-            tooltip=f"【音乐槽】{ms['title']}\n拖入音频直接入音乐池；点击静音卸下或切换共享音乐池。",
+            hover_card=build_core_slot_card("music", ms, state, layers),
+        )
+        self.rune_slot.set_data(
+            state="empty", caption="符文(预留)",
+            hover_card=build_core_slot_card("rune", {"state": "empty", "title": "符文槽（预留）"}, state, layers),
         )
         acc = snap["accessories"]
         active_acc = sum(1 for a in acc if a.get("enabled", True))
@@ -890,10 +944,11 @@ class LoadoutBoard(QtWidgets.QFrame):
         )
         self._rebuild_accessories(acc)
         if hasattr(self, "inventory_bag"):
-            self.inventory_bag.set_pools(list_inventory_pools(state, self._layers()))
+            self.inventory_bag.set_pools(list_inventory_pools(state, layers))
         self.arena.update()
 
     def _rebuild_accessories(self, accessories):
+        self._hover_ctrl.hide()
         while self.acc_layout.count():
             item = self.acc_layout.takeAt(0)
             widget = item.widget()
@@ -912,7 +967,7 @@ class LoadoutBoard(QtWidgets.QFrame):
                 thumb = str(layer.get("thumbnail") or layer.get("path") or "") if kind == "image" else ""
                 if thumb and Path(thumb).suffix.casefold() not in IMAGE_SUFFIXES:
                     thumb = ""
-                badge = SOURCE_SHORT.get(layer.get("source", "file"), "固") if enabled else "OFF"
+                badge = SOURCE_SHORT.get(layer.get("source", "file"), "固")
                 sock = RpgSocketWidget(kind, str(layer.get("name") or kind_name), accent=accent, size=56,
                                        has_mini_controls=True, parent=self.acc_container)
                 sock.set_data(
@@ -920,7 +975,7 @@ class LoadoutBoard(QtWidgets.QFrame):
                     caption=str(layer.get("name") or kind_name),
                     badge=badge,
                     thumb_path=thumb,
-                    tooltip=f"【{kind_name}】{layer.get('name', kind_name)}\n悬停右上角可快速停用/卸下；点击切换轮换方式或去工坊精调。",
+                    hover_card=build_accessory_card(layer, self.owner.state),
                 )
                 lid = layer["id"]
                 sock.clicked.connect(lambda l=lid: self._open_accessory_menu(l))
@@ -933,12 +988,30 @@ class LoadoutBoard(QtWidgets.QFrame):
                 sock = RpgSocketWidget("empty", f"空槽#{index + 1}", accent="cyan", size=56, parent=self.acc_container)
                 sock.set_data(
                     state="empty", caption=f"空槽#{index + 1}",
-                    tooltip="空饰品槽：可从下方背包拖入装备，或拖入本地图片、GIF、视频；点击可添加文本框或水印。",
+                    hover_card={
+                        "title": f"空饰品槽 #{index + 1}",
+                        "kind": "empty",
+                        "kind_label": "空饰品槽",
+                        "state": "empty",
+                        "accent": "cyan",
+                        "thumb": "",
+                        "preview_text": "",
+                        "stage_box": None,
+                        "watermark_corners": None,
+                        "effects": [
+                            "可装备图片、GIF、贴纸、叠加视频、文本框、滚动文字或四角水印",
+                            "支持直接从下方装备背包拖入整池或单个素材",
+                            "也支持直接把电脑本地图片／GIF／视频拖进此格子",
+                        ],
+                        "footer": "左键/右键快速添加饰品 · 拖拽文件直接穿戴",
+                    },
                 )
                 sock.clicked.connect(self._open_empty_accessory_menu)
                 sock.rightClicked.connect(self._open_empty_accessory_menu)
                 sock.filesDropped.connect(self._drop_accessory)
                 sock.equipDropped.connect(lambda p: self.equip_payload(p, "accessory"))
+            sock.hoverEntered.connect(self._hover_ctrl.schedule_show)
+            sock.hoverLeft.connect(self._hover_ctrl.hide)
             self.acc_layout.addWidget(sock)
         self.acc_layout.addStretch()
 
@@ -1400,3 +1473,137 @@ class LoadoutBoard(QtWidgets.QFrame):
         if hasattr(self.owner, "resources") and hasattr(self.owner, "copy_pool"):
             self.owner.tabs.setCurrentWidget(self.owner.resources)
             self.owner.resources.setCurrentWidget(self.owner.copy_pool)
+
+    # --- RPG Inventory Bag Pool Creation & Asset Management ---
+    def _create_new_pool(self):
+        if self._busy:
+            return
+        dialog = NewPoolDialog(self)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted or not self.owner.persist():
+                return
+            pool = create_pool(self.owner.state, dialog.name.text(), dialog.kind.currentData())
+            if self.owner.persist():
+                self.owner.refresh_tables()
+                self.refresh()
+                pool_key = f"custom:{pool['id']}"
+                self.inventory_bag.open_pool_by_key(pool_key)
+                self.owner.status.setText(f"已新建装备池「{pool['name']}」；点击「＋ 添加素材」或直接把文件拖进背包即可入池。")
+        except Exception as error:
+            self.owner.status.setText("新建装备池失败：" + str(error))
+        finally:
+            dialog.deleteLater()
+
+    def _add_assets_to_pool(self, pool):
+        if self._busy or not isinstance(pool, dict):
+            return
+        pool_key = str(pool.get("pool_key") or "")
+        pool_id = str(pool.get("pool_id") or "")
+        if pool_key == "builtin:background":
+            self.owner.add_videos()
+            self.refresh()
+            return
+        if pool_key == "builtin:copy":
+            self.owner.import_sheet_text()
+            self.refresh()
+            return
+        if pool_key == "builtin:music":
+            self.owner.add_music()
+            self.refresh()
+            return
+        if pool_key == "builtin:image":
+            pattern = " ".join("*" + s for s in sorted(IMAGE_SUFFIXES))
+            paths, _ = QtWidgets.QFileDialog.getOpenFileNames(
+                self, "向默认图片池添加图片", "", f"图片文件 ({pattern})"
+            )
+            if paths and hasattr(self.owner, "import_pool_images"):
+                self.owner.import_pool_images(paths)
+                self.refresh()
+            return
+        if pool_key.startswith("shared_music:"):
+            from .shared_music_ui import open_manager
+            open_manager(self.owner)
+            self.refresh()
+            return
+        if pool_key.startswith("custom:") and pool_id:
+            try:
+                raw_pool = get_pool(self.owner.state, pool_id)
+            except Exception:
+                self.owner.status.setText("未找到该自定义装备池。")
+                return
+            suffixes = sorted(accepted_suffixes(raw_pool["kind"]))
+            pattern = " ".join("*" + s for s in suffixes)
+            paths, _ = QtWidgets.QFileDialog.getOpenFileNames(
+                self, f"向「{raw_pool['name']}」添加素材", "", f"支持的文件 ({pattern})"
+            )
+            if paths:
+                self.owner.add_to_custom_pool(pool_id, paths)
+                self.refresh()
+
+    def _drop_files_to_pool(self, pool, paths):
+        if self._busy or not isinstance(pool, dict) or not paths:
+            return
+        pool_key = str(pool.get("pool_key") or "")
+        pool_id = str(pool.get("pool_id") or "")
+        if pool_key == "builtin:background":
+            self.owner.add_files(paths, background=True)
+            self.refresh()
+            return
+        if pool_key == "builtin:image":
+            imgs = [p for p in paths if Path(p).is_file() and Path(p).suffix.casefold() in IMAGE_SUFFIXES]
+            if imgs and hasattr(self.owner, "import_pool_images"):
+                self.owner.import_pool_images(imgs)
+                self.refresh()
+            else:
+                self.owner.status.setText("默认图片池仅支持拖入图片文件。")
+            return
+        if pool_key == "builtin:music":
+            audio = [p for p in paths if Path(p).is_file() and Path(p).suffix.casefold() in AUDIO_SUFFIXES]
+            if audio:
+                self.owner.add_files(audio)
+                self.refresh()
+            else:
+                self.owner.status.setText("默认音乐池仅支持拖入音频文件。")
+            return
+        if pool_key == "builtin:copy":
+            self.owner.add_files(paths)
+            self.refresh()
+            return
+        if pool_key.startswith("custom:") and pool_id:
+            self.owner.add_to_custom_pool(pool_id, paths)
+            self.refresh()
+            return
+        self.owner.status.setText("此装备池不支持直接拖入文件，请点击「＋ 添加素材」或到共享池管理。")
+
+    def _rename_custom_pool(self, pool):
+        if self._busy or not isinstance(pool, dict):
+            return
+        pool_id = str(pool.get("pool_id") or "")
+        if not pool_id:
+            return
+        try:
+            raw_pool = get_pool(self.owner.state, pool_id)
+        except Exception:
+            return
+        name, ok = QtWidgets.QInputDialog.getText(self, "重命名装备池", "新名称", text=raw_pool["name"])
+        if not ok:
+            return
+        name = name.strip()
+        if not name or len(name) > 80 or any(p["name"] == name and p["id"] != pool_id for p in self.owner.state.get("resource_pools", [])):
+            self.owner.status.setText("名称不能为空、重复或超过 80 字。")
+            return
+        raw_pool["name"] = name
+        if self.owner.persist():
+            self.owner.refresh_tables()
+            self.refresh()
+            self.owner.status.setText(f"装备池已重命名为「{name}」。")
+
+    def _delete_custom_pool(self, pool):
+        if self._busy or not isinstance(pool, dict):
+            return
+        pool_id = str(pool.get("pool_id") or "")
+        if not pool_id:
+            return
+        if hasattr(self.owner, "delete_resource_pool"):
+            self.owner.delete_resource_pool(key=f"pool:{pool_id}")
+            self.refresh()

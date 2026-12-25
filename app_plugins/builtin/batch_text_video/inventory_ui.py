@@ -523,12 +523,18 @@ class InventoryBagWidget(QtWidgets.QFrame):
 
     equipRequested = QtCore.pyqtSignal(dict, str)
     managePoolRequested = QtCore.pyqtSignal(dict)
+    createPoolRequested = QtCore.pyqtSignal()
+    addAssetsToPoolRequested = QtCore.pyqtSignal(dict)
+    filesDroppedToPool = QtCore.pyqtSignal(dict, list)
+    renamePoolRequested = QtCore.pyqtSignal(dict)
+    deletePoolRequested = QtCore.pyqtSignal(dict)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._category = "all"
         self._open_pool_key = None
         self._pools = []
+        self.setAcceptDrops(True)
         self.setObjectName("rpgInventoryBag")
         self.setStyleSheet(
             "QFrame#rpgInventoryBag { background: #09101E; border: 1px solid #223554; border-radius: 9px; }"
@@ -539,6 +545,9 @@ class InventoryBagWidget(QtWidgets.QFrame):
             "QPushButton[bagTab='true']:checked { background: #173454; color: #69F7D7; border-color: #38BDF8; font-weight: 700; }"
             "QPushButton#bagBackBtn, QPushButton#bagEquipAllBtn { background: #152642; color: #E2F1FF;"
             " border: 1px solid #38BDF8; border-radius: 5px; padding: 2px 9px; font-size: 11px; font-weight: 600; }"
+            "QPushButton#bagNewPoolBtn, QPushButton#bagAddAssetBtn { background: #0F2E2A; color: #69F7D7;"
+            " border: 1px solid #34D399; border-radius: 5px; padding: 2px 9px; font-size: 11px; font-weight: 700; }"
+            "QPushButton#bagNewPoolBtn:hover, QPushButton#bagAddAssetBtn:hover { background: #14433C; }"
             "QScrollArea#bagScroll { background: transparent; border: none; }"
         )
 
@@ -573,6 +582,21 @@ class InventoryBagWidget(QtWidgets.QFrame):
             self._tab_group.addButton(btn)
             self.tab_buttons[key] = btn
             bar.addWidget(btn)
+
+        self.new_pool_btn = QtWidgets.QPushButton("＋ 新建装备池", self)
+        self.new_pool_btn.setObjectName("bagNewPoolBtn")
+        self.new_pool_btn.setAutoDefault(False)
+        self.new_pool_btn.setToolTip("新建自定义装备池（图片/视频/GIF、音乐、人声、文案或字幕）")
+        self.new_pool_btn.clicked.connect(self.createPoolRequested.emit)
+        bar.addWidget(self.new_pool_btn)
+
+        self.add_asset_btn = QtWidgets.QPushButton("＋ 添加素材", self)
+        self.add_asset_btn.setObjectName("bagAddAssetBtn")
+        self.add_asset_btn.setAutoDefault(False)
+        self.add_asset_btn.setToolTip("向当前打开的装备池导入新素材文件")
+        self.add_asset_btn.clicked.connect(self._add_assets_to_opened_pool)
+        self.add_asset_btn.hide()
+        bar.addWidget(self.add_asset_btn)
 
         self.equip_pool_btn = QtWidgets.QPushButton("⚔️ 整池装备", self)
         self.equip_pool_btn.setObjectName("bagEquipAllBtn")
@@ -620,6 +644,15 @@ class InventoryBagWidget(QtWidgets.QFrame):
         if pool is not None:
             self.equipRequested.emit(pool, "auto")
 
+    def _add_assets_to_opened_pool(self):
+        pool = self._current_open_pool()
+        if pool is not None:
+            self.addAssetsToPoolRequested.emit(pool)
+
+    def open_pool_by_key(self, pool_key):
+        self._open_pool_key = pool_key
+        self._render_tiles()
+
     def _current_open_pool(self):
         if not self._open_pool_key:
             return None
@@ -630,6 +663,22 @@ class InventoryBagWidget(QtWidgets.QFrame):
         if self._open_pool_key and self._current_open_pool() is None:
             self._open_pool_key = None
         self._render_tiles()
+
+    def dragEnterEvent(self, event):
+        if self._current_open_pool() is not None and event.mimeData().hasUrls():
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        pool = self._current_open_pool()
+        if pool is not None and event.mimeData().hasUrls():
+            paths = [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
+            if paths:
+                self.filesDroppedToPool.emit(pool, paths)
+                event.acceptProposedAction()
+                return
+        super().dropEvent(event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -650,13 +699,15 @@ class InventoryBagWidget(QtWidgets.QFrame):
         open_pool = self._current_open_pool()
         in_pool = open_pool is not None
         self.back_btn.setVisible(in_pool)
+        self.new_pool_btn.setVisible(not in_pool)
+        self.add_asset_btn.setVisible(in_pool)
         self.equip_pool_btn.setVisible(in_pool and open_pool.get("kind") != "copy")
         for btn in self.tab_buttons.values():
             btn.setVisible(not in_pool)
 
         if in_pool:
             self.title_label.setText(f"📂 {open_pool['name']} · {open_pool['count']} 项")
-            self.hint_label.setText("拖拽任意素材到上方槽位，或右键／双击直接装备")
+            self.hint_label.setText("拖拽素材到上方槽位装备 · 也可把本地文件直接拖进此池")
             entries = open_pool.get("items", [])
         else:
             self.title_label.setText("🎒 装备背包")
@@ -664,7 +715,7 @@ class InventoryBagWidget(QtWidgets.QFrame):
             entries = [p for p in self._pools if self._category == "all" or p.get("category") == self._category]
 
         if not entries:
-            empty = QtWidgets.QLabel("这个池子还是空的，可直接拖文件进来或点击上方投料按钮导入。", self.grid_host)
+            empty = QtWidgets.QLabel("这个池子还是空的：可点击上方「＋ 添加素材」或直接把本地文件拖到这里。", self.grid_host)
             empty.setStyleSheet("color: #64748B; font-size: 11px; padding: 14px;")
             self.grid_layout.addWidget(empty, 0, 0)
             return
@@ -685,6 +736,7 @@ class InventoryBagWidget(QtWidgets.QFrame):
         menu = QtWidgets.QMenu(self)
         menu.addAction(f"📂 打开「{pool['name']}」查看内部素材 ({pool['count']} 项)",
                        lambda: self._open_pool(pool["pool_key"]))
+        menu.addAction("➕ 向此池添加素材…", lambda: self.addAssetsToPoolRequested.emit(pool))
         menu.addSeparator()
         kind = pool.get("kind", "")
         if kind in {"background", "image", "video", "visual"}:
@@ -698,6 +750,10 @@ class InventoryBagWidget(QtWidgets.QFrame):
             menu.addAction("🎙 整池装备到【人声槽】（池轮换）", lambda: self.equipRequested.emit(pool, "voice"))
         elif kind == "subtitle":
             menu.addAction("✨ 装备为【字幕附魔】", lambda: self.equipRequested.emit(pool, "voice"))
+        if str(pool.get("pool_key") or "").startswith("custom:"):
+            menu.addSeparator()
+            menu.addAction("✏️ 重命名此装备池…", lambda: self.renamePoolRequested.emit(pool))
+            menu.addAction("🗑 删除此自定义装备池…", lambda: self.deletePoolRequested.emit(pool))
         menu.addSeparator()
         menu.addAction("去工坊管理此池 →", lambda: self.managePoolRequested.emit(pool))
         menu.exec(QtGui.QCursor.pos())
