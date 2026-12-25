@@ -23,28 +23,35 @@ class GrowingBackground:
         self.radius = layer['background_radius']*scale
         self.color = QtGui.QColor(layer['background_color'])
         self.opacity = round(layer['background_opacity']*255/100)
-        # Pre-calculate horizontal bounds across all rows so the box width stays
-        # consistent and never jumps wider/narrower as lines scroll into view.
+        # Pre-calculate full text bounds across all rows so neither horizontal
+        # width nor vertical edges jump when blank lines (newlines) or wider
+        # rows scroll into view.
         if len(self.rows):
             self._min_x = math.floor(max(0, self.rows[:, 0].min())-left)
             self._max_x = math.ceil(min(self.width, self.rows[:, 2].max())+right)
+            self._text_top = float(self.rows[:, 1].min())
+            self._text_bottom = float(self.rows[:, 3].max())
         else:
             self._min_x = 0
             self._max_x = 0
+            self._text_top = 0.0
+            self._text_bottom = 0.0
 
     def rect_at(self, y, *, since=None):
         # Match the integer Y position of the native text overlay.
         y = math.trunc(y)
         min_y, max_y = (y, y) if since is None else sorted((y, since))
-        rows = self.rows[(self.rows[:, 1]+min_y < self.height) & (self.rows[:, 3]+max_y > 0)]
-        if not self.opacity or not len(rows):
+        if not self.opacity or not len(self.rows):
+            return None
+        if self._text_top + min_y >= self.height or self._text_bottom + max_y <= 0:
             return None
         _, top, _, bottom = self.expansion
-        # Clip the text vertical bounds first so the background can extend past them.
+        # Clip the continuous text block's vertical bounds so blank-line gaps
+        # never pull the box edge away and then snap it back.
         return (self._min_x,
-                math.floor(max(0, rows[:, 1].min()+min_y)-top),
+                math.floor(max(0, self._text_top + min_y) - top),
                 self._max_x,
-                math.ceil(min(self.height, rows[:, 3].max()+max_y)+bottom))
+                math.ceil(min(self.height, self._text_bottom + max_y) + bottom))
 
     def _hold_position(self, first, direction):
         first = math.trunc(first)

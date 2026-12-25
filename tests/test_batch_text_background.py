@@ -216,8 +216,8 @@ class TextBackgroundTests(unittest.TestCase):
         bottom, top = box.rect_at(50), box.rect_at(-65)
         self.assertEqual(bottom, (40, 90, 140, 100))
         self.assertEqual(top, (40, 0, 140, 90))
-        # Horizontal width stays pre-calculated from all rows even when only the narrower row is visible.
-        self.assertEqual(box.rect_at(-90), (40, 30, 140, 65))
+        # Continuous text envelope keeps both width and top/bottom edges stable across blank-line gaps.
+        self.assertEqual(box.rect_at(-90), (40, 0, 140, 65))
         self.assertIsNone(box.rect_at(65))
         self.assertIsNone(box.rect_at(-160))
         self.assertFalse(box.path(bottom).contains(QtCore.QPointF(40.2, 99.8)))
@@ -261,13 +261,13 @@ class TextBackgroundTests(unittest.TestCase):
                 self.assertEqual(intervals[-1][1], 120)
                 self.assertGreater(intervals[-1][1]-intervals[-1][0], 20)
 
-    def test_growth_precomputes_full_width_before_wider_row_enters(self):
+    def test_growth_precomputes_full_width_and_bridges_blank_line_gaps(self):
         layer = self.layer(background_mode='growing_group')
         rows = [QtCore.QRectF(45, 0, 20, 10), QtCore.QRectF(10, 125, 100, 30)]
         box = GrowingBackground(layer, rows, 160, 100, 1.)
         intervals = box.intervals((0., 1., 40., -160.), 1., 100., None)
         compiled = {frame: bounds for start, end, bounds in intervals for frame in range(start, end)}
-        self.assertEqual(compiled[32], (10, 0, 110, 10))
+        self.assertEqual(compiled[32], (10, 0, 110, 100))
         self.assertEqual(compiled[60], (10, 0, 110, 100))
         self.assertEqual(compiled[99], compiled[60])
 
