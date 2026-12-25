@@ -712,6 +712,15 @@ class WorkbenchWindow(QtWidgets.QWidget):
                 menu.addAction("重启主程序（温和重启）", self.plugin.graceful_restart_main)
             if self._host_state != "unresponsive" and (self._host_state == "connected" or getattr(self.plugin, "host_pid", None)):
                 menu.addAction("强制重启主程序（卡死救场）", self.plugin.force_restart_main)
+            gestures_state = getattr(self.plugin, "gestures_menu_state", None)
+            if callable(gestures_state):
+                enabled, paused = gestures_state()
+                if enabled:
+                    label = "▶ 恢复全局鼠标手势" if paused else "⏸ 暂停全局鼠标手势"
+                    menu.addAction(label, self.plugin.toggle_gestures_paused)
+                else:
+                    disabled_act = menu.addAction("鼠标手势已关闭（可在设置中开启）")
+                    disabled_act.setEnabled(False)
             menu.addSeparator()
         browse_label = "选择文件…" if can_write else "选择文件…（需主程序在线）"
         menu.addAction(browse_label, self._browse).setEnabled(not self.busy and can_write)

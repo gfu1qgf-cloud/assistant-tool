@@ -25,6 +25,8 @@ from model.GlobalHotkey import (
 )
 from qt_compat import QtCore, QtGui, QtNetwork, QtWidgets
 from .clipboard import ClipboardHistory, clip_from_mime, copy_clip
+from .gesture_config import default_gesture_settings
+from .gesture_engine import MouseGestureController
 from .ipc import (
     WorkbenchHostClient,
     companion_guard_pipe_name,
@@ -63,6 +65,7 @@ DEFAULT_SETTINGS = {
         "digits": 6,
         "period": 30,
     },
+    "mouse_gestures": default_gesture_settings(),
 }
 
 
@@ -214,6 +217,8 @@ class CompanionPluginProxy(QtCore.QObject):
         self.locate_hotkey = DEFAULT_QUICK_WORKBENCH_HOTKEY
         self._register_hotkey(self.locate_hotkey)
 
+        self.gestures = MouseGestureController(self, self.settings.get("mouse_gestures"), self)
+
         self.ipc = WorkbenchHostClient(pipe_name, self)
         self.ipc.host_state_changed.connect(self._on_host_state_changed)
         self.ipc.message_received.connect(self._on_ipc_message)
@@ -250,6 +255,7 @@ class CompanionPluginProxy(QtCore.QObject):
         self.window.set_host_state(self.ipc.host_state, self.ipc.host_detail)
         if self._visible:
             self.set_visible(True, remember=False)
+        self.gestures.start()
         self.ipc.start()
 
     def _on_guard_ping(self):
@@ -349,6 +355,8 @@ class CompanionPluginProxy(QtCore.QObject):
         shortcut = self.settings.get("locate_hotkey")
         if shortcut and hotkey_setting_changed(shortcut, self.locate_hotkey):
             self._register_hotkey(shortcut)
+        if "mouse_gestures" in new_settings and self.gestures is not None:
+            self.gestures.apply_settings(self.settings["mouse_gestures"])
 
     def _register_hotkey(self, shortcut):
         try:
@@ -605,8 +613,26 @@ class CompanionPluginProxy(QtCore.QObject):
         else:
             self.quit_companion_only()
 
+    def gestures_menu_state(self):
+        if self.gestures is None:
+            return False, False
+        return self.gestures.is_enabled(), self.gestures.is_paused()
+
+    def toggle_gestures_paused(self):
+        if self.gestures is None:
+            return
+        paused = self.gestures.toggle_paused()
+        if self.window is not None:
+            if paused:
+                self.window.set_status("已临时暂停全局鼠标手势，右键恢复。", brief="手势已暂停")
+            else:
+                self.window.set_status("已恢复全局鼠标手势。", brief="手势已恢复")
+
     def cleanup(self):
         self._restart_timer.stop()
+        if self.gestures is not None:
+            self.gestures.stop()
+            self.gestures = None
         self.ipc.stop()
         if self._guard_server.isListening():
             self._guard_server.close()

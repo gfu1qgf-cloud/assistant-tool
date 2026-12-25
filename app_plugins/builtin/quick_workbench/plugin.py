@@ -17,6 +17,10 @@ from model.GlobalHotkey import (
 from qt_compat import QtCore, QtGui, QtWidgets
 from PYUI.wrapped_hint import WrappedHint
 from .clipboard import ClipboardCollection, DEFAULT_LIMIT, MAX_LIMIT, copy_clip
+from .gesture_config import (
+    GESTURE_ACTIONS, default_gesture_settings, format_gesture_arrows,
+    normalize_gesture_code, normalize_gesture_settings,
+)
 from .ipc import (
     WorkbenchHostServer, deserialize_clip, serialize_clip,
     serialize_indicator, serialize_operations, workbench_pipe_name,
@@ -79,7 +83,8 @@ def _settings(config):
             HOTKEY_KEY: value.get(HOTKEY_KEY, DEFAULT_QUICK_WORKBENCH_HOTKEY),
             "clipboard_limit": limit,
             "qr": normalize_qr_settings(value.get("qr")),
-            "totp": normalize_totp_settings(value.get("totp"))}
+            "totp": normalize_totp_settings(value.get("totp")),
+            "mouse_gestures": normalize_gesture_settings(value.get("mouse_gestures"))}
 
 
 class QuickWorkbenchSettings:
@@ -278,6 +283,166 @@ class QuickWorkbenchTotpSettings:
         config[CONFIG_KEY] = entry
 
 
+class QuickWorkbenchGestureSettings:
+    def __init__(self, parent=None):
+        self.widget = QtWidgets.QWidget(parent)
+        layout = QtWidgets.QVBoxLayout(self.widget)
+
+        top_row = QtWidgets.QHBoxLayout()
+        self.enabled = QtWidgets.QCheckBox("启用全局鼠标手势（按住右键滑动触发）", self.widget)
+        self.show_trail = QtWidgets.QCheckBox("显示轨迹线", self.widget)
+        self.show_label = QtWidgets.QCheckBox("显示动作浮层提示", self.widget)
+        top_row.addWidget(self.enabled)
+        top_row.addWidget(self.show_trail)
+        top_row.addWidget(self.show_label)
+        top_row.addStretch()
+        layout.addLayout(top_row)
+
+        form = QtWidgets.QFormLayout()
+        self.threshold = QtWidgets.QSpinBox(self.widget)
+        self.threshold.setRange(10, 60)
+        self.threshold.setSuffix(" px")
+        self.threshold.setToolTip("按住右键移动超过该距离后才进入手势模式，小于该距离自动还原普通右键点击。")
+        self.excluded_apps = QtWidgets.QLineEdit(self.widget)
+        self.excluded_apps.setPlaceholderText("例如：Resolve.exe, Photoshop.exe, Blender.exe（英文逗号分隔）")
+        form.addRow("触发灵敏度阈值：", self.threshold)
+        form.addRow("忽略的软件进程：", self.excluded_apps)
+        layout.addLayout(form)
+
+        self.table = QtWidgets.QTableWidget(0, 4, self.widget)
+        self.table.setHorizontalHeaderLabels(["启用", "手势方向 (U/D/L/R)", "执行动作", "自定义快捷键"])
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setMinimumHeight(240)
+        layout.addWidget(self.table, 1)
+
+        btn_row = QtWidgets.QHBoxLayout()
+        add_btn = QtWidgets.QPushButton("新增规则", self.widget)
+        del_btn = QtWidgets.QPushButton("删除选中", self.widget)
+        reset_btn = QtWidgets.QPushButton("恢复默认手势", self.widget)
+        add_btn.clicked.connect(lambda: self._append_rule_row({"gesture": "", "action": "window_toggle_topmost", "shortcut": "", "enabled": True}))
+        del_btn.clicked.connect(self._remove_selected_row)
+        reset_btn.clicked.connect(self._restore_defaults)
+        btn_row.addWidget(add_btn)
+        btn_row.addWidget(del_btn)
+        btn_row.addStretch()
+        btn_row.addWidget(reset_btn)
+        layout.addLayout(btn_row)
+
+        note = WrappedHint(
+            "手势在独立悬浮球进程内纯本地运行（不联网、不注入第三方模块）。主程序关闭或离线时手势仍按最后同步的规则继续生效；"
+            "也可在悬浮球右键菜单中一键暂停或恢复。方向支持输入 U/D/L/R 或 ↑↓←→（最多 4 段），按住右键时点左键可取消。",
+            self.widget,
+        )
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.load_config({})
+
+    def _append_rule_row(self, rule):
+        row = self.table.rowCount()
+        self.table.insertRow(row)
+
+        chk_box = QtWidgets.QCheckBox(self.table)
+        chk_box.setChecked(bool(rule.get("enabled", True)))
+        chk_wrap = QtWidgets.QWidget(self.table)
+        chk_lay = QtWidgets.QHBoxLayout(chk_wrap)
+        chk_lay.setContentsMargins(6, 0, 6, 0)
+        chk_lay.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        chk_lay.addWidget(chk_box)
+        self.table.setCellWidget(row, 0, chk_wrap)
+
+        code = normalize_gesture_code(rule.get("gesture"))
+        arrows = format_gesture_arrows(code)
+        code_item = QtWidgets.QTableWidgetItem(arrows if arrows else "")
+        code_item.setToolTip("可输入 U/D/L/R 或 ↑↓←→，如 UD 表示 ↑ ↓")
+        self.table.setItem(row, 1, code_item)
+
+        combo = QtWidgets.QComboBox(self.table)
+        for action_id, label, category in GESTURE_ACTIONS:
+            combo.addItem(f"[{category}] {label}", action_id)
+        idx = combo.findData(rule.get("action", "window_toggle_topmost"))
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+        self.table.setCellWidget(row, 2, combo)
+
+        sc_edit = QtWidgets.QLineEdit(self.table)
+        sc_edit.setPlaceholderText("如 Ctrl+Shift+S")
+        sc_edit.setText(str(rule.get("shortcut") or ""))
+        sc_edit.setEnabled(combo.currentData() == "custom_shortcut")
+        combo.currentIndexChanged.connect(lambda _i, c=combo, e=sc_edit: e.setEnabled(c.currentData() == "custom_shortcut"))
+        self.table.setCellWidget(row, 3, sc_edit)
+
+    def _remove_selected_row(self):
+        row = self.table.currentRow()
+        if row >= 0:
+            self.table.removeRow(row)
+
+    def _restore_defaults(self):
+        self._populate(default_gesture_settings())
+
+    def _populate(self, mg):
+        self.enabled.setChecked(mg["enabled"])
+        self.show_trail.setChecked(mg["show_trail"])
+        self.show_label.setChecked(mg["show_label"])
+        self.threshold.setValue(mg["threshold"])
+        self.excluded_apps.setText(", ".join(mg["excluded_apps"]))
+        self.table.setRowCount(0)
+        for rule in mg["rules"]:
+            self._append_rule_row(rule)
+
+    def load_config(self, config):
+        self._populate(_settings(config)["mouse_gestures"])
+
+    def _collect_rules(self):
+        rules = []
+        seen = set()
+        for row in range(self.table.rowCount()):
+            chk_wrap = self.table.cellWidget(row, 0)
+            chk = chk_wrap.findChild(QtWidgets.QCheckBox) if chk_wrap else None
+            item = self.table.item(row, 1)
+            combo = self.table.cellWidget(row, 2)
+            sc_edit = self.table.cellWidget(row, 3)
+            raw_code = item.text() if item else ""
+            code = normalize_gesture_code(raw_code)
+            if not code:
+                continue
+            if code in seen:
+                raise ValueError(f"手势方向 {format_gesture_arrows(code)} 重复配置，请保留一条。")
+            seen.add(code)
+            action_id = combo.currentData() if combo else "window_toggle_topmost"
+            shortcut = sc_edit.text().strip() if sc_edit else ""
+            if action_id == "custom_shortcut" and not shortcut:
+                raise ValueError(f"手势 {format_gesture_arrows(code)} 选择了自定义快捷键，但未填写按键组合。")
+            rules.append({
+                "gesture": code,
+                "action": action_id,
+                "shortcut": shortcut,
+                "enabled": bool(chk.isChecked()) if chk else True,
+            })
+        return rules
+
+    def validate(self):
+        self._collect_rules()
+
+    def update_config(self, config):
+        rules = self._collect_rules()
+        excluded = [part.strip() for part in self.excluded_apps.text().split(",") if part.strip()]
+        entry = dict(config.get(CONFIG_KEY)) if isinstance(config.get(CONFIG_KEY), dict) else {}
+        entry["mouse_gestures"] = normalize_gesture_settings({
+            "enabled": self.enabled.isChecked(),
+            "threshold": self.threshold.value(),
+            "show_trail": self.show_trail.isChecked(),
+            "show_label": self.show_label.isChecked(),
+            "excluded_apps": excluded,
+            "rules": rules,
+        })
+        config[CONFIG_KEY] = entry
+
+
 class QuickWorkbenchPlugin:
     plugin_id = "quick_workbench"
     display_name = "快捷工作台"
@@ -410,6 +575,11 @@ class QuickWorkbenchPlugin:
             "totp", "临时 TOTP 验证码",
             lambda parent: QuickWorkbenchTotpSettings(parent),
             order=223,
+        ))
+        context.register_settings_page(PluginSettingsPage(
+            "mouse_gestures", "鼠标手势",
+            lambda parent: QuickWorkbenchGestureSettings(parent),
+            order=224,
         ))
 
     def start(self):
