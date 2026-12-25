@@ -77,18 +77,51 @@ class TaskBadgeController(QtCore.QObject):
 
     def bind_project(self, project):
         from model.TaskReferenceDownloader import task_directory_for
-        for row in self.hidden_rows:
-            if row < self.table.rowCount(): self.table.setRowHidden(row, False)
-        self.hidden_rows.clear(); self.base_hidden.clear()
+        table = self.table
+        updates = table.updatesEnabled()
+        table.setUpdatesEnabled(False)
+        try:
+            for row in self.hidden_rows:
+                if row < table.rowCount(): table.setRowHidden(row, False)
+            self.hidden_rows.clear(); self.base_hidden.clear()
+            tasks = getattr(self.window, 'task_list', [])
+            model = table.model()
+            blocker = QtCore.QSignalBlocker(model) if model is not None else None
+            try:
+                for row in range(table.rowCount()):
+                    item = table.item(row, 0)
+                    if item is None: continue
+                    key = ''
+                    if project is not None and row < len(tasks):
+                        try: key = task_badge_key(task_directory_for(project, tasks[row].task_type, tasks[row].task_id))
+                        except (ValueError, AttributeError): pass
+                    item.setData(DIRECTORY_ROLE, key)
+            finally:
+                del blocker
+            self.refresh()
+        finally:
+            table.setUpdatesEnabled(updates)
+
+    def update_rows(self, project, rows):
+        from model.TaskReferenceDownloader import task_directory_for
+        table = self.table
         tasks = getattr(self.window, 'task_list', [])
-        for row in range(self.table.rowCount()):
-            item = self.table.item(row, 0)
-            if item is None: continue
-            key = ''
-            if project is not None and row < len(tasks):
-                try: key = task_badge_key(task_directory_for(project, tasks[row].task_type, tasks[row].task_id))
-                except (ValueError, AttributeError): pass
-            item.setData(DIRECTORY_ROLE, key)
+        model = table.model()
+        blocker = QtCore.QSignalBlocker(model) if model is not None else None
+        try:
+            for row in rows:
+                if not (0 <= row < table.rowCount()):
+                    continue
+                item = table.item(row, 0)
+                if item is None:
+                    continue
+                key = ''
+                if project is not None and row < len(tasks):
+                    try: key = task_badge_key(task_directory_for(project, tasks[row].task_type, tasks[row].task_id))
+                    except (ValueError, AttributeError): pass
+                item.setData(DIRECTORY_ROLE, key)
+        finally:
+            del blocker
         self.refresh()
 
     def badges(self, key):

@@ -1,5 +1,6 @@
 import io
 import re
+import time
 import unicodedata
 from zipfile import ZipFile
 
@@ -314,6 +315,8 @@ def ReadTaskOds2(doc_path, schema=None, return_report=False, *, source_bytes=Non
     for physical_index in range(header_index + 1, len(rows)):
         if cancelled is not None and cancelled():
             raise InterruptedError('任务读取已取消')
+        if (physical_index - header_index) % 50 == 0:
+            time.sleep(0)
         records = _row_records(rows[physical_index], len(headers), link_columns=columns["task_reference_link"])
         if len(records) < len(headers):
             records.extend([("", "")] * (len(headers) - len(records)))

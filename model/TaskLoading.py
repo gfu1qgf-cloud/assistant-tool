@@ -181,6 +181,8 @@ class TaskLoadEngine:
         languages, hits = [], 0
         for index, task in enumerate(tasks):
             self._check(cancelled)
+            if index % 25 == 0:
+                time.sleep(0)
             if index % 50 == 0:
                 progress('检测语言 {}/{}'.format(index, len(tasks)))
             try:

@@ -1,5 +1,6 @@
 from model.AppDataStorage import data_io, data_file, data_directory
 from model.QtThreadLifecycle import connect_thread_finished, thread_is_active
+from contextlib import contextmanager
 import json
 import logging
 import os
@@ -1208,47 +1209,88 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
     def Critical(self,text):
         QMessageBox.critical(self, "错误", text)
 
-    def loadTask(self):
-        # Capture only widget values here. Config, directory checks, ODS and
-        # language detection all run outside the GUI thread.
+    def _ensureTaskLoader(self):
         if getattr(self, 'task_loader', None) is None:
             self.task_loader = TaskLoadController(self, reader=ReadTaskOds2,
                 schema_loader=load_task_table_schema, missing_message=_missing_task_table_message)
-        return self.task_loader.request(self.task_path_edit.text(),
+        return self.task_loader
+
+    def loadTask(self):
+        # Capture only widget values here. Config, directory checks, ODS and
+        # language detection all run outside the GUI thread.
+        return self._ensureTaskLoader().request(self.task_path_edit.text(),
             self.dateEdit.date().toString('MMdd'), self.config_name)
 
-    def refreshTaskWidget(self, languages=None, *, refresh_badges=True):
+    @contextmanager
+    def batchTaskTableUpdate(self):
+        """Suspend ResizeToContents and model signals so bulk updates stay O(N) instead of O(N^2)."""
+        depth = getattr(self, '_task_table_batch_depth', 0)
+        self._task_table_batch_depth = depth + 1
+        if depth > 0:
+            try:
+                yield
+            finally:
+                self._task_table_batch_depth -= 1
+            return
         table = self.task_table_widget
+        header = table.horizontalHeader()
         updates = table.updatesEnabled()
-        blocker = QtCore.QSignalBlocker(table)
+        prev_modes = [header.sectionResizeMode(col) for col in range(table.columnCount())]
+        table_blocker = QtCore.QSignalBlocker(table)
+        model = table.model()
+        model_blocker = QtCore.QSignalBlocker(model) if model is not None else None
         table.setUpdatesEnabled(False)
         try:
-            self._fillTaskWidget(languages, refresh_badges=refresh_badges)
+            header.setSectionResizeMode(QHeaderView.Interactive)
+            yield
         finally:
+            self._task_table_batch_depth -= 1
+            del model_blocker
+            del table_blocker
+            for col, mode in enumerate(prev_modes):
+                if col < table.columnCount():
+                    header.setSectionResizeMode(col, mode)
+            table.resizeColumnsToContents()
             table.setUpdatesEnabled(updates)
-            del blocker
+            table.viewport().update()
+
+    def _populateTaskRow(self, row, task, language_code):
+        table = self.task_table_widget
+        data_col = [task.task_id, task.admin, task.task_type, task.task_date, task.task_audio_type]
+        language_name = self.getTaskLanguageName(language_code)
+        hover_text = task_hover_text(task, language_name, language_code)
+        tooltip = tooltip_html((hover_text,))
+        background = None
+        if language_code != "sk":
+            background = QtGui.QBrush(QtGui.QColor(self.getTaskLanguageColor(language_code)))
+        dark_fg = QtGui.QBrush(QtGui.QColor("#202124")) if background is not None else None
+        for c_i, c_a in enumerate(data_col):
+            item = QtWidgets.QTableWidgetItem(str(c_a or ""))
+            item.setFlags(item.flags() & ~QtCore.Qt.ItemIsEditable)
+            item.setToolTip(tooltip)
+            if c_i == 0:
+                item.setData(TASK_HOVER_TEXT_ROLE, hover_text)
+            if background is not None:
+                item.setBackground(background)
+                item.setForeground(dark_fg)
+            table.setItem(row, c_i, item)
+
+    def refreshTaskWidget(self, languages=None, *, refresh_badges=True):
+        with self.batchTaskTableUpdate():
+            self._fillTaskWidget(languages, refresh_badges=refresh_badges)
 
     def _fillTaskWidget(self, languages=None, *, refresh_badges=True):
+        if languages is not None and len(languages) != len(self.task_list):
+            raise ValueError('语言检测结果与当前任务不一致，未应用旧结果。')
         self.task_table_widget.clearSelection()
         self.task_table_widget.setRowCount(len(self.task_list))
-        task: TaskData
+        self._task_language_by_row = {}
+        self._task_language_color_by_code = {}
         for index, task in enumerate(self.task_list):
-            data_col = [task.task_id, task.admin, task.task_type, task.task_date, task.task_audio_type]
-            stat_sheet = task.daily_stat_sheet
-            stat_category = task.daily_stat_category
-            stat_tooltip = (
-                "每日统计：{} / {}".format(stat_sheet or "未填写分页", stat_category or "未填写类别")
-                if stat_sheet or stat_category else "每日统计：未分类（不影响原有任务处理）"
-            )
-            for c_i,c_a in enumerate(data_col):
-                item = QtWidgets.QTableWidgetItem(str(c_a or ""))
-                item.setFlags(item.flags() & ~QtCore.Qt.ItemIsEditable)
-                if c_i == 0:
-                    item.setToolTip(stat_tooltip)
-                self.task_table_widget.setItem(index, c_i, item)
+            language_code = languages[index] if languages is not None else self.detectTaskLanguage(task)
+            self._task_language_by_row[index] = language_code
+            self._populateTaskRow(index, task, language_code)
 
-        # 加载完成后立即标记异常语言，不需要再手动点击检测按钮。
-        self.markTaskLanguages(languages)
         if hasattr(self, 'task_pages'):
             self.task_pages.set_tasks(self.task_list)
         if refresh_badges and hasattr(self, 'plugin_host'):
@@ -1299,6 +1341,11 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         plugin_actions = self.plugin_host.populate_task_context_menu(menu, rows)
         self.node_workspace.populate_task_menu(menu, rows)
         menu.addSeparator()
+        reload_row_action = menu.addAction(
+            "重载当前任务条目"
+            if len(rows) == 1
+            else f"重载所选 {len(rows)} 个任务条目"
+        )
         if hasattr(self, 'task_color_marks'):
             self.task_color_marks.add_menu(menu, rows)
         open_action = menu.addAction(
@@ -1320,7 +1367,9 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         )
         if selected in plugin_actions:
             return
-        if selected == open_action:
+        if selected == reload_row_action:
+            self.reloadSelectedTaskRows(rows)
+        elif selected == open_action:
             self.openSelectedTaskDirectories(rows)
         elif selected == create_action:
             self.createSelectedTaskDirectories(rows)
@@ -1332,6 +1381,86 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
             self.copySelectedTaskValues(rows, "task_name", "任务名称")
         elif selected == copy_text_action:
             self.copySelectedTaskValues(rows, "task_audio_text", "语音文案")
+
+    def reloadSelectedTaskRows(self, rows):
+        valid_rows = [row for row in rows if 0 <= row < len(self.task_list)]
+        if not valid_rows:
+            return False
+        if self.loaded_project_dir is None:
+            return self.loadTask()
+        targets = [
+            (row, self.task_list[row].task_type, self.task_list[row].task_id, self.task_list[row].source_row)
+            for row in valid_rows
+        ]
+        return self._ensureTaskLoader().request_rows(
+            self.task_path_edit.text(),
+            self.dateEdit.date().toString('MMdd'),
+            self.config_name,
+            targets,
+        )
+
+    def applyReloadedTaskRows(self, result, targets):
+        by_exact = {}
+        by_type_id = {}
+        by_source_row = {}
+        for idx, task in enumerate(result.tasks):
+            lang = result.languages[idx] if idx < len(result.languages) else 'unknown'
+            pair = (task, lang)
+            by_exact[(task.task_type, task.task_id, task.source_row)] = pair
+            by_type_id.setdefault((task.task_type, task.task_id), []).append(pair)
+            if task.source_row is not None:
+                by_source_row.setdefault(task.source_row, pair)
+
+        updated_rows = []
+        updated_tasks = []
+        missing_count = 0
+        with self.batchTaskTableUpdate():
+            for row, old_type, old_id, old_source_row in targets:
+                if not (0 <= row < len(self.task_list)):
+                    missing_count += 1
+                    continue
+                matched = by_exact.get((old_type, old_id, old_source_row))
+                if matched is None:
+                    candidates = by_type_id.get((old_type, old_id))
+                    if candidates:
+                        if len(candidates) == 1 or old_source_row is None:
+                            matched = candidates[0]
+                        else:
+                            matched = min(
+                                candidates,
+                                key=lambda pair: abs((pair[0].source_row or 0) - old_source_row),
+                            )
+                if matched is None and old_source_row is not None:
+                    matched = by_source_row.get(old_source_row)
+                if matched is None:
+                    missing_count += 1
+                    continue
+                new_task, new_lang = matched
+                self.task_list[row] = new_task
+                if not hasattr(self, '_task_language_by_row'):
+                    self._task_language_by_row = {}
+                self._task_language_by_row[row] = new_lang
+                self._populateTaskRow(row, new_task, new_lang)
+                updated_rows.append(row)
+                updated_tasks.append(new_task)
+
+            if updated_rows:
+                if hasattr(self, 'task_pages'):
+                    self.task_pages.set_tasks(self.task_list)
+                if hasattr(self, 'task_color_marks'):
+                    self.task_color_marks.bind_project(self.loaded_project_dir)
+                if hasattr(self, 'plugin_host'):
+                    controller = getattr(self.plugin_host, '_task_badge_controller', None)
+                    if controller is not None:
+                        controller.update_rows(self.loaded_project_dir, updated_rows)
+
+        if updated_tasks and self.loaded_project_dir is not None:
+            if any(getattr(task, 'task_reference_link', '') for task in updated_tasks):
+                try:
+                    self.startTaskReferenceDownloads(self.loaded_project_dir, tasks_override=updated_tasks)
+                except Exception as error:
+                    self.appendLog('[任务加载] 条目已重载，附加参考文件核对失败：{}'.format(error), level=logging.WARNING)
+        return updated_rows, missing_count
 
     def taskTargetsForRows(self, rows, require_loaded=True):
         if require_loaded and self.loaded_project_dir is None:
@@ -1453,7 +1582,7 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         set_internal_clipboard_text("\n".join(values))
         self.appendLog(f"已复制 {len(values)} 条{label}。", end="")
 
-    def startTaskReferenceDownloads(self, today_dir):
+    def startTaskReferenceDownloads(self, today_dir, *, tasks_override=None):
         if is_offline():
             self.appendLog('[离线模式] 参考文件自动下载已暂停，本地缓存保留。')
             return
@@ -1465,7 +1594,8 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
             self.appendLog("参考文件仍在后台处理，当前项目已排队核对，不重复启动下载。")
             return
 
-        thread = TaskReferenceDownloadThread([], self, tasks=self.task_list, root_dir=today_dir,
+        target_tasks = self.task_list if tasks_override is None else list(tasks_override)
+        thread = TaskReferenceDownloadThread([], self, tasks=target_tasks, root_dir=today_dir,
                                              config_path=getattr(self, 'config_name', None))
         thread.log.connect(self.onTaskReferenceDownloadLog)
         thread.completed.connect(self.onTaskReferenceDownloadCompleted)
