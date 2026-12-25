@@ -150,7 +150,7 @@ class TaskDeliveryQuickActions(QtWidgets.QWidget):
 class TaskDeliveryPlugin:
     plugin_id = "task_delivery"
     display_name = "任务交付"
-    version = "1.2"
+    version = "1.3"
     required_api_version = 2
 
     def __init__(self):

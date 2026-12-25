@@ -106,8 +106,16 @@ class PluginManagerDialog(QtWidgets.QDialog):
                 self.table.setItem(row, 1, name)
                 self.table.setItem(row, 2, QtWidgets.QTableWidgetItem(entry["version"]))
                 status = "启动异常" if entry["error"] else "已启用" if entry["enabled"] else "已禁用"
+                tip = entry["error"] or "这是本次运行状态，不随勾选即时改变。"
+                if developer_reload_available() and entry["enabled"] and not entry["error"]:
+                    reload_reason = self.host.developer_reload_reason(entry["plugin_id"])
+                    if not reload_reason:
+                        status = "已启用 · 可重载"
+                        tip = "支持源码热重载：关闭插件窗口后点击下方「重载所选插件」即可生效，无需重启主程序。"
+                    else:
+                        tip = reload_reason
                 item = QtWidgets.QTableWidgetItem(status)
-                item.setToolTip(entry["error"] or "这是本次运行状态，不随勾选即时改变。")
+                item.setToolTip(tip)
                 self.table.setItem(row, 3, item)
             self.filter_rows()
             for row, entry in enumerate(entries):
@@ -149,37 +157,53 @@ class PluginManagerDialog(QtWidgets.QDialog):
 
     def _reload_selection(self):
         ids = self._selected_ids()
-        if len(ids) != 1:
-            return None, "请选中一个插件；当前只重载单个插件。"
-        reason = self.host.developer_reload_reason(ids[0])
-        return (None, reason) if reason else (ids[0], "")
+        if not ids:
+            return [], "请先选中一个或多个支持重载的插件。"
+        if len(ids) == 1:
+            reason = self.host.developer_reload_reason(ids[0])
+            return ([], reason) if reason else (ids, "")
+        reloadable = [pid for pid in ids if not self.host.developer_reload_reason(pid)]
+        if not reloadable:
+            return [], "所选插件均不支持热重载，请重启主程序生效。"
+        return reloadable, ""
 
     def _update_reload_button(self):
         if self._loading or self.reload_button is None:
             return
-        plugin_id, reason = self._reload_selection()
-        self.reload_button.setEnabled(plugin_id is not None)
-        self.reload_button.setToolTip(reason or "重新加载所选插件的 Python 源码，不保存启停勾选。")
+        plugin_ids, reason = self._reload_selection()
+        self.reload_button.setEnabled(bool(plugin_ids))
+        self.reload_button.setToolTip(reason or f"重新加载所选 {len(plugin_ids)} 个插件的 Python 源码，不保存启停勾选。")
 
     def reload_selected(self):
         if self.reload_button is None or not developer_reload_available():
             return
-        plugin_id, reason = self._reload_selection()
-        if plugin_id is None:
+        plugin_ids, reason = self._reload_selection()
+        if not plugin_ids:
             self._reload_feedback = reason
             self.refresh_status()
             return
-        try:
-            plugin = self.host.reload_plugin_for_development(plugin_id)
-        except Exception as error:
-            self._reload_feedback = f"未切换版本：{error}"
-            self.host.main_window.appendLog(f"[插件管理] {plugin_id} 重载未完成：{type(error).__name__}: {error}")
+        reloaded = []
+        failed = []
+        for plugin_id in plugin_ids:
+            try:
+                plugin = self.host.reload_plugin_for_development(plugin_id)
+                name = getattr(plugin, "display_name", plugin_id)
+                ver = getattr(plugin, "version", "")
+                reloaded.append(f"{name} v{ver}" if ver else name)
+                self.host.main_window.appendLog(f"[插件管理] {plugin_id} 源码已重载。")
+            except Exception as error:
+                failed.append(f"{plugin_id}：{error}")
+                self.host.main_window.appendLog(f"[插件管理] {plugin_id} 重载未完成：{type(error).__name__}: {error}")
+        parts = []
+        if reloaded:
+            parts.append("已重载：" + "、".join(reloaded) + "。")
+        if failed:
+            parts.append("未切换：" + "；".join(failed))
+        self._reload_feedback = " ".join(parts)
+        if reloaded:
+            self.reload(preserve_choices=True)
+        else:
             self.refresh_status()
-            return
-        name = getattr(plugin, "display_name", plugin_id)
-        self._reload_feedback = f"{name} 已重载；其他插件和启停设置未改动。"
-        self.host.main_window.appendLog(f"[插件管理] {plugin_id} 源码已重载。")
-        self.reload(preserve_choices=True)
 
     def add_selection_actions(self, menu):
         for title, value in (("启用选中的插件", True), ("禁用选中的插件", False)):
@@ -213,10 +237,10 @@ class PluginManagerDialog(QtWidgets.QDialog):
         menu = QtWidgets.QMenu(self)
         if self.reload_button is not None and developer_reload_available():
             menu.setToolTipsVisible(True)
-            plugin_id, reason = self._reload_selection()
+            plugin_ids, reason = self._reload_selection()
             action = menu.addAction("重载所选插件", self.reload_selected)
-            action.setEnabled(plugin_id is not None)
-            action.setToolTip(reason or "重新读取插件的 Python 源码")
+            action.setEnabled(bool(plugin_ids))
+            action.setToolTip(reason or "重新读取所选插件的 Python 源码")
             menu.addSeparator()
         self.add_selection_actions(menu)
         return menu

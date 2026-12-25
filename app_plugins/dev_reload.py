@@ -3,12 +3,14 @@ from dataclasses import dataclass
 from importlib import import_module, util
 from importlib.abc import Loader, MetaPathFinder
 from pathlib import Path
+import re
 import sys
 from uuid import uuid4
 
 from qt_compat import QtCore, QtWidgets
 from app_plugins.host import PluginContext, PluginHost, developer_reload_available
 from model.AppDataStorage import data_file
+from model.GoogleAuthorizationRegistry import GoogleAuthorizationRegistry
 from model.node_workflow.graph import NodeRegistry
 
 
@@ -16,15 +18,19 @@ from model.node_workflow.graph import NodeRegistry
 class _ReloadSpec:
     package: str
     class_name: str
-    alias: str
+    alias: str = ""
     validate_modules: tuple = ()  # Empty means eagerly validate the entire small package.
     nodes: bool = False
     process_services: tuple = ()
+    is_package: bool = True
+    class_submod: str = ""
+    generic: bool = False
 
 
 # A workflow may hold a registry snapshot while it runs. Wait for these
 # consumers too, without touching their tasks. Unrelated jobs don't block.
 _WORKFLOW_OWNERS = ("node_workflow", "task_delivery", "smart_video_editor", "batch_text_video")
+_RELOAD_SUFFIX_RE = re.compile(r"_dev_reload_[0-9a-f]+")
 _PILOTS = {
     "temporary_totp": _ReloadSpec("app_plugins.builtin.temporary_totp", "TemporaryTotpPlugin", "temporary_totp_plugin"),
     "batch_text_video": _ReloadSpec("app_plugins.builtin.batch_text_video", "BatchTextVideoPlugin",
@@ -37,13 +43,58 @@ _PILOTS = {
 }
 
 
+def _has_embedded_host_widgets(host, plugin_id):
+    return any(owner == plugin_id for entries in (host._main_widgets, host._tab_pages) for owner, _ in entries.values())
+
+
+def _resolve_spec(host, plugin_id):
+    if plugin_id in _PILOTS:
+        return _PILOTS[plugin_id]
+    old = host.plugin(plugin_id)
+    if old is None:
+        return None
+    cls = type(old)
+    clean_mod = _RELOAD_SUFFIX_RE.sub("", getattr(cls, "__module__", "") or "")
+    prefix = "app_plugins.builtin."
+    if not clean_mod.startswith(prefix):
+        return None
+    rest = clean_mod[len(prefix):]
+    top, _, submod = rest.partition(".")
+    if not top:
+        return None
+    full_top = prefix + top
+    spec = util.find_spec(full_top)
+    if spec is None or not spec.origin:
+        return None
+    is_package = spec.submodule_search_locations is not None
+    has_nodes = (plugin_id in host.node_registry.owners.values()
+                 or plugin_id in host.node_registry.workflow_type_owners.values())
+    alias = next((name for name, value in vars(host.main_window).items() if value is old), "")
+    return _ReloadSpec(
+        package=full_top,
+        class_name=cls.__name__,
+        alias=alias,
+        validate_modules=(submod,) if (is_package and submod) else (),
+        nodes=has_nodes,
+        process_services=(),
+        is_package=is_package,
+        class_submod=submod if is_package else "",
+        generic=True,
+    )
+
+
 def unsupported_reason(host, plugin_id):
     if not developer_reload_available():
         return "正式 EXE 不支持源码重载。"
-    if plugin_id not in _PILOTS or host.plugin(plugin_id) is None:
-        return "该插件暂未接入安全重载，请使用重启生效。"
+    if host.plugin(plugin_id) is None:
+        return "该插件未加载，请先重启程序。"
     if not host.is_enabled(plugin_id):
         return "该插件本次未启用，请先保存启用设置并重启。"
+    spec = _resolve_spec(host, plugin_id)
+    if spec is None:
+        return "该插件暂未接入安全重载，请使用重启生效。"
+    if _has_embedded_host_widgets(host, plugin_id):
+        return "该插件在主窗口嵌入了常驻面板／标签页，需重启主程序生效。"
     return ""
 
 
@@ -52,6 +103,16 @@ def _source_directory(package):
     if spec is None or not spec.origin or spec.submodule_search_locations is None:
         raise RuntimeError("没有找到插件的 Python 源文件。")
     return Path(spec.origin).parent
+
+
+def _source_file(module_name):
+    spec = util.find_spec(module_name)
+    if spec is None or not spec.origin:
+        raise RuntimeError("没有找到插件的 Python 源文件。")
+    path = Path(spec.origin)
+    if not path.is_file():
+        raise RuntimeError("没有找到插件的 Python 源文件。")
+    return path
 
 
 class _SourceGeneration(MetaPathFinder, Loader):
@@ -104,19 +165,64 @@ class _SourceGeneration(MetaPathFinder, Loader):
             vars(parent).pop(child_name, None)
 
 
+class _SingleFileGeneration(MetaPathFinder, Loader):
+    """Isolated module generation for single-file built-in plugins."""
+
+    def __init__(self, module_name, file_path):
+        self.name = module_name + "_dev_reload_" + uuid4().hex
+        self._file = str(file_path)
+        self._code = compile(data_file(file_path).read_bytes(), self._file, "exec")
+        self.modules = {self.name: (self._file, self._code, False)}
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == self.name:
+            return util.spec_from_loader(fullname, self, origin=self._file, is_package=False)
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        module.__file__ = self._file
+        exec(self._code, module.__dict__)
+
+    def release(self):
+        if self in sys.meta_path:
+            sys.meta_path.remove(self)
+        sys.modules.pop(self.name, None)
+        parent_name, _, child_name = self.name.rpartition(".")
+        parent = sys.modules.get(parent_name)
+        if parent is not None:
+            vars(parent).pop(child_name, None)
+
+
 class _StagedPluginHost:
-    """A candidate can declare commands and nodes, never open windows or start host jobs."""
+    """A candidate can declare commands, settings pages, auth and nodes, never open windows or start host jobs."""
 
     register_command = PluginHost.register_command
+    register_settings_page = PluginHost.register_settings_page
 
     def __init__(self):
         self._commands = {}
+        self._settings_pages = {}
         self.node_registry = NodeRegistry()
+        self.google_authorizations = GoogleAuthorizationRegistry(lambda _owner: True)
 
 
 def _menu_shape(entries):
     return {key: (command.locations, command.order, command.submenu, command.checkable)
             for key, (_, command) in entries.items()}
+
+
+def _default_can_reload(old):
+    for attr in ("dialog", "_dialog", "window", "_window", "widget", "_widget"):
+        obj = getattr(old, attr, None)
+        if isinstance(obj, QtWidgets.QWidget) and obj.isVisible():
+            return False, "请先关闭该插件窗口后再重载。"
+    for attr in ("worker", "_worker", "thread", "_thread"):
+        obj = getattr(old, attr, None)
+        if isinstance(obj, QtCore.QThread) and obj.isRunning():
+            return False, "该插件仍有后台线程运行中，请等待结束后再重载。"
+    return True, ""
 
 
 def _ensure_ready(host, plugin_id, old, spec):
@@ -129,16 +235,22 @@ def _ensure_ready(host, plugin_id, old, spec):
         if spec.nodes and any(not manager.is_owner_settled(owner) for owner in _WORKFLOW_OWNERS
                               if owner != plugin_id):
             raise RuntimeError("有渲染或节点工作流可能正在使用此插件的节点，请等后台任务结束。没有取消任务。")
-    if (any(owner == plugin_id for entries in (host._settings_pages, host._main_widgets, host._tab_pages)
-            for owner, _ in entries.values())
-            or not spec.nodes and (plugin_id in host.node_registry.owners.values()
-                                   or plugin_id in host.node_registry.workflow_type_owners.values())
-            or any(entry.owner == plugin_id for entry in host.google_authorizations.entries())):
+    if _has_embedded_host_widgets(host, plugin_id):
+        raise RuntimeError("该插件在主窗口嵌入了常驻面板／标签页，需重启主程序生效。")
+    if not spec.generic and (
+        any(owner == plugin_id for owner, _ in host._settings_pages.values())
+        or not spec.nodes and (plugin_id in host.node_registry.owners.values()
+                               or plugin_id in host.node_registry.workflow_type_owners.values())
+        or any(entry.owner == plugin_id for entry in host.google_authorizations.entries())
+    ):
         raise RuntimeError("该插件注册了菜单以外的宿主服务，当前不能安全重载。")
     check = getattr(old, "can_reload", None)
-    if not callable(check):
+    if callable(check):
+        allowed, reason = check()
+    elif spec.generic:
+        allowed, reason = _default_can_reload(old)
+    else:
         raise RuntimeError("该版本没有安全重载检查，请正常重启一次。")
-    allowed, reason = check()
     if not allowed:
         raise RuntimeError(reason or "该插件暂时不能重载。")
     if spec.nodes:
@@ -169,7 +281,39 @@ def _node_updates(live, staged, plugin_id, spec):
 def _retire(old):
     # The normal application shutdown may cancel workers. A plugin that has
     # a dedicated reload hook must never go through that shutdown path.
-    return getattr(old, "stop_for_reload", old.stop)()
+    stopper = getattr(old, "stop_for_reload", None)
+    if callable(stopper):
+        return stopper()
+    stop = getattr(old, "stop", None)
+    result = stop() if callable(stop) else None
+    if result is False:
+        return False
+    for attr in ("dialog", "_dialog", "window", "_window"):
+        obj = getattr(old, attr, None)
+        if isinstance(obj, QtWidgets.QWidget):
+            try:
+                obj.deleteLater()
+            except Exception:
+                pass
+            try:
+                setattr(old, attr, None)
+            except Exception:
+                pass
+    return result
+
+
+def _replace_google_authorizations(live_registry, staged_registry, plugin_id):
+    with live_registry._lock:
+        for key, entry in list(live_registry._entries.items()):
+            if entry.owner == plugin_id:
+                live_registry._entries.pop(key, None)
+                for alias, target in list(live_registry._aliases.items()):
+                    if target == key:
+                        live_registry._aliases.pop(alias, None)
+        for entry in staged_registry.entries():
+            live_registry._entries[entry.key] = entry
+            for alias in entry.definition.legacy_bindings:
+                live_registry._aliases[alias] = entry.key
 
 
 def reload_plugin(host, plugin_id):
@@ -186,9 +330,14 @@ def reload_plugin(host, plugin_id):
     generation, new, installed = None, None, False
     try:
         old = host.plugin(plugin_id)
-        spec = _PILOTS[plugin_id]
+        spec = _resolve_spec(host, plugin_id)
+        if spec is None:
+            raise RuntimeError("该插件暂未接入安全重载，请使用重启生效。")
         _ensure_ready(host, plugin_id, old, spec)
-        generation = _SourceGeneration(spec.package, _source_directory(spec.package))
+        if spec.is_package:
+            generation = _SourceGeneration(spec.package, _source_directory(spec.package))
+        else:
+            generation = _SingleFileGeneration(spec.package, _source_file(spec.package))
         sys.meta_path.insert(0, generation)
         # These GUI services live for the process. Their Qt filters and
         # thumbnail workers must not end up calling a retired generation.
@@ -197,14 +346,16 @@ def reload_plugin(host, plugin_id):
         new_package = import_module(generation.name)
         # Compile every file, but avoid importing every optional feature of a
         # large plugin on the GUI thread. Validate its primary entry points.
-        modules = ((generation.name + "." + module for module in spec.validate_modules)
-                   if spec.validate_modules else generation.modules)
-        for module_name in modules:
-            import_module(module_name)
-        new = getattr(new_package, spec.class_name)()
+        if spec.is_package:
+            modules = ((generation.name + "." + module for module in spec.validate_modules)
+                       if spec.validate_modules else generation.modules)
+            for module_name in modules:
+                import_module(module_name)
+        target_module = import_module(generation.name + "." + spec.class_submod) if spec.class_submod else new_package
+        new = getattr(target_module, spec.class_name)()
         if (new.plugin_id != plugin_id or int(getattr(new, "required_api_version", 1)) > host.api_version
-                or not callable(getattr(new, "can_reload", None))
-                or spec.nodes and not callable(getattr(new, "stop_for_reload", None))):
+                or (not spec.generic and not callable(getattr(new, "can_reload", None)))
+                or (not spec.generic and spec.nodes and not callable(getattr(new, "stop_for_reload", None)))):
             raise ValueError("新代码的插件 ID、接口版本或重载约定不匹配。")
         staged = _StagedPluginHost()
         context = PluginContext(staged, plugin_id)
@@ -239,13 +390,18 @@ def reload_plugin(host, plugin_id):
             raise
         context._host = host
         host._commands.update(staged._commands)
+        if spec.generic:
+            for key in [k for k, (owner, _) in host._settings_pages.items() if owner == plugin_id]:
+                host._settings_pages.pop(key, None)
+            host._settings_pages.update(staged._settings_pages)
+            _replace_google_authorizations(host.google_authorizations, staged.google_authorizations, plugin_id)
         for target, additions in updates:
             target.update(additions)
         if staged.node_registry.definitions or staged.node_registry.workflow_types:
             host._plugin_node_revision = getattr(host, "_plugin_node_revision", 0) + 1
         host._plugins[plugin_id] = new
         host._contexts[plugin_id] = context
-        if getattr(host.main_window, spec.alias, None) is old:
+        if spec.alias and getattr(host.main_window, spec.alias, None) is old:
             setattr(host.main_window, spec.alias, new)
         host._started.add(plugin_id)
         host._start_errors.pop(plugin_id, None)
