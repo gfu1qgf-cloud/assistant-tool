@@ -1622,7 +1622,13 @@ class MouseGestureController(QtCore.QObject):
 
     # ---- Multi-stroke text gesture handlers ----
 
+    def _dismiss_ball_candidates(self):
+        win = getattr(self.workbench, "window", None)
+        if win is not None and hasattr(win, "dismiss_gesture_candidates"):
+            win.dismiss_gesture_candidates()
+
     def _on_text_stroke_started(self, start_x, start_y, hwnd):
+        self._dismiss_ball_candidates()
         self._tracker = None
         self._text_timer.stop()
         is_new_session = not self._text_active
@@ -1660,6 +1666,20 @@ class MouseGestureController(QtCore.QObject):
         )
 
     def _show_candidate_menu(self, candidates, hwnd, target_pt):
+        win = getattr(self.workbench, "window", None)
+        if win is not None and win.isVisible() and hasattr(win, "show_gesture_candidates"):
+            items = []
+            for score, tpl in candidates:
+                pct = int(round(score * 100))
+                short_action = describe_rule(tpl)
+                label = f"{tpl['name']}·{short_action} {pct}%"
+                items.append((
+                    label,
+                    lambda t=tpl, h=hwnd: self._run_candidate(t, h, self._floating_ball_target()),
+                ))
+            win.show_gesture_candidates(items)
+            return
+
         menu = QtWidgets.QMenu(None)
         menu.setWindowFlags(menu.windowFlags() | QtCore.Qt.WindowType.WindowStaysOnTopHint)
         header = menu.addAction("识别结果较接近，请选择操作：")

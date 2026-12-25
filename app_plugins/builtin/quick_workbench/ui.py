@@ -92,6 +92,12 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self._status_timer.setSingleShot(True)
         self._status_timer.setInterval(3200)
         self._status_timer.timeout.connect(self._dismiss_status)
+        self._gesture_candidates = []
+        self._gesture_hover = None
+        self._gesture_timer = QtCore.QTimer(self)
+        self._gesture_timer.setSingleShot(True)
+        self._gesture_timer.setInterval(7000)
+        self._gesture_timer.timeout.connect(self.dismiss_gesture_candidates)
         self._motion = self._animation(170)
         self._cut = self._animation(650)
         self._locate_pulse = self._animation(1100)
@@ -143,6 +149,38 @@ class WorkbenchWindow(QtWidgets.QWidget):
             self._locate_pulse.stop()
             self._locate_pulse.start()
 
+    def show_gesture_candidates(self, candidates):
+        """Expand the floating ball's native orbital action chips for close text-gesture matches."""
+        if not candidates:
+            self.dismiss_gesture_candidates()
+            return
+        self._hide_dashboard(relayout=False)
+        self._clear_clip_hover()
+        self._brief = ""
+        self._status_timer.stop()
+        self._gesture_hover = None
+        self._gesture_candidates = [
+            (f"_gc_{idx}", str(label), cb)
+            for idx, (label, cb) in enumerate(candidates)
+        ] + [("_gc_cancel", "取消", None)]
+        if not self.isVisible():
+            self.show_ball()
+        self._relayout()
+        self.raise_()
+        if self.plugin.settings.get("animate", True):
+            self._motion.stop()
+            self._motion.start()
+        self._gesture_timer.start()
+
+    def dismiss_gesture_candidates(self):
+        self._gesture_timer.stop()
+        if not self._gesture_candidates:
+            return
+        self._gesture_candidates = []
+        self._gesture_hover = None
+        self.setCursor(QtCore.Qt.CursorShape.OpenHandCursor)
+        self._relayout()
+
     def _relayout(self):
         if self.anchor is None:
             return
@@ -150,6 +188,8 @@ class WorkbenchWindow(QtWidgets.QWidget):
             specs = [(key, self.plugin.operations[key].choices) for key in self.visible_actions]
             if not specs:
                 specs = [(_UNAVAILABLE, ())]
+        elif self._gesture_candidates:
+            specs = [(key, ()) for key, _label, _cb in self._gesture_candidates]
         else:
             specs = [(_STATUS, ())] if self._brief and not self._dashboard_open else []
         # Allocate both levels once at drag-enter; only the paint changes as
@@ -159,7 +199,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self.satellites = {}
         self._satellite_routes = {}
         self._overflow = 0
-        if not self.dragging and not self._brief and not self._dashboard_open:
+        if not self.dragging and not self._gesture_candidates and not self._brief and not self._dashboard_open:
             items = sorted(self.plugin.clipboard_items(), key=lambda item: not item.locked)
             self.satellites, self._satellite_routes, self._satellite_slots = satellite_layout(
                 self.anchor, area, self.diameter, items, self._satellite_slots)
@@ -174,12 +214,12 @@ class WorkbenchWindow(QtWidgets.QWidget):
         for route in self._satellite_routes.values():
             trace = QtGui.QPolygonF(route.points).boundingRect().adjusted(-4, -4, 4, 4)
             bounds = bounds.united(trace.toAlignedRect())
-        if self._dashboard_open and not self.dragging:
+        if self._dashboard_open and not self.dragging and not self._gesture_candidates:
             self._dashboard_rect, self._dashboard_bridge = panel_placement(
                 self.orbit.ball, area, len(self._dashboard_items()), self._task_progress.active)
             bounds = bounds.united(self._dashboard_rect).united(self._dashboard_bridge.toAlignedRect())
         self.setGeometry(bounds)
-        if self._dashboard_open and not self.dragging:
+        if self._dashboard_open and not self.dragging and not self._gesture_candidates:
             self._dashboard.setGeometry(self._dashboard_rect.translated(-self.pos()))
             self._dashboard.show()
         self.update()
@@ -207,7 +247,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
         return self._on_main_ball(point) or self._dashboard_rect.contains(point) or self._dashboard_bridge.contains(QtCore.QPointF(point))
 
     def _dashboard_move(self, point):
-        if self.dragging or self._incoming_files:
+        if self.dragging or self._incoming_files or self._gesture_candidates:
             return
         if self._dashboard_open:
             if self._dashboard_contains(point):
@@ -221,7 +261,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
             self._dashboard_show.stop()
 
     def _open_dashboard(self):
-        if not self.isVisible() or self.dragging or self._incoming_files or self._press or self._clip_press or self._dashboard_open:
+        if not self.isVisible() or self.dragging or self._incoming_files or self._gesture_candidates or self._press or self._clip_press or self._dashboard_open:
             return
         self._clear_clip_hover()
         QtWidgets.QToolTip.hideText()
@@ -418,6 +458,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
             return
         if self.dragging and self.files != files:
             self._end_drag()
+        self.dismiss_gesture_candidates()
         self._incoming_files = files
         self._dashboard_show.stop()
         self._dashboard_close.stop()
@@ -573,6 +614,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self._clip_press = None
         self._hide_dashboard(relayout=False)
         self._clear_clip_hover()
+        self.dismiss_gesture_candidates()
         self._end_drag()
         super().hideEvent(event)
 
@@ -580,7 +622,34 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self.plugin.set_visible(False)
         event.ignore()
 
+    def _gesture_candidate_at(self, point):
+        if not self._gesture_candidates or self.orbit is None:
+            return None
+        for key, _label, _cb in self._gesture_candidates:
+            rect = self.orbit.actions.get(key)
+            if rect is not None and rect.adjusted(-4, -4, 4, 4).contains(point):
+                return key
+        return None
+
     def mousePressEvent(self, event):
+        if self._gesture_candidates:
+            if event.button() == QtCore.Qt.MouseButton.LeftButton:
+                hit = self._gesture_candidate_at(QtCore.QPointF(event.globalPosition()))
+                if hit is not None:
+                    cb = next((c for k, _lbl, c in self._gesture_candidates if k == hit), None)
+                    self.dismiss_gesture_candidates()
+                    if callable(cb):
+                        cb()
+                    event.accept()
+                    return
+                if self.orbit and self.orbit.ball.contains(self._global(event)):
+                    self.dismiss_gesture_candidates()
+                    event.accept()
+                    return
+            elif event.button() == QtCore.Qt.MouseButton.RightButton:
+                self.dismiss_gesture_candidates()
+                event.accept()
+                return
         if event.button() == QtCore.Qt.MouseButton.LeftButton:
             clip = self._clip_at(QtCore.QPointF(event.globalPosition()))
             if clip:
@@ -597,6 +666,20 @@ class WorkbenchWindow(QtWidgets.QWidget):
             super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        if self._gesture_candidates:
+            hit = self._gesture_candidate_at(QtCore.QPointF(event.globalPosition()))
+            if hit != self._gesture_hover:
+                self._gesture_hover = hit
+                self.setCursor(
+                    QtCore.Qt.CursorShape.PointingHandCursor
+                    if hit is not None
+                    else QtCore.Qt.CursorShape.OpenHandCursor
+                )
+                self.update()
+            if hit is not None:
+                self._gesture_timer.start()
+            event.accept()
+            return
         if self._clip_press and event.buttons() & QtCore.Qt.MouseButton.LeftButton:
             key, origin = self._clip_press
             if (event.globalPosition().toPoint() - origin).manhattanLength() >= QtWidgets.QApplication.startDragDistance():
@@ -1125,6 +1208,23 @@ class WorkbenchWindow(QtWidgets.QWidget):
                         label = f"常用 · {label}"
                     self._chip(painter, child, label, values.get("axis", ""), active=i == self.hover_choice)
                 painter.setOpacity(1)
+        elif self._gesture_candidates:
+            painter.setOpacity(0.56 + 0.44 * fade)
+            for key, _label, _cb in self._gesture_candidates:
+                rect = orbit.actions.get(key)
+                if rect is not None:
+                    self._rail(painter, orbit.ball, rect, key == self._gesture_hover)
+            for key, label, _cb in self._gesture_candidates:
+                rect = orbit.actions.get(key)
+                if rect is not None:
+                    self._chip(
+                        painter,
+                        rect,
+                        label,
+                        active=(key == self._gesture_hover),
+                        muted=(key == "_gc_cancel"),
+                    )
+            painter.setOpacity(1)
         elif self._dashboard_open:
             br = self._dashboard_bridge
             cy = float(self.anchor.y())
