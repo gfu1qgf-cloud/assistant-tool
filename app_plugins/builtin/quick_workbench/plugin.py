@@ -21,6 +21,7 @@ from .gesture_config import (
     GESTURE_ACTIONS, default_gesture_settings, format_gesture_arrows,
     normalize_gesture_code, normalize_gesture_settings,
 )
+from .gesture_dialog import GestureRuleDialog
 from .ipc import (
     WorkbenchHostServer, deserialize_clip, serialize_clip,
     serialize_indicator, serialize_operations, workbench_pipe_name,
@@ -312,32 +313,39 @@ class QuickWorkbenchGestureSettings:
         layout.addLayout(form)
 
         self.table = QtWidgets.QTableWidget(0, 4, self.widget)
-        self.table.setHorizontalHeaderLabels(["启用", "手势方向 (8 方向)", "执行动作", "自定义快捷键"])
+        self.table.setHorizontalHeaderLabels(["启用", "手势方向（双击录制）", "执行动作", "自定义快捷键"])
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(3, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.cellDoubleClicked.connect(self._on_cell_double_clicked)
         self.table.setMinimumHeight(240)
         layout.addWidget(self.table, 1)
 
         btn_row = QtWidgets.QHBoxLayout()
-        add_btn = QtWidgets.QPushButton("新增规则", self.widget)
+        add_btn = QtWidgets.QPushButton("＋ 录制 / 新增手势…", self.widget)
+        edit_btn = QtWidgets.QPushButton("编辑选中…", self.widget)
         del_btn = QtWidgets.QPushButton("删除选中", self.widget)
         reset_btn = QtWidgets.QPushButton("恢复默认手势", self.widget)
-        add_btn.clicked.connect(lambda: self._append_rule_row({"gesture": "", "action": "window_toggle_topmost", "shortcut": "", "enabled": True}))
+        add_btn.clicked.connect(self._add_rule_via_dialog)
+        edit_btn.clicked.connect(self._edit_selected_row)
         del_btn.clicked.connect(self._remove_selected_row)
         reset_btn.clicked.connect(self._restore_defaults)
         btn_row.addWidget(add_btn)
+        btn_row.addWidget(edit_btn)
         btn_row.addWidget(del_btn)
         btn_row.addStretch()
         btn_row.addWidget(reset_btn)
         layout.addLayout(btn_row)
 
         note = WrappedHint(
-            "预设已对齐 WGestures 经典 8 方向默认手势（↗ 最大化、↙ 最小化、↘ 显示桌面、↑→↑ 窗口置顶、↓← 关闭窗口、→↓→ 切换窗口等）。"
-            "方向支持输入 ↑↓←→↖↗↙↘ 或 U/D/L/R/NW/NE/SW/SE（最多 4 段）；按住右键时点左键可取消。",
+            "点击「＋ 录制 / 新增手势…」或双击表格中的任意手势，即可打开手势画板直接按住左键画出手势或点选 8 方向箭头。"
+            "预设已对齐 WGestures 经典默认手势（↗ 最大化、↙ 最小化、↘ 显示桌面、↑→↑ 窗口置顶、↓← 关闭窗口、→↓→ 切换窗口等）。",
             self.widget,
         )
         note.setWordWrap(True)
@@ -360,7 +368,8 @@ class QuickWorkbenchGestureSettings:
         code = normalize_gesture_code(rule.get("gesture"))
         arrows = format_gesture_arrows(code)
         code_item = QtWidgets.QTableWidgetItem(arrows if arrows else "")
-        code_item.setToolTip("支持 8 方向：↑↓←→↖↗↙↘，或输入 U/D/L/R/NW/NE/SW/SE，如 NE=↗、URU=↑→↑")
+        code_item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        code_item.setToolTip("双击打开手势录制画板修改方向")
         self.table.setItem(row, 1, code_item)
 
         combo = QtWidgets.QComboBox(self.table)
@@ -377,6 +386,78 @@ class QuickWorkbenchGestureSettings:
         sc_edit.setEnabled(combo.currentData() == "custom_shortcut")
         combo.currentIndexChanged.connect(lambda _i, c=combo, e=sc_edit: e.setEnabled(c.currentData() == "custom_shortcut"))
         self.table.setCellWidget(row, 3, sc_edit)
+        return row
+
+    def _row_rule(self, row):
+        chk_wrap = self.table.cellWidget(row, 0)
+        chk = chk_wrap.findChild(QtWidgets.QCheckBox) if chk_wrap else None
+        item = self.table.item(row, 1)
+        combo = self.table.cellWidget(row, 2)
+        sc_edit = self.table.cellWidget(row, 3)
+        return {
+            "gesture": normalize_gesture_code(item.text() if item else ""),
+            "action": combo.currentData() if combo else "window_toggle_topmost",
+            "shortcut": sc_edit.text().strip() if sc_edit else "",
+            "enabled": bool(chk.isChecked()) if chk else True,
+        }
+
+    def _existing_codes(self, *, exclude_row=-1):
+        codes = set()
+        for r in range(self.table.rowCount()):
+            if r == exclude_row:
+                continue
+            item = self.table.item(r, 1)
+            code = normalize_gesture_code(item.text() if item else "")
+            if code:
+                codes.add(code)
+        return codes
+
+    def _add_rule_via_dialog(self):
+        dialog = GestureRuleDialog(
+            existing_codes=self._existing_codes(),
+            allow_diagonals=self.allow_diagonals.isChecked(),
+            threshold=self.threshold.value(),
+            parent=self.widget,
+        )
+        if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted and dialog.rule():
+            row = self._append_rule_row(dialog.rule())
+            self.table.selectRow(row)
+            self.table.scrollToItem(self.table.item(row, 1))
+
+    def _edit_row(self, row):
+        if row < 0 or row >= self.table.rowCount():
+            return
+        dialog = GestureRuleDialog(
+            rule=self._row_rule(row),
+            existing_codes=self._existing_codes(exclude_row=row),
+            allow_diagonals=self.allow_diagonals.isChecked(),
+            threshold=self.threshold.value(),
+            parent=self.widget,
+        )
+        if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted and dialog.rule():
+            updated = dialog.rule()
+            chk_wrap = self.table.cellWidget(row, 0)
+            chk = chk_wrap.findChild(QtWidgets.QCheckBox) if chk_wrap else None
+            if chk is not None:
+                chk.setChecked(updated["enabled"])
+            item = self.table.item(row, 1)
+            if item is not None:
+                item.setText(format_gesture_arrows(updated["gesture"]))
+            combo = self.table.cellWidget(row, 2)
+            if combo is not None:
+                idx = combo.findData(updated["action"])
+                if idx >= 0:
+                    combo.setCurrentIndex(idx)
+            sc_edit = self.table.cellWidget(row, 3)
+            if sc_edit is not None:
+                sc_edit.setText(updated["shortcut"])
+                sc_edit.setEnabled(updated["action"] == "custom_shortcut")
+
+    def _edit_selected_row(self):
+        self._edit_row(self.table.currentRow())
+
+    def _on_cell_double_clicked(self, row, _column):
+        self._edit_row(row)
 
     def _remove_selected_row(self):
         row = self.table.currentRow()
