@@ -289,7 +289,7 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         self.setupNotificationTray()
         self.plugin_host = PluginHost(self)
         from app_paths import APP_ROOT
-        self.background_task_history_path = DATA_ROOT / 'logs' / 'background_tasks.json'
+        self.background_task_history_path = DATA_ROOT / 'logs' / 'background_tasks.sqlite3'
         self.background_tasks = self.plugin_host.background_tasks
         self._background_exit_pending = False
         self.background_tasks.idle.connect(self.onBackgroundTasksIdle)

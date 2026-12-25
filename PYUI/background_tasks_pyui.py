@@ -9,7 +9,7 @@ from PYUI.wrapped_hint import WrappedHint
 from model.BackgroundTasks import ACTIVE, TERMINAL
 
 
-STATUS_TEXT = {"queued": "等待", "running": "运行中", "canceling": "取消中",
+STATUS_TEXT = {"queued": "等待", "paused": "已暂停", "running": "运行中", "canceling": "取消中",
                "succeeded": "完成", "failed": "失败", "canceled": "已取消", "interrupted": "上次未完成"}
 
 
@@ -38,15 +38,17 @@ class _TaskCard(QtWidgets.QFrame):
         actions = QtWidgets.QHBoxLayout()
         self.progress = QtWidgets.QProgressBar(self)
         actions.addWidget(self.progress, 1)
+        self.pause_button = QtWidgets.QPushButton("暂停", self)
         self.cancel_button = QtWidgets.QPushButton("取消", self)
         self.retry_button = QtWidgets.QPushButton("重试", self)
         self.result_button = QtWidgets.QPushButton("结果", self)
         self.detail_button = QtWidgets.QPushButton("详情", self)
         self.delete_button = QtWidgets.QPushButton("删除", self)
         self.delete_button.setToolTip("删除此任务卡片和历史记录，不删除成品或源文件；删除后不能在这里重试。")
-        for button in (self.cancel_button, self.retry_button, self.result_button, self.detail_button, self.delete_button):
+        for button in (self.pause_button, self.cancel_button, self.retry_button, self.result_button, self.detail_button, self.delete_button):
             actions.addWidget(button)
         layout.addLayout(actions)
+        self.pause_button.clicked.connect(self.toggle_pause)
         self.cancel_button.clicked.connect(lambda: manager.cancel(task_id))
         self.retry_button.clicked.connect(self.retry_task)
         self.result_button.clicked.connect(self.open_result)
@@ -59,13 +61,15 @@ class _TaskCard(QtWidgets.QFrame):
         self.title.setText(self.title.fontMetrics().elidedText(full_title, QtCore.Qt.ElideRight, max(80, self.title.width())))
         self.state.setText(STATUS_TEXT.get(row["status"], row["status"]))
         self.state.setStyleSheet("color:#D93025;font-weight:bold;" if row["status"] in {"failed", "interrupted"} else "")
-        stage = self.manager.waiting_reason(row["id"]) if row["status"] == "queued" else row["error"] or row["stage"]
+        stage = self.manager.waiting_reason(row["id"]) if row["status"] in {"queued", "paused"} else row["error"] or row["stage"]
         self.stage.setToolTip(stage)
         self.stage.setText(self.stage.fontMetrics().elidedText(stage, QtCore.Qt.ElideRight, max(80, self.width() - 25)))
         busy = row["status"] in {"running", "canceling"} and row["percent"] is None
         self.progress.setRange(0, 0 if busy else 100)
         if not busy:
             self.progress.setValue(int(row["percent"] or 0))
+        self.pause_button.setVisible(row["status"] in {"queued", "paused"})
+        self.pause_button.setText("恢复" if row["status"] == "paused" else "暂停")
         self.cancel_button.setVisible(row["status"] in ACTIVE)
         self.cancel_button.setEnabled(row["status"] != "canceling")
         self.retry_button.setVisible(self.manager.can_retry(row["id"]))
@@ -108,6 +112,13 @@ class _TaskCard(QtWidgets.QFrame):
         else:
             self.view.show_message("结果已移动", "结果文件已被移动或删除，请到原任务目录核对。")
 
+    def toggle_pause(self):
+        row = self.manager.get(self.task_id)
+        if row["status"] == "paused":
+            self.manager.resume(self.task_id)
+        elif row["status"] == "queued":
+            self.manager.pause(self.task_id)
+
     def retry_task(self):
         try:
             self.manager.retry(self.task_id)
@@ -116,9 +127,10 @@ class _TaskCard(QtWidgets.QFrame):
 
     def show_details(self):
         row = self.manager.get(self.task_id)
+        ckpt_line = "\n断点续跑：已保存进度断点，重试时自动接着跑" if row.get("checkpoint") is not None else ""
         text = (f"{row['title']}\n插件：{row['owner']}\n状态：{STATUS_TEXT.get(row['status'], row['status'])}\n"
                     f"提交：{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(row['created_at']))}\n"
-                    f"执行方式：{'独占' if row['execution'] == 'exclusive' else '并发（遵循资源锁）'}\n{row['error'] or row['stage']}")
+                    f"执行方式：{'独占' if row['execution'] == 'exclusive' else '并发（遵循资源锁）'}{ckpt_line}\n{row['error'] or row['stage']}")
         self.view.show_message("后台任务详情", text,
             details=row.get("traceback") or "\n".join(row.get("paths", [])) or "没有更多信息。")
 
@@ -135,6 +147,10 @@ class BackgroundTasksWidget(QtWidgets.QWidget):
         toolbar = QtWidgets.QHBoxLayout()
         self.summary = QtWidgets.QLabel(self)
         toolbar.addWidget(self.summary, 1)
+        self.queue_pause_button = QtWidgets.QPushButton("暂停队列", self)
+        self.queue_pause_button.setToolTip("暂停派发新的排队任务，当前正在运行的任务会安全完成。")
+        self.queue_pause_button.clicked.connect(self.toggle_queue_pause)
+        toolbar.addWidget(self.queue_pause_button)
         self.show_completed = QtWidgets.QCheckBox("显示近期完成", self)
         self.show_completed.setToolTip(
             "本地保存最近七天、最多300条任务记录。搜索和“已结束”可找到自动隐藏的完成记录。"
@@ -347,6 +363,12 @@ class BackgroundTasksWidget(QtWidgets.QWidget):
         except OSError as error:
             QtWidgets.QMessageBox.warning(self, "清理失败", str(error))
 
+    def toggle_queue_pause(self):
+        if self.manager.is_queue_paused():
+            self.manager.resume_queue()
+        else:
+            self.manager.pause_queue()
+
     def refresh(self):
         rows = self.manager.records()
         now = time.time()
@@ -358,7 +380,7 @@ class BackgroundTasksWidget(QtWidgets.QWidget):
             "active": ACTIVE, "errors": {"failed", "interrupted"}, "finished": TERMINAL,
         }.get(scope)
         shown, removable = [], []
-        running = queued = failed = pending = 0
+        running = queued = paused = failed = pending = 0
         self._next_hide_at = None
         for row in rows:
             status, task_id = row["status"], row["id"]
@@ -366,6 +388,7 @@ class BackgroundTasksWidget(QtWidgets.QWidget):
             needs_review = bool(handle and handle.has_pending_result())
             running += status in {"running", "canceling"}
             queued += status == "queued"
+            paused += status == "paused"
             failed += status in {"failed", "interrupted"}
             pending += needs_review
             if status in TERMINAL and self.manager.can_remove(task_id):
@@ -396,7 +419,12 @@ class BackgroundTasksWidget(QtWidgets.QWidget):
                 card.deleteLater()
         self.clear_failed_action.setEnabled(any(status in {"failed", "interrupted"} for status in removable))
         self.clear_finished_action.setEnabled(bool(removable))
-        self.summary.setText(f"运行 {running} · 等待 {queued} · 失败/未完成 {failed}"
+        queue_paused = self.manager.is_queue_paused()
+        self.queue_pause_button.setText("恢复队列" if queue_paused else "暂停队列")
+        self.summary.setText(f"运行 {running} · 等待 {queued}"
+                             + (f" · 暂停 {paused}" if paused else "")
+                             + f" · 失败/未完成 {failed}"
+                             + ("（队列已暂停）" if queue_paused else "")
                              + (f" · 待核对 {pending}" if pending else "")
                              + (f" · 匹配 {len(shown)} 条" if filtering else ""))
         self.limits_label.setText(f'并发上限：总{self.manager.max_parallel}／媒体{self.manager.kind_limits.get("media",1)}／联网{self.manager.kind_limits.get("network",1)}；资源锁仍有效')
