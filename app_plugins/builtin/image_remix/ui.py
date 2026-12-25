@@ -7,7 +7,7 @@ from qt_compat import QtCore, QtGui, QtWidgets
 from PYUI.wrapped_hint import WrappedHint
 from .prompts import DEFAULT_REWRITE_MODEL, MODELS, RETIRED_REWRITE_MODELS, SIZES, innovation_note, validate_spec
 from .store import Store, summary
-from .skill_rules import SKILL_ID, SKILL_TITLE, load_snapshot
+from .skill_rules import SKILL_CHOICES, SKILL_ID, load_snapshot, skill_note, skill_title
 from .reference_inputs import recent_reference_items
 from .completion import completion_target, completion_targets
 from .safety_repair import moderation_blocked, active as repair_active
@@ -109,15 +109,17 @@ class RemixDialog(QtWidgets.QDialog):
         fields.addRow('', self.auto_safety_repair)
         self.prompt_skill = QtWidgets.QComboBox(left)
         self.prompt_skill.addItem('不使用SKILL · 通用创新', 'none')
-        self.prompt_skill.addItem(SKILL_TITLE, SKILL_ID); self.prompt_skill.setCurrentIndex(1)
+        for sid, stitle in SKILL_CHOICES:
+            self.prompt_skill.addItem(stitle, sid)
+        self.prompt_skill.setCurrentIndex(1)
         skill_row=QtWidgets.QWidget(left); skill_bar=QtWidgets.QHBoxLayout(skill_row); skill_bar.setContentsMargins(0,0,0,0)
         view_skill=QtWidgets.QPushButton('查看规则',left); view_skill.clicked.connect(self.view_skill)
         skill_bar.addWidget(self.prompt_skill,1);skill_bar.addWidget(view_skill)
         fields.addRow('提示词SKILL',skill_row)
-        self.skill_note=WrappedHint('文字为主，图片可选；SKILL规范文字创新，点击生成后才继续生图。',left)
+        self.skill_note=WrappedHint(skill_note(SKILL_ID),left)
         self.skill_note.setWordWrap(True);fields.addRow('',self.skill_note)
         self.reference_mode=QtWidgets.QComboBox(left)
-        self.reference_mode.addItem('整图参考 · 理解构图、动作和服装','scene')
+        self.reference_mode.addItem('整图参考 · 理解画风、构图、动作和服装','scene')
         self.reference_mode.addItem('仅人物形象 · 场景和动作可创新','identity')
         fields.addRow('有图时的用途',self.reference_mode)
         self.prompt_skill.currentIndexChanged.connect(self.update_skill)
@@ -516,17 +518,21 @@ class RemixDialog(QtWidgets.QDialog):
         self.innovation_hint.setText(note)
 
     def update_skill(self, *_args):
-        enabled=self.prompt_skill.currentData()!='none'
+        current=self.prompt_skill.currentData()
+        enabled=current!='none'
         self.reference_mode.setEnabled(enabled)
+        if enabled:
+            self.skill_note.setText(skill_note(current))
         self.skill_note.setVisible(enabled)
         self.update_innovation()
 
     def view_skill(self):
         try:
-            snapshot=load_snapshot(self.prompt_skill.currentData())
+            current=self.prompt_skill.currentData()
+            snapshot=load_snapshot(current)
             if snapshot is None:
                 self.status.setText('当前不使用SKILL，按通用创新规则处理。');return
-            dialog=QtWidgets.QDialog(self);dialog.setWindowTitle(SKILL_TITLE+' · 文字创新规则');dialog.resize(780,650)
+            dialog=QtWidgets.QDialog(self);dialog.setWindowTitle(skill_title(current)+' · 文字创新规则');dialog.resize(780,650)
             layout=QtWidgets.QVBoxLayout(dialog);text=QtWidgets.QPlainTextEdit(dialog);text.setReadOnly(True)
             text.setPlainText('\n\n'.join('--- '+name+' ---\n'+body for name,body in snapshot['documents'].items()))
             layout.addWidget(text);dialog.exec()
@@ -723,7 +729,7 @@ class RemixDialog(QtWidgets.QDialog):
             answer = QtWidgets.QMessageBox.question(self, '提交付费图片批次',
                 overview + f'创新程度 {spec["innovation"]}，{self.quality.currentText()}质量。\n'
                 f'模型：{spec["model"]}\n{reference_summary}\n' +
-                ('SKILL：'+SKILL_TITLE+'；有图时文字模型也会读取缩略图，产生图片输入费用。\n' if spec['prompt_skill']!='none' else '') +
+                ('SKILL：'+skill_title(spec['prompt_skill'])+'；有图时文字模型也会读取缩略图，产生图片输入费用。\n' if spec['prompt_skill']!='none' else '') +
                 f'先用 {spec["rewrite_model"]} 创新提示词（另有文字费用），完成并校验后才生图。\n' +
                 ('已启用审核失败自动合规修正：每张最多一次，产生额外文字和生图费用；不保证审核通过。\n' if spec['auto_safety_repair'] else '') +
                 ('即时生成：使用普通API标准价格，不享受Batch折扣。逐张提交，按实际用量计费。确认提交？'

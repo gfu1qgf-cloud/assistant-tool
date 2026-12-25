@@ -7,6 +7,7 @@ RETIRED_REWRITE_MODELS = {'gpt-5-mini', 'gpt-5-mini-2025-08-07'}
 SIZES = ('1024x1536', '1024x1024', '1536x1024', '864x1536', '1536x864')
 SCENE_TIME_RULE = (
     '用户明确指定的时段是画面约束，优先于创新程度、参考图时段和风格示例。'
+    '用户未改写时段且提供了整图参考时，应保留参考图原本的时段（白天／晨昏／夜晚），不得将夜景参考图改成白天或日光。'
     '夜景可以明亮清晰，优先使用符合原场景的月光、灯火或柔和补光照亮主体，'
     '以深色夜空、夜间窗外或较暗远景维持夜晚的环境特征。'
     '用户要求明亮时，调整布光和曝光，保持原定时段。'
@@ -67,8 +68,8 @@ def validate_spec(value):
     if not isinstance(references, list) or len(references) > 4 or any(not isinstance(p, str) for p in references):
         raise ValueError('人物参考图最多4张，请选择本地图片。')
     spec.update(prompt=prompt, references=references)
-    from .skill_rules import SKILL_ID
-    if spec.get('prompt_skill', 'none') not in ('none', SKILL_ID):
+    from .skill_rules import SKILL_IDS
+    if spec.get('prompt_skill', 'none') not in ('none', *SKILL_IDS):
         raise ValueError('请选择有效的图片提示词SKILL。')
     if spec.get('reference_mode', 'identity') not in ('identity', 'scene'):
         raise ValueError('参考图用途格式不正确。')
