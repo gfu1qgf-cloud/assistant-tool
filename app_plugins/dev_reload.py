@@ -43,8 +43,32 @@ _PILOTS = {
 }
 
 
+# Plugins that own Win32 global hotkeys, external companion subprocesses/IPC,
+# or permanent background polling threads must restart with the main app.
+_UNSAFE_GENERIC_PLUGINS = frozenset({"quick_workbench", "inventory", "sheet_monitor"})
+
+
 def _has_embedded_host_widgets(host, plugin_id):
     return any(owner == plugin_id for entries in (host._main_widgets, host._tab_pages) for owner, _ in entries.values())
+
+
+def _has_checkable_commands(host, plugin_id):
+    return any(owner == plugin_id and getattr(cmd, "checkable", False) for owner, cmd in host._commands.values())
+
+
+def _has_open_settings_page(host, plugin_id):
+    for owner, _full_id, controller in getattr(host, "_settings_controllers", ()):
+        if owner != plugin_id:
+            continue
+        widget = getattr(controller, "widget", controller)
+        if isinstance(widget, QtWidgets.QWidget):
+            try:
+                top = widget.window()
+                if widget.isVisible() or (top is not None and top.isVisible()):
+                    return True
+            except RuntimeError:
+                continue
+    return False
 
 
 def _resolve_spec(host, plugin_id):
@@ -95,6 +119,10 @@ def unsupported_reason(host, plugin_id):
         return "该插件暂未接入安全重载，请使用重启生效。"
     if _has_embedded_host_widgets(host, plugin_id):
         return "该插件在主窗口嵌入了常驻面板／标签页，需重启主程序生效。"
+    if spec.generic and plugin_id in _UNSAFE_GENERIC_PLUGINS:
+        return "该插件包含全局快捷键、常驻子进程或持续后台监听，需重启主程序生效。"
+    if _has_checkable_commands(host, plugin_id):
+        return "该插件包含状态勾选菜单项，需重启主程序生效。"
     return ""
 
 
@@ -201,11 +229,19 @@ class _StagedPluginHost:
     register_command = PluginHost.register_command
     register_settings_page = PluginHost.register_settings_page
 
-    def __init__(self):
+    def __init__(self, live_host=None):
         self._commands = {}
         self._settings_pages = {}
         self.node_registry = NodeRegistry()
         self.google_authorizations = GoogleAuthorizationRegistry(lambda _owner: True)
+        if live_host is not None:
+            self.main_window = live_host.main_window
+            self.data_storage = getattr(live_host, "data_storage", None)
+            self.resource_storage = getattr(live_host, "resource_storage", None)
+            self.api_version = getattr(live_host, "api_version", 1)
+
+    def update_command(self, *_args, **_kwargs):
+        return None
 
 
 def _menu_shape(entries):
@@ -213,15 +249,54 @@ def _menu_shape(entries):
             for key, (_, command) in entries.items()}
 
 
+def _iter_owned_objects(old):
+    try:
+        values = list(vars(old).values())
+    except TypeError:
+        return
+    for obj in values:
+        if obj is None:
+            continue
+        yield obj
+        if isinstance(obj, (list, tuple, set)):
+            for item in obj:
+                if item is not None:
+                    yield item
+        elif isinstance(obj, dict):
+            for item in obj.values():
+                if item is not None:
+                    yield item
+
+
 def _default_can_reload(old):
-    for attr in ("dialog", "_dialog", "window", "_window", "widget", "_widget"):
-        obj = getattr(old, attr, None)
-        if isinstance(obj, QtWidgets.QWidget) and obj.isVisible():
-            return False, "请先关闭该插件窗口后再重载。"
-    for attr in ("worker", "_worker", "thread", "_thread"):
-        obj = getattr(old, attr, None)
-        if isinstance(obj, QtCore.QThread) and obj.isRunning():
-            return False, "该插件仍有后台线程运行中，请等待结束后再重载。"
+    for obj in _iter_owned_objects(old):
+        if isinstance(obj, QtWidgets.QWidget):
+            try:
+                if obj.isVisible():
+                    return False, "请先关闭该插件的所有窗口后再重载。"
+                child_windows = getattr(obj, "child_chat_windows", None)
+                if callable(child_windows):
+                    for child in child_windows():
+                        if isinstance(child, QtWidgets.QWidget) and child.isVisible():
+                            return False, "请先关闭该插件的所有子窗口后再重载。"
+            except RuntimeError:
+                continue
+        elif isinstance(obj, QtCore.QThread):
+            try:
+                if obj.isRunning():
+                    return False, "该插件仍有后台线程运行中，请等待结束后再重载。"
+            except RuntimeError:
+                continue
+    bg_handles = getattr(old, "_background_handles", None)
+    if bg_handles:
+        return False, "该插件仍有未结束的后台任务，请等待完成后再重载。"
+    active_handles = getattr(old, "_active_handles", None)
+    if callable(active_handles):
+        try:
+            if active_handles():
+                return False, "该插件仍有未结束的后台任务，请等待完成后再重载。"
+        except Exception:
+            pass
     return True, ""
 
 
@@ -237,6 +312,8 @@ def _ensure_ready(host, plugin_id, old, spec):
             raise RuntimeError("有渲染或节点工作流可能正在使用此插件的节点，请等后台任务结束。没有取消任务。")
     if _has_embedded_host_widgets(host, plugin_id):
         raise RuntimeError("该插件在主窗口嵌入了常驻面板／标签页，需重启主程序生效。")
+    if _has_open_settings_page(host, plugin_id):
+        raise RuntimeError("请先关闭设置窗口后再重载该插件。")
     if not spec.generic and (
         any(owner == plugin_id for owner, _ in host._settings_pages.values())
         or not spec.nodes and (plugin_id in host.node_registry.owners.values()
@@ -288,10 +365,14 @@ def _retire(old):
     result = stop() if callable(stop) else None
     if result is False:
         return False
-    for attr in ("dialog", "_dialog", "window", "_window"):
-        obj = getattr(old, attr, None)
+    try:
+        items = list(vars(old).items())
+    except TypeError:
+        items = []
+    for attr, obj in items:
         if isinstance(obj, QtWidgets.QWidget):
             try:
+                obj.close()
                 obj.deleteLater()
             except Exception:
                 pass
@@ -299,6 +380,11 @@ def _retire(old):
                 setattr(old, attr, None)
             except Exception:
                 pass
+    if isinstance(old, QtCore.QObject):
+        try:
+            old.deleteLater()
+        except Exception:
+            pass
     return result
 
 
@@ -357,7 +443,7 @@ def reload_plugin(host, plugin_id):
                 or (not spec.generic and not callable(getattr(new, "can_reload", None)))
                 or (not spec.generic and spec.nodes and not callable(getattr(new, "stop_for_reload", None)))):
             raise ValueError("新代码的插件 ID、接口版本或重载约定不匹配。")
-        staged = _StagedPluginHost()
+        staged = _StagedPluginHost(host if spec.generic else None)
         context = PluginContext(staged, plugin_id)
         new.register(context)
         old_commands = {key: row for key, row in host._commands.items() if row[0] == plugin_id}
@@ -366,7 +452,7 @@ def reload_plugin(host, plugin_id):
         if any(command.checkable or not callable(command.callback) for _, command in staged._commands.values()):
             raise ValueError("当前重载只支持普通菜单命令。")
         updates = _node_updates(host.node_registry, staged.node_registry, plugin_id, spec)
-        if getattr(new, "start", None) is not None and new.start() is False:
+        if not spec.generic and getattr(new, "start", None) is not None and new.start() is False:
             raise RuntimeError("新版本拒绝启动。")
         _ensure_ready(host, plugin_id, old, spec)
 
@@ -377,18 +463,30 @@ def reload_plugin(host, plugin_id):
             for action in (host._main_actions.get(key), host._tool_actions.get(key)):
                 if action is not None:
                     actions.append((action, command, action.text(), action.toolTip()))
+        old_retired = False
         try:
             for action, command, _, _ in actions:
                 action.setText(command.title)
                 action.setToolTip(command.tooltip)
             if _retire(old) is False:
                 raise RuntimeError("旧版本未能安全停止，未切换插件。")
+            old_retired = True
+            context._host = host
+            if spec.generic and getattr(new, "start", None) is not None and new.start() is False:
+                raise RuntimeError("新版本拒绝启动。")
         except (Exception, SystemExit):
+            context._host = staged
             for action, _, text, tip in actions:
                 action.setText(text)
                 action.setToolTip(tip)
+            if old_retired:
+                old_start = getattr(old, "start", None)
+                if callable(old_start):
+                    try:
+                        old_start()
+                    except Exception:
+                        pass
             raise
-        context._host = host
         host._commands.update(staged._commands)
         if spec.generic:
             for key in [k for k, (owner, _) in host._settings_pages.items() if owner == plugin_id]:
