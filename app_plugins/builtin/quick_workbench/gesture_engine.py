@@ -471,23 +471,84 @@ def execute_gesture_action(action_id, *, hwnd=0, shortcut="", workbench=None):
     return ""
 
 
-class GestureTracker:
-    """Lightweight 4-direction stroke recognizer with jitter filtering."""
+_DIAGONAL_NEIGHBORS = {
+    "↗": frozenset({"↑", "→"}),
+    "↘": frozenset({"↓", "→"}),
+    "↙": frozenset({"↓", "←"}),
+    "↖": frozenset({"↑", "←"}),
+}
 
-    def __init__(self, start_x, start_y, *, threshold=16, segment_step=24, max_segments=4):
+
+def _classify_direction(dx, dy, *, allow_diagonals=True):
+    """Classify a movement vector into 8 directions (↑↓←→↖↗↙↘) or 4 cardinal directions.
+
+    Gives cardinal axes slightly wider sectors (±27°) than diagonals (±18°) so straight
+    strokes feel forgiving while intentional 45° diagonals (↗ ↙ ↘ ↖) register cleanly.
+    """
+    angle = math.degrees(math.atan2(dy, dx))  # -180..180, +x right, +y down
+    if not allow_diagonals:
+        if -45 <= angle < 45:
+            return "→"
+        if 45 <= angle < 135:
+            return "↓"
+        if -135 <= angle < -45:
+            return "↑"
+        return "←"
+
+    if -27 <= angle <= 27:
+        return "→"
+    if 27 < angle < 63:
+        return "↘"
+    if 63 <= angle <= 117:
+        return "↓"
+    if 117 < angle < 153:
+        return "↙"
+    if angle >= 153 or angle <= -153:
+        return "←"
+    if -153 < angle < -117:
+        return "↖"
+    if -117 <= angle <= -63:
+        return "↑"
+    return "↗"
+
+
+class GestureTracker:
+    """WGestures-style 8-direction stroke recognizer with corner-diagonal smoothing."""
+
+    def __init__(self, start_x, start_y, *, threshold=16, segment_step=28, max_segments=4, allow_diagonals=True):
         self.start_x = int(start_x)
         self.start_y = int(start_y)
         self.anchor_x = self.start_x
         self.anchor_y = self.start_y
         self.threshold = max(10, int(threshold))
-        self.segment_step = max(self.threshold + 6, int(segment_step))
+        self.segment_step = max(self.threshold + 10, int(segment_step))
         self.max_segments = max_segments
+        self.allow_diagonals = bool(allow_diagonals)
         self.activated = False
         self.directions = []
 
     @property
     def code(self):
         return "".join(self.directions)
+
+    def _append_direction(self, direction):
+        if self.directions and self.directions[-1] == direction:
+            return False
+        # Collapse accidental transitional diagonal between two orthogonal cardinals
+        # (e.g. ↑ → ↑ turning smoothly through ↗ stays ↑ → ↑, while standalone ↗ stays ↗)
+        if (
+            len(self.directions) >= 2
+            and self.directions[-1] in _DIAGONAL_NEIGHBORS
+            and direction not in _DIAGONAL_NEIGHBORS
+        ):
+            neighbors = _DIAGONAL_NEIGHBORS[self.directions[-1]]
+            if self.directions[-2] in neighbors and direction in neighbors and self.directions[-2] != direction:
+                self.directions[-1] = direction
+                return True
+        if len(self.directions) < self.max_segments:
+            self.directions.append(direction)
+            return True
+        return False
 
     def feed(self, x, y):
         x = int(x)
@@ -501,22 +562,13 @@ class GestureTracker:
 
         dx = x - self.anchor_x
         dy = y - self.anchor_y
-        dist = math.hypot(dx, dy)
-        if dist < self.segment_step:
+        if math.hypot(dx, dy) < self.segment_step:
             return True, False
 
-        if abs(dx) >= abs(dy):
-            direction = "R" if dx > 0 else "L"
-        else:
-            direction = "D" if dy > 0 else "U"
-
+        direction = _classify_direction(dx, dy, allow_diagonals=self.allow_diagonals)
         self.anchor_x = x
         self.anchor_y = y
-        changed = False
-        if not self.directions or self.directions[-1] != direction:
-            if len(self.directions) < self.max_segments:
-                self.directions.append(direction)
-                changed = True
+        changed = self._append_direction(direction)
         return True, changed
 
 
@@ -534,6 +586,7 @@ class MouseGestureHook(QtCore.QObject):
         self._lock = threading.Lock()
         self._enabled = True
         self._paused = False
+        self._allow_diagonals = True
         self._threshold = 16
         self._excluded = frozenset()
 
@@ -548,10 +601,11 @@ class MouseGestureHook(QtCore.QObject):
         self._tracker = None
         self._target_hwnd = 0
 
-    def configure(self, *, enabled, paused, threshold, excluded_apps):
+    def configure(self, *, enabled, paused, allow_diagonals, threshold, excluded_apps):
         with self._lock:
             self._enabled = bool(enabled)
             self._paused = bool(paused)
+            self._allow_diagonals = bool(allow_diagonals)
             self._threshold = max(10, min(60, int(threshold)))
             self._excluded = frozenset(str(app).casefold() for app in excluded_apps if app)
 
@@ -611,6 +665,7 @@ class MouseGestureHook(QtCore.QObject):
         if w_param == WM_RBUTTONDOWN:
             with self._lock:
                 active = self._enabled and not self._paused
+                allow_diagonals = self._allow_diagonals
                 threshold = self._threshold
                 excluded = self._excluded
             if not active:
@@ -628,7 +683,7 @@ class MouseGestureHook(QtCore.QObject):
 
             self._tracking = True
             self._target_hwnd = hwnd
-            self._tracker = GestureTracker(x, y, threshold=threshold)
+            self._tracker = GestureTracker(x, y, threshold=threshold, allow_diagonals=allow_diagonals)
             return 1  # Hold right-down until we know whether it's a click or a gesture
 
         if self._tracking:
@@ -860,6 +915,7 @@ class MouseGestureController(QtCore.QObject):
         self._hook.configure(
             enabled=self._settings["enabled"],
             paused=self._paused,
+            allow_diagonals=self._settings["allow_diagonals"],
             threshold=self._settings["threshold"],
             excluded_apps=self._settings["excluded_apps"],
         )

@@ -290,9 +290,11 @@ class QuickWorkbenchGestureSettings:
 
         top_row = QtWidgets.QHBoxLayout()
         self.enabled = QtWidgets.QCheckBox("启用全局鼠标手势（按住右键滑动触发）", self.widget)
+        self.allow_diagonals = QtWidgets.QCheckBox("启用斜向手势 (↖ ↗ ↙ ↘)", self.widget)
         self.show_trail = QtWidgets.QCheckBox("显示轨迹线", self.widget)
         self.show_label = QtWidgets.QCheckBox("显示动作浮层提示", self.widget)
         top_row.addWidget(self.enabled)
+        top_row.addWidget(self.allow_diagonals)
         top_row.addWidget(self.show_trail)
         top_row.addWidget(self.show_label)
         top_row.addStretch()
@@ -310,7 +312,7 @@ class QuickWorkbenchGestureSettings:
         layout.addLayout(form)
 
         self.table = QtWidgets.QTableWidget(0, 4, self.widget)
-        self.table.setHorizontalHeaderLabels(["启用", "手势方向 (U/D/L/R)", "执行动作", "自定义快捷键"])
+        self.table.setHorizontalHeaderLabels(["启用", "手势方向 (8 方向)", "执行动作", "自定义快捷键"])
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
@@ -334,8 +336,8 @@ class QuickWorkbenchGestureSettings:
         layout.addLayout(btn_row)
 
         note = WrappedHint(
-            "手势在独立悬浮球进程内纯本地运行（不联网、不注入第三方模块）。主程序关闭或离线时手势仍按最后同步的规则继续生效；"
-            "也可在悬浮球右键菜单中一键暂停或恢复。方向支持输入 U/D/L/R 或 ↑↓←→（最多 4 段），按住右键时点左键可取消。",
+            "预设已对齐 WGestures 经典 8 方向默认手势（↗ 最大化、↙ 最小化、↘ 显示桌面、↑→↑ 窗口置顶、↓← 关闭窗口、→↓→ 切换窗口等）。"
+            "方向支持输入 ↑↓←→↖↗↙↘ 或 U/D/L/R/NW/NE/SW/SE（最多 4 段）；按住右键时点左键可取消。",
             self.widget,
         )
         note.setWordWrap(True)
@@ -358,7 +360,7 @@ class QuickWorkbenchGestureSettings:
         code = normalize_gesture_code(rule.get("gesture"))
         arrows = format_gesture_arrows(code)
         code_item = QtWidgets.QTableWidgetItem(arrows if arrows else "")
-        code_item.setToolTip("可输入 U/D/L/R 或 ↑↓←→，如 UD 表示 ↑ ↓")
+        code_item.setToolTip("支持 8 方向：↑↓←→↖↗↙↘，或输入 U/D/L/R/NW/NE/SW/SE，如 NE=↗、URU=↑→↑")
         self.table.setItem(row, 1, code_item)
 
         combo = QtWidgets.QComboBox(self.table)
@@ -386,6 +388,7 @@ class QuickWorkbenchGestureSettings:
 
     def _populate(self, mg):
         self.enabled.setChecked(mg["enabled"])
+        self.allow_diagonals.setChecked(mg["allow_diagonals"])
         self.show_trail.setChecked(mg["show_trail"])
         self.show_label.setChecked(mg["show_label"])
         self.threshold.setValue(mg["threshold"])
@@ -434,6 +437,7 @@ class QuickWorkbenchGestureSettings:
         entry = dict(config.get(CONFIG_KEY)) if isinstance(config.get(CONFIG_KEY), dict) else {}
         entry["mouse_gestures"] = normalize_gesture_settings({
             "enabled": self.enabled.isChecked(),
+            "allow_diagonals": self.allow_diagonals.isChecked(),
             "threshold": self.threshold.value(),
             "show_trail": self.show_trail.isChecked(),
             "show_label": self.show_label.isChecked(),

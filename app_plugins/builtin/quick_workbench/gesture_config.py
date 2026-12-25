@@ -1,7 +1,25 @@
-"""Configuration schema, presets, and action catalog for global mouse gestures."""
+"""Configuration schema, WGestures-compatible 8-direction presets, and action catalog."""
 
-ARROW_MAP = {"U": "↑", "D": "↓", "L": "←", "R": "→"}
-VALID_DIRECTIONS = frozenset(ARROW_MAP)
+VALID_ARROWS = frozenset({"↑", "↓", "←", "→", "↖", "↗", "↙", "↘"})
+
+# Multi-character aliases (checked before single-letter U/D/L/R)
+_MULTI_ALIASES = (
+    ("NW", "↖"),
+    ("NE", "↗"),
+    ("SW", "↙"),
+    ("SE", "↘"),
+)
+
+_SINGLE_ALIASES = {
+    "U": "↑",
+    "D": "↓",
+    "L": "←",
+    "R": "→",
+    "7": "↖",
+    "9": "↗",
+    "1": "↙",
+    "3": "↘",
+}
 
 # (action_id, display_name, category)
 GESTURE_ACTIONS = (
@@ -54,38 +72,37 @@ DEFAULT_EXCLUDED_APPS = (
     "Blender.exe",
 )
 
+# Authentic WGestures default gesture bindings (8-direction including diagonals)
 DEFAULT_GESTURE_RULES = (
-    {"gesture": "UD", "action": "window_toggle_topmost", "shortcut": "", "enabled": True},
-    {"gesture": "RU", "action": "window_maximize_restore", "shortcut": "", "enabled": True},
-    {"gesture": "RD", "action": "window_minimize", "shortcut": "", "enabled": True},
-    {"gesture": "LR", "action": "window_close", "shortcut": "", "enabled": True},
-    {"gesture": "DU", "action": "window_opacity_toggle", "shortcut": "", "enabled": True},
-    {"gesture": "LD", "action": "window_switch_prev", "shortcut": "", "enabled": True},
-    {"gesture": "LU", "action": "window_show_desktop", "shortcut": "", "enabled": True},
-    {"gesture": "L", "action": "browser_back", "shortcut": "", "enabled": True},
-    {"gesture": "R", "action": "browser_forward", "shortcut": "", "enabled": True},
-    {"gesture": "DR", "action": "tab_close", "shortcut": "", "enabled": True},
-    {"gesture": "DL", "action": "tab_reopen", "shortcut": "", "enabled": True},
-    {"gesture": "UL", "action": "tab_prev", "shortcut": "", "enabled": True},
-    {"gesture": "UR", "action": "tab_next", "shortcut": "", "enabled": True},
-    {"gesture": "U", "action": "edit_copy", "shortcut": "", "enabled": True},
-    {"gesture": "D", "action": "edit_paste", "shortcut": "", "enabled": True},
+    {"gesture": "↗", "action": "window_maximize_restore", "shortcut": "", "enabled": True},
+    {"gesture": "↙", "action": "window_minimize", "shortcut": "", "enabled": True},
+    {"gesture": "↘", "action": "window_show_desktop", "shortcut": "", "enabled": True},
+    {"gesture": "↖", "action": "window_opacity_toggle", "shortcut": "", "enabled": True},
+    {"gesture": "↑→↑", "action": "window_toggle_topmost", "shortcut": "", "enabled": True},
+    {"gesture": "↓←", "action": "window_close", "shortcut": "", "enabled": True},
+    {"gesture": "→↓→", "action": "window_switch_prev", "shortcut": "", "enabled": True},
+    {"gesture": "↑", "action": "edit_copy", "shortcut": "", "enabled": True},
+    {"gesture": "↓", "action": "edit_paste", "shortcut": "", "enabled": True},
+    {"gesture": "←", "action": "browser_back", "shortcut": "", "enabled": True},
+    {"gesture": "→", "action": "browser_forward", "shortcut": "", "enabled": True},
+    {"gesture": "↓→", "action": "tab_close", "shortcut": "", "enabled": True},
+    {"gesture": "→←", "action": "tab_reopen", "shortcut": "", "enabled": True},
+    {"gesture": "↑←", "action": "tab_prev", "shortcut": "", "enabled": True},
+    {"gesture": "↑→", "action": "tab_next", "shortcut": "", "enabled": True},
+    {"gesture": "↓↑", "action": "page_refresh", "shortcut": "", "enabled": True},
 )
 
 
 def normalize_gesture_code(raw):
-    text = str(raw or "").strip().upper()
-    text = (
-        text.replace("↑", "U")
-        .replace("↓", "D")
-        .replace("←", "L")
-        .replace("→", "R")
-        .replace(" ", "")
-    )
+    """Normalize arrow symbols or text aliases (U/D/L/R/NW/NE/SW/SE/7/9/1/3) into canonical arrow string."""
+    text = str(raw or "").strip().upper().replace(" ", "")
+    for token, arrow in _MULTI_ALIASES:
+        text = text.replace(token, arrow)
     out = []
     for ch in text:
-        if ch in VALID_DIRECTIONS and (not out or out[-1] != ch):
-            out.append(ch)
+        arrow = ch if ch in VALID_ARROWS else _SINGLE_ALIASES.get(ch)
+        if arrow and (not out or out[-1] != arrow):
+            out.append(arrow)
         if len(out) >= 4:
             break
     return "".join(out)
@@ -93,7 +110,7 @@ def normalize_gesture_code(raw):
 
 def format_gesture_arrows(code):
     normalized = normalize_gesture_code(code)
-    return " ".join(ARROW_MAP[ch] for ch in normalized)
+    return " ".join(normalized)
 
 
 def describe_rule(rule):
@@ -107,6 +124,7 @@ def describe_rule(rule):
 def default_gesture_settings():
     return {
         "enabled": True,
+        "allow_diagonals": True,
         "threshold": 16,
         "show_trail": True,
         "show_label": True,
@@ -120,6 +138,7 @@ def normalize_gesture_settings(raw):
     if not isinstance(raw, dict):
         return defaults
     enabled = bool(raw.get("enabled", defaults["enabled"]))
+    allow_diagonals = bool(raw.get("allow_diagonals", defaults["allow_diagonals"]))
     try:
         threshold = max(10, min(60, int(raw.get("threshold", defaults["threshold"]))))
     except (TypeError, ValueError):
@@ -162,6 +181,7 @@ def normalize_gesture_settings(raw):
 
     return {
         "enabled": enabled,
+        "allow_diagonals": allow_diagonals,
         "threshold": threshold,
         "show_trail": show_trail,
         "show_label": show_label,
