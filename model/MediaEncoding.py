@@ -24,7 +24,7 @@ MAX_EXPORT_WORKERS = 64
 
 
 def normalize_export_settings(settings):
-    settings.setdefault('video_encoder', 'cpu')
+    settings.setdefault('video_encoder', 'auto')
     settings.setdefault('encoder_fallback', True)
     settings.setdefault('export_workers', 1)
     settings.setdefault('export_quality', 'high')

@@ -71,7 +71,7 @@ class GlobalRenderSettingsTests(unittest.TestCase):
             data = ProfileStore(self.store.directory, identifier).load()
             for key, value in policy.items():
                 self.assertEqual(data['settings'][key], value)
-        self.assertEqual(frozen['settings']['video_encoder'], 'cpu')
+        self.assertEqual(frozen['settings']['video_encoder'], 'auto')
 
     def test_only_the_same_project_or_output_directory_conflicts(self):
         second = self.two_profiles()

@@ -298,9 +298,9 @@ class ParallelExportTests(unittest.TestCase):
 
 
 class EncodingPolicyTests(unittest.TestCase):
-    def test_defaults_preserve_cpu_quality_and_explicit_limits(self):
+    def test_defaults_preserve_auto_quality_and_explicit_limits(self):
         settings={};normalize_export_settings(settings)
-        self.assertEqual(settings,dict(video_encoder='cpu',encoder_fallback=True,export_workers=1,export_quality='high'))
+        self.assertEqual(settings,dict(video_encoder='auto',encoder_fallback=True,export_workers=1,export_quality='high'))
         self.assertEqual(video_encoding_args('cpu'),['-c:v','libx264','-preset','veryfast','-crf','20'])
         self.assertIn('25',video_encoding_args('cpu',preview=True))
         self.assertIn('19',video_encoding_args('nvenc'))

@@ -35,7 +35,7 @@ DEFAULTS = {
     "skip_silence": True, "silence_db": -50, "silence_seconds": 0.6,
     "fade_seconds": 0.5, "overwrite": False, "keep_media_cache": True, "media_cache_directory": "",
     "output_dir": "", "ffmpeg_path": "",
-    "video_encoder": "cpu", "encoder_fallback": True, "export_workers": 1, "export_quality": "high",
+    "video_encoder": "auto", "encoder_fallback": True, "export_workers": 1, "export_quality": "high",
     "use_voice": False, "voice_pool_id": "", "voice_pool_mode": "task", "music_enabled": True,
     "duration_strategy": "loop", "loop_transition": "fade",
     "unvoiced_duration_mode": "source", "unvoiced_duration_seconds": 15.0,
