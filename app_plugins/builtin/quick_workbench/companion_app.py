@@ -228,6 +228,7 @@ class CompanionPluginProxy(QtCore.QObject):
         self._restart_timer.timeout.connect(self._poll_graceful_restart)
         self._restarting_pid = None
         self._restart_ticks = 0
+        self._restart_quit_self = False
 
         self._guard_server = QtNetwork.QLocalServer(self)
         self._guard_server.newConnection.connect(self._on_guard_ping)
@@ -555,10 +556,23 @@ class CompanionPluginProxy(QtCore.QObject):
             if self.window is not None:
                 self.window.set_status(f"启动主程序失败：{error}", brief="启动失败")
 
-    def graceful_restart_main(self):
+    def _launch_main_and_quit_self(self):
+        # Close guard pipe, gesture hook, and hotkey BEFORE spawning new main app
+        # so the new host sees no stale companion and spawns a fresh floating ball.
+        self.cleanup()
+        try:
+            _spawn_detached(self.launch_cmd, APP_ROOT)
+        except Exception:
+            pass
+        QtWidgets.QApplication.quit()
+
+    def graceful_restart_main(self, *, quit_self=False):
+        self._restart_quit_self = bool(quit_self)
         if not self.ipc.is_connected():
             if self.host_pid and _is_pid_alive(self.host_pid):
-                self.force_restart_main()
+                self.force_restart_main(quit_self=quit_self)
+            elif quit_self:
+                self._launch_main_and_quit_self()
             else:
                 self._launch_main_process()
             return
@@ -566,8 +580,12 @@ class CompanionPluginProxy(QtCore.QObject):
         self._restart_ticks = 0
         self.ipc.send({"type": "request_restart"})
         if self.window is not None:
-            self.window.set_status("正在温和重启主程序，等待安全保存并退出…", brief="正在重启…")
+            msg = "正在重启主程序与悬浮球，等待安全保存并退出…" if quit_self else "正在温和重启主程序，等待安全保存并退出…"
+            self.window.set_status(msg, brief="正在重启…")
         self._restart_timer.start()
+
+    def restart_all(self):
+        self.graceful_restart_main(quit_self=True)
 
     def _poll_graceful_restart(self):
         self._restart_ticks += 1
@@ -575,18 +593,28 @@ class CompanionPluginProxy(QtCore.QObject):
         if not pid or not _is_pid_alive(pid):
             self._restart_timer.stop()
             self._restarting_pid = None
-            QtCore.QTimer.singleShot(350, self._launch_main_process)
+            quit_self = self._restart_quit_self
+            self._restart_quit_self = False
+            if quit_self:
+                QtCore.QTimer.singleShot(250, self._launch_main_and_quit_self)
+            else:
+                QtCore.QTimer.singleShot(350, self._launch_main_process)
             return
         if self._restart_ticks >= 34:  # ~10.2 seconds
             self._restart_timer.stop()
             self._restarting_pid = None
-            self.force_restart_main(reason="主程序超过 10 秒仍未退出，可能被未保存任务阻塞或已卡死。")
+            quit_self = self._restart_quit_self
+            self._restart_quit_self = False
+            self.force_restart_main(
+                reason="主程序超过 10 秒仍未退出，可能被未保存任务阻塞或已卡死。",
+                quit_self=quit_self,
+            )
 
-    def force_restart_main(self, reason=None):
+    def force_restart_main(self, reason=None, *, quit_self=False):
         box = QtWidgets.QMessageBox(None)
         box.setWindowFlags(box.windowFlags() | QtCore.Qt.WindowType.WindowStaysOnTopHint)
         box.setIcon(QtWidgets.QMessageBox.Icon.Warning)
-        box.setWindowTitle("强制重启主程序")
+        box.setWindowTitle("强制重启主程序与悬浮球" if quit_self else "强制重启主程序")
         prefix = f"{reason}\n\n" if reason else ""
         box.setText(f"{prefix}确定要强制结束主程序并重新启动吗？\n主程序当前未保存的进度可能会丢失。")
         box.setStandardButtons(
@@ -600,7 +628,10 @@ class CompanionPluginProxy(QtCore.QObject):
             _force_kill_pid(pid)
         if self.window is not None:
             self.window.set_status("已结束旧主程序，正在重新拉起…", brief="正在重启…")
-        QtCore.QTimer.singleShot(450, self._launch_main_process)
+        if quit_self:
+            QtCore.QTimer.singleShot(450, self._launch_main_and_quit_self)
+        else:
+            QtCore.QTimer.singleShot(450, self._launch_main_process)
 
     def quit_companion_only(self):
         self.cleanup()

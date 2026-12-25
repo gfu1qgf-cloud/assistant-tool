@@ -710,6 +710,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
             menu.addAction(primary_text, self.plugin.raise_or_launch_main)
             if self._host_state == "connected":
                 menu.addAction("重启主程序（温和重启）", self.plugin.graceful_restart_main)
+            menu.addAction("重启全部（主程序 + 悬浮球）", self.plugin.restart_all)
             if self._host_state != "unresponsive" and (self._host_state == "connected" or getattr(self.plugin, "host_pid", None)):
                 menu.addAction("强制重启主程序（卡死救场）", self.plugin.force_restart_main)
             gestures_state = getattr(self.plugin, "gestures_menu_state", None)
