@@ -418,6 +418,11 @@ class PlaybackController:
         self.quick_preview_button.setText('暂停快览' if playing and quick else '快速预览 · 前10秒')
         if self.playback_worker:
             (self.quick_preview_button if quick else self.play_preview_button).setText('取消准备')
+        qbp = getattr(self, 'quick_batch_panel', None)
+        board = getattr(qbp, 'loadout_board', None)
+        if board is not None and hasattr(board, 'set_playback_state'):
+            state = 'preparing' if self.playback_worker else ('playing' if playing else 'idle')
+            board.set_playback_state(state)
 
     def _playback_position(self, value):
         if self.sender() is not None and self.sender() is not self.playback_surface:

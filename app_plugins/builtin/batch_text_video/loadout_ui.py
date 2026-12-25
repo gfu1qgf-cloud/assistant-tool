@@ -667,11 +667,20 @@ class HeroCoreStage(QtWidgets.QWidget):
         self._has_music = False
         self._has_voice = False
         self._acc_count = 0
+        self._playback_state = "idle"  # 'idle' | 'preparing' | 'playing'
+        self._hovered = False
+        self.setMouseTracking(True)
         self.setToolTip("点击直接播放／暂停右侧实时预览 · 右键可快速预览或进入「工坊精调」")
         try:
             thumbnails.service().changed.connect(self._on_thumb_ready)
         except Exception:
             pass
+
+    def set_playback_state(self, state):
+        state = state if state in ("idle", "preparing", "playing") else "idle"
+        if state != self._playback_state:
+            self._playback_state = state
+            self.update()
 
     def _on_thumb_ready(self, payload):
         if not self._thumb_payload or tuple(payload) != tuple(self._thumb_payload):
@@ -757,16 +766,42 @@ class HeroCoreStage(QtWidgets.QWidget):
         p.drawLine(QtCore.QPointF(inner.left(), inner.center().y()), QtCore.QPointF(inner.right(), inner.center().y()))
         p.drawLine(QtCore.QPointF(inner.center().x(), inner.top()), QtCore.QPointF(inner.center().x(), inner.bottom()))
 
-        # Center glowing video play crystal
+        # Center interactive Play / Pause / Preparing HUD button
         cx, cy = inner.center().x(), inner.center().y() - 8
-        tri = QtGui.QPolygonF([
-            QtCore.QPointF(cx - 8, cy - 11),
-            QtCore.QPointF(cx + 12, cy),
-            QtCore.QPointF(cx - 8, cy + 11),
-        ])
-        p.setPen(QtGui.QPen(QtGui.QColor("#69F7D7"), 1.6))
-        p.setBrush(QtGui.QColor(56, 189, 248, 95))
-        p.drawPolygon(tri)
+        playing = self._playback_state == "playing"
+        preparing = self._playback_state == "preparing"
+        btn_r = 20.0 if self._hovered else 18.0
+        btn_ring = QtGui.QColor("#F59E0B" if preparing else ("#34D399" if playing else "#69F7D7"))
+        btn_fill = QtGui.QColor(245, 158, 11, 65 if self._hovered else 42) if preparing else (
+            QtGui.QColor(16, 185, 129, 85 if self._hovered else 55) if playing else
+            QtGui.QColor(14, 42, 72, 185 if self._hovered else 145)
+        )
+        p.setBrush(btn_fill)
+        p.setPen(QtGui.QPen(btn_ring, 1.8 if self._hovered else 1.4,
+                            QtCore.Qt.PenStyle.DashLine if preparing else QtCore.Qt.PenStyle.SolidLine))
+        p.drawEllipse(QtCore.QPointF(cx, cy), btn_r, btn_r)
+
+        if playing:
+            # Crisp twin Pause bars (⏸)
+            p.setPen(QtCore.Qt.PenStyle.NoPen)
+            p.setBrush(QtGui.QColor("#ECFDF5"))
+            p.drawRoundedRect(QtCore.QRectF(cx - 6.5, cy - 8.5, 4.4, 17.0), 1.6, 1.6)
+            p.drawRoundedRect(QtCore.QRectF(cx + 2.1, cy - 8.5, 4.4, 17.0), 1.6, 1.6)
+        elif preparing:
+            # Amber Cancel/Stop square (■)
+            p.setPen(QtGui.QPen(QtGui.QColor("#FEF3C7"), 1.2))
+            p.setBrush(QtGui.QColor("#F59E0B"))
+            p.drawRoundedRect(QtCore.QRectF(cx - 6.5, cy - 6.5, 13.0, 13.0), 2.2, 2.2)
+        else:
+            # Glowing Play triangle (▶)
+            tri = QtGui.QPolygonF([
+                QtCore.QPointF(cx - 5.5, cy - 9.0),
+                QtCore.QPointF(cx + 9.5, cy),
+                QtCore.QPointF(cx - 5.5, cy + 9.0),
+            ])
+            p.setPen(QtGui.QPen(QtGui.QColor("#69F7D7"), 1.4))
+            p.setBrush(QtGui.QColor(56, 189, 248, 170 if self._hovered else 115))
+            p.drawPolygon(tri)
 
         # Mini subtitle bar preview if caption enchantment is active!
         if self._has_caption:
@@ -775,21 +810,40 @@ class HeroCoreStage(QtWidgets.QWidget):
             p.setBrush(QtGui.QColor("#FBBF24"))
             p.drawRoundedRect(sub_rect, 3, 3)
 
-        # Bottom dark plate showing build power
+        # Bottom dark plate showing live playback state or build power
         plate = QtCore.QRectF(inner.left(), inner.bottom() - 24, inner.width(), 24)
-        p.fillRect(plate, QtGui.QColor(7, 12, 22, 210))
+        p.fillRect(plate, QtGui.QColor(7, 12, 22, 215))
         f = p.font()
         f.setPointSize(7)
         f.setBold(True)
         p.setFont(f)
-        p.setPen(QtGui.QColor("#69F7D7"))
-        p.drawText(plate, QtCore.Qt.AlignmentFlag.AlignCenter, f"已装 {self._power_count} 件")
+        if playing:
+            p.setPen(QtGui.QColor("#34D399"))
+            plate_text = "⏸ 点击暂停" if self._hovered else "● 播放中"
+        elif preparing:
+            p.setPen(QtGui.QColor("#FBBF24"))
+            plate_text = "✕ 取消准备" if self._hovered else "⏳ 准备中…"
+        else:
+            p.setPen(QtGui.QColor("#69F7D7"))
+            plate_text = "▶ 播放预览" if self._hovered else f"已装 {self._power_count} 件"
+        p.drawText(plate, QtCore.Qt.AlignmentFlag.AlignCenter, plate_text)
         p.restore()
 
-        # Metallic outer hero border + gold corner brackets
-        p.setPen(QtGui.QPen(QtGui.QColor("#38BDF8" if self._power_count else "#334155"), 2.0))
+        # Metallic outer hero border reflecting live playback state
+        outer_color = "#F59E0B" if preparing else ("#34D399" if playing else ("#38BDF8" if self._power_count else "#334155"))
+        p.setPen(QtGui.QPen(QtGui.QColor(outer_color), 2.2 if (playing or self._hovered) else 2.0))
         p.setBrush(QtCore.Qt.BrushStyle.NoBrush)
         p.drawPath(path)
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
 
     def mousePressEvent(self, event):
         if event.button() == QtCore.Qt.MouseButton.LeftButton:
@@ -974,9 +1028,20 @@ class LoadoutBoard(QtWidgets.QFrame):
         if hasattr(self.owner, "preview") and hasattr(self.owner.preview, "set_hover_highlight"):
             self.owner.preview.set_hover_highlight(None)
 
+    def set_playback_state(self, state):
+        if hasattr(self, "hero") and hasattr(self.hero, "set_playback_state"):
+            self.hero.set_playback_state(state)
+
+    def _sync_hero_playback_state(self):
+        worker = getattr(self.owner, "playback_worker", None)
+        surface = getattr(self.owner, "playback_surface", None)
+        playing = bool(surface and hasattr(surface, "is_playing") and surface.is_playing())
+        self.set_playback_state("preparing" if worker else ("playing" if playing else "idle"))
+
     def _trigger_hero_preview(self):
         if hasattr(self.owner, "play_preview"):
             self.owner.play_preview()
+            self._sync_hero_playback_state()
         elif hasattr(self.owner, "update_preview"):
             self.owner.update_preview()
 
@@ -1046,6 +1111,7 @@ class LoadoutBoard(QtWidgets.QFrame):
             has_music=ms["state"] == "equipped",
             acc_count=active_acc,
         )
+        self._sync_hero_playback_state()
         self._rebuild_accessories(acc)
         if hasattr(self, "inventory_bag"):
             self.inventory_bag.set_pools(list_inventory_pools(state, layers))
