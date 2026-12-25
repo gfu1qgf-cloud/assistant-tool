@@ -240,16 +240,25 @@ class WorkbenchHostServer(QtCore.QObject, _JsonLineSocketMixin):
         return self._write_frame(self._client, payload)
 
     def flush_and_stop(self, wait_ms=150):
-        if self._client is not None:
+        client = self._client
+        self._client = None
+        if client is not None:
+            for sig in (client.readyRead, client.disconnected):
+                try:
+                    sig.disconnect()
+                except Exception:
+                    pass
             try:
-                if self._client.state() == QtNetwork.QLocalSocket.LocalSocketState.ConnectedState:
-                    self._client.flush()
-                    self._client.waitForBytesWritten(wait_ms)
-                self._client.disconnectFromServer()
+                if client.state() == QtNetwork.QLocalSocket.LocalSocketState.ConnectedState:
+                    client.flush()
+                    client.waitForBytesWritten(wait_ms)
+                client.disconnectFromServer()
             except Exception:
                 pass
-            self._client.deleteLater()
-            self._client = None
+            try:
+                client.deleteLater()
+            except Exception:
+                pass
         if self._server.isListening():
             self._server.close()
 
