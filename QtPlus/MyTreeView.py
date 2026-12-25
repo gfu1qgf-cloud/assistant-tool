@@ -14,7 +14,6 @@ class FileExplorerTreeView(QTreeView):
         # Avoid Windows probing each directory's custom icon on removable or
         # network disks. File contents and navigation are unchanged.
         self.model.setOption(QFileSystemModel.Option.DontUseCustomDirectoryIcons, True)
-        self.model.setRootPath('')
 
         # 设置过滤器（显示所有文件和文件夹）
         self.model.setFilter(QDir.AllEntries | QDir.NoDotAndDotDot | QDir.AllDirs)
@@ -37,20 +36,24 @@ class FileExplorerTreeView(QTreeView):
         # 双击事件
         self.doubleClicked.connect(self.on_double_click)
 
-        # 默认加载用户主目录
-        home_path = QDir.homePath()
-        self.dir_path = home_path
-        self.load_directory(self.dir_path)
+        # 不在初始化时监视全盘空路径，等真正打开目录时再绑定到具体目录。
+        self.dir_path = ''
+        self._loaded_key = ''
 
         self.right_menu_action_list = []
 
 
-    def load_directory(self, path, *, validated=False):
+    def load_directory(self, path, *, validated=False, force=False):
         """加载指定目录"""
-        if validated or os.path.exists(path):
-            index = self.model.index(str(path))
+        target = os.path.normpath(str(path))
+        key = os.path.normcase(target)
+        if not force and self._loaded_key == key and self.rootIndex().isValid():
+            return
+        if validated or os.path.exists(target):
+            self.dir_path = target
+            self._loaded_key = key
+            index = self.model.setRootPath(target)
             self.setRootIndex(index)
-            self.expand(index)
         else:
             QMessageBox.warning(self, '错误', f'路径不存在: {path}')
 
@@ -58,7 +61,7 @@ class FileExplorerTreeView(QTreeView):
     def refresh_view(self):
         """刷新当前视图"""
         if self.dir_path:
-            self.load_directory(self.dir_path)
+            self.load_directory(self.dir_path, force=True)
 
     def on_double_click(self, index):
         """双击事件处理"""

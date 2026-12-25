@@ -1217,18 +1217,18 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         return self.task_loader.request(self.task_path_edit.text(),
             self.dateEdit.date().toString('MMdd'), self.config_name)
 
-    def refreshTaskWidget(self, languages=None):
+    def refreshTaskWidget(self, languages=None, *, refresh_badges=True):
         table = self.task_table_widget
         updates = table.updatesEnabled()
         blocker = QtCore.QSignalBlocker(table)
         table.setUpdatesEnabled(False)
         try:
-            self._fillTaskWidget(languages)
+            self._fillTaskWidget(languages, refresh_badges=refresh_badges)
         finally:
             table.setUpdatesEnabled(updates)
             del blocker
 
-    def _fillTaskWidget(self, languages=None):
+    def _fillTaskWidget(self, languages=None, *, refresh_badges=True):
         self.task_table_widget.clearSelection()
         self.task_table_widget.setRowCount(len(self.task_list))
         task: TaskData
@@ -1251,7 +1251,8 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         self.markTaskLanguages(languages)
         if hasattr(self, 'task_pages'):
             self.task_pages.set_tasks(self.task_list)
-        if hasattr(self, 'plugin_host'): self.plugin_host.refresh_task_badges()
+        if refresh_badges and hasattr(self, 'plugin_host'):
+            self.plugin_host.refresh_task_badges()
 
     def openTaskDirectoryForRow(self, row, _column):
         if row < 0 or row >= len(self.task_list):

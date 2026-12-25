@@ -33,6 +33,7 @@ class TaskLoadController(QtCore.QObject):
         self.current = None
         self.stage = ''
         self.closed = False
+        self._polling = False
         self.button_text = host.load_btn.text()
         self.timer = QtCore.QTimer(self)
         self.timer.setInterval(50)
@@ -90,14 +91,17 @@ class TaskLoadController(QtCore.QObject):
                 and self.host.dateEdit.date().toString('MMdd') == request.day)
 
     def poll(self):
-        if self.closed:
+        if self.closed or self._polling:
             return
+        self._polling = True
         try:
             self._poll()
         except Exception as error:
             logging.getLogger('assistant_tool').exception('[任务加载] 界面更新失败')
             self.cancel('加载结果未能应用，原列表保留。')
             self.host.appendLog('[任务加载] 界面更新失败：{}'.format(error), level=logging.ERROR)
+        finally:
+            self._polling = False
 
     def _poll(self):
         while not self.results.empty():
@@ -154,22 +158,27 @@ class TaskLoadController(QtCore.QObject):
         scroll = host.task_table_widget.verticalScrollBar().value() if same_project else 0
         try:
             host.task_list = result.tasks
-            host.refreshTaskWidget(languages=result.languages)
+            host.loaded_project_dir = result.project
+            host.refreshTaskWidget(languages=result.languages, refresh_badges=False)
         except Exception:
             host.task_list = old_tasks
+            host.loaded_project_dir = old_project
             host.refreshTaskWidget(languages=[previous_languages.get(row, 'unknown') for row in range(len(old_tasks))])
             raise
-        host.loaded_project_dir = result.project
         if not same_project and hasattr(host, "task_pages"):
             host.task_pages.reset_scroll()
         if selected:
             flags = QtCore.QItemSelectionModel.SelectionFlag.Select | QtCore.QItemSelectionModel.SelectionFlag.Rows
             model = host.task_table_widget.model()
             selection = host.task_table_widget.selectionModel()
+            item_selection = QtCore.QItemSelection()
             for row, task in enumerate(result.tasks):
                 if ((task.task_type, task.task_id, task.source_row) in selected
                         and not host.task_table_widget.isRowHidden(row)):
-                    selection.select(model.index(row, 0), flags)
+                    idx = model.index(row, 0)
+                    item_selection.select(idx, idx)
+            if not item_selection.isEmpty():
+                selection.select(item_selection, flags)
         host.task_table_widget.verticalScrollBar().setValue(scroll)
         display_elapsed = time.perf_counter() - apply_started
         self.current = None
@@ -181,13 +190,21 @@ class TaskLoadController(QtCore.QObject):
             '界面填充 {:.2f}s，后台合计 {:.2f}s。'.format(
             len(result.tasks), result.timings['table'], '（解析缓存）' if result.table_cached else '',
             result.timings['language'], result.language_hits, display_elapsed, result.timings['total']))
-        # Filesystem enumeration/download preparation must not run inline here.
+        # Defer directory tree binding so the task table paints and responds immediately.
+        target_project = result.project
+        def _sync_directory_tree():
+            if self.closed or self.host is not host or host.loaded_project_dir != target_project:
+                return
+            try:
+                if host.file_explorer_tree_view.isVisible():
+                    host.file_explorer_tree_view.load_directory(target_project, validated=True)
+            except Exception as error:
+                host.appendLog('[任务加载] 任务已加载，左侧目录树刷新失败：{}'.format(error), level=logging.WARNING)
+        QtCore.QTimer.singleShot(0, _sync_directory_tree)
         try:
-            if host.file_explorer_tree_view.isVisible():
-                host.file_explorer_tree_view.load_directory(result.project, validated=True)
-            host.startTaskReferenceDownloads(result.project)
+            host.startTaskReferenceDownloads(target_project)
         except Exception as error:
-            host.appendLog('[任务加载] 任务已加载，附加目录/参考文件操作失败：{}'.format(error), level=logging.WARNING)
+            host.appendLog('[任务加载] 任务已加载，附加参考文件操作失败：{}'.format(error), level=logging.WARNING)
 
     def shutdown(self):
         if self.closed:

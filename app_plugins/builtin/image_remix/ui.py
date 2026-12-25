@@ -204,6 +204,9 @@ class RemixDialog(QtWidgets.QDialog):
         actions.addWidget(self.complete_button); actions.addStretch()
         self.stop_button = QtWidgets.QPushButton('停止后续图片', self)
         self.stop_button.clicked.connect(self.stop_instant); actions.addWidget(self.stop_button)
+        self.cancel_button = QtWidgets.QPushButton('取消所选…', self)
+        self.cancel_button.setToolTip('支持 Ctrl / Shift 多选历史任务，一键批量取消云端 Batch 或停止即时任务。')
+        self.cancel_button.clicked.connect(self.cancel_selected_jobs); actions.addWidget(self.cancel_button)
         self.mode_note = WrappedHint(self)
         self.mode_note.setWordWrap(True); actions.addWidget(self.mode_note); outer.addLayout(actions)
         self.mode.currentIndexChanged.connect(self.update_mode)
@@ -212,7 +215,7 @@ class RemixDialog(QtWidgets.QDialog):
         self.history = QtWidgets.QTableWidget(0, 5, self)
         self.history.setHorizontalHeaderLabels(['提交时间', '提示词', '状态／数量', '创新', '模型'])
         self.history.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
-        self.history.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
+        self.history.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
         self.history.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.history.verticalHeader().hide()
         header = self.history.horizontalHeader()
@@ -550,12 +553,17 @@ class RemixDialog(QtWidgets.QDialog):
                               if instant else '两步均用Batch优惠价；先改写后生图，可能需要两轮24小时处理窗口。')
 
     def stop_instant(self):
-        job = self.selected_job()
-        if not job or job['spec'].get('mode', 'batch') != 'instant':
+        active = [j for j in self.selected_jobs() if j['spec'].get('mode', 'batch') == 'instant' and j['status'] in ('ready', 'running', 'submitting', 'planning', 'repairing', 'repair_unknown')]
+        if not active:
             return
         try:
-            Store(self.plugin.context.storage.path).request_stop(job['id'])
-            self.status.setText('已要求停止后续图片。当前已发送的请求不能保证撤回或退费；返回后仍会保存结果。')
+            store = Store(self.plugin.context.storage.path)
+            for job in active:
+                store.request_stop(job['id'])
+                if job['id'] in self.plugin.queued_ids:
+                    self.plugin.queued_ids = [qid for qid in self.plugin.queued_ids if qid != job['id']]
+            label = f'已要求停止所选 {len(active)} 条即时任务的后续图片。' if len(active) > 1 else '已要求停止后续图片。'
+            self.status.setText(label + '当前已发送的请求不能保证撤回或退费；返回后仍会保存结果。')
             if not self.plugin.busy(): self.plugin.check(manual=True)
         except Exception as error:
             self.status.setText(str(error))
@@ -748,16 +756,107 @@ class RemixDialog(QtWidgets.QDialog):
         except Exception as error:
             self.status.setText(str(error))
 
-    def selected_job(self):
-        row = self.history.currentRow()
-        if 0 <= row < len(self.jobs): return self.jobs[row]
-        return None
+    def selected_jobs(self):
+        selection = self.history.selectionModel()
+        if selection is None:
+            return []
+        rows = sorted({index.row() for index in selection.selectedRows()})
+        return [self.jobs[row] for row in rows if 0 <= row < len(self.jobs)]
 
-    def complete_missing(self, *, all_jobs=True):
+    def selected_job(self):
+        jobs = self.selected_jobs()
+        row = self.history.currentRow()
+        if 0 <= row < len(self.jobs) and self.jobs[row] in jobs:
+            return self.jobs[row]
+        return jobs[0] if jobs else None
+
+    def _cancellable_jobs(self, jobs):
+        return [j for j in jobs if j['status'] not in ('done', 'partial', 'failed', 'cancelled')]
+
+    def _removable_jobs(self, jobs):
+        return [j for j in jobs if j['status'] in ('done', 'partial', 'failed', 'cancelled')]
+
+    def select_all_cancellable(self):
+        model = self.history.model()
+        selection = self.history.selectionModel()
+        if model is None or selection is None:
+            return
+        item_selection = QtCore.QItemSelection()
+        count = 0
+        for row, job in enumerate(self.jobs):
+            if job['status'] not in ('done', 'partial', 'failed', 'cancelled'):
+                idx = model.index(row, 0)
+                item_selection.select(idx, idx)
+                count += 1
+        selection.clearSelection()
+        if not item_selection.isEmpty():
+            flags = QtCore.QItemSelectionModel.SelectionFlag.Select | QtCore.QItemSelectionModel.SelectionFlag.Rows
+            selection.select(item_selection, flags)
+            self.status.setText(f'已选中全部 {count} 条可取消任务，可直接点「取消所选」或右键批量取消。')
+        else:
+            self.status.setText('当前没有可取消的活动任务。')
+
+    def cancel_selected_jobs(self, jobs=None):
+        targets = self._cancellable_jobs(self.selected_jobs() if jobs is None else jobs)
+        if not targets:
+            self.status.setText('所选任务中没有可取消的活动任务。')
+            return
+        instant_jobs = [j for j in targets if j['spec'].get('mode', 'batch') == 'instant']
+        batch_jobs = [j for j in targets if j['spec'].get('mode', 'batch') != 'instant']
+        if self.plugin.busy():
+            if instant_jobs and not batch_jobs:
+                self.stop_instant()
+                return
+            self.status.setText('当前有后台操作正在执行，请稍候片刻后再批量取消云端 Batch 任务（即时任务可先点「停止后续图片」）。')
+            return
+        parts = []
+        if batch_jobs: parts.append(f'{len(batch_jobs)} 条云端 Batch')
+        if instant_jobs: parts.append(f'{len(instant_jobs)} 条即时任务')
+        detail = '、'.join(parts)
+        message = (f'确认批量取消所选 {len(targets)} 条任务（{detail}）？\n'
+                   '尚未提交云端的任务会直接取消；已提交的云端 Batch 会发出取消请求（已执行的图片仍可能计费并继续收取）；'
+                   '即时任务将停止后续图片。')
+        if QtWidgets.QMessageBox.question(self, '确认批量取消任务', message,
+                QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+                QtWidgets.QMessageBox.StandardButton.No) != QtWidgets.QMessageBox.StandardButton.Yes:
+            return
+        try:
+            target_ids = [j['id'] for j in targets]
+            self.plugin.queued_ids = [qid for qid in self.plugin.queued_ids if qid not in target_ids]
+            if self.plugin.launch('cancel', ids=target_ids):
+                self.status.setText(f'正在批量取消 {len(targets)} 条任务…')
+        except Exception as error:
+            self.status.setText(str(error))
+
+    def delete_selected_jobs(self, jobs=None):
+        if self.plugin.busy():
+            self.status.setText('当前有后台操作正在执行，请稍候再删除记录。')
+            return
+        targets = self._removable_jobs(self.selected_jobs() if jobs is None else jobs)
+        if not targets:
+            self.status.setText('所选任务中没有可删除的已结束记录（活动任务请先取消）。')
+            return
+        message = f'确认删除所选 {len(targets)} 条本地任务记录？\n所有已保存的图片及参考图均会保留。'
+        if QtWidgets.QMessageBox.question(self, '确认批量删除记录', message,
+                QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+                QtWidgets.QMessageBox.StandardButton.No) != QtWidgets.QMessageBox.StandardButton.Yes:
+            return
+        try:
+            if self.plugin.launch('delete', ids=[j['id'] for j in targets]):
+                self.status.setText(f'正在删除 {len(targets)} 条本地记录…')
+        except Exception as error:
+            self.status.setText(str(error))
+
+    def complete_missing(self, *, all_jobs=True, jobs=None):
         if self.plugin.busy():
             return
-        job = self.selected_job()
-        targets = completion_targets(self.jobs if all_jobs else ([job] if job else []))
+        if jobs is not None:
+            pool = jobs
+        elif all_jobs:
+            pool = self.jobs
+        else:
+            pool = self.selected_jobs()
+        targets = completion_targets(pool)
         if not targets:
             self.status.setText('没有可重试的明确失败项。提交待核对或收取异常可先点「检查并收取结果」。')
             return
@@ -792,11 +891,14 @@ class RemixDialog(QtWidgets.QDialog):
 
     def refresh(self, jobs, message, busy):
         self.operation_busy = busy
-        selected = self.selected_job()
-        identifier = selected['id'] if selected else None
+        selected_ids = {j['id'] for j in self.selected_jobs()}
+        primary = self.selected_job()
+        primary_id = primary['id'] if primary else None
         self.jobs = jobs
         self.history.blockSignals(True)
         self.history.setRowCount(len(jobs))
+        restore_rows = []
+        primary_row = -1
         for row, job in enumerate(jobs):
             done, failed, counts = summary(job)
             cloud = counts.get('completed', 0)
@@ -820,8 +922,24 @@ class RemixDialog(QtWidgets.QDialog):
                 item = QtWidgets.QTableWidgetItem(value)
                 note = '继续等待不会自动补全。点击「重试全部失败」可一次提交可重试的任务。\n' if column == 2 and target else ''
                 item.setToolTip(note + (detail or value)); self.history.setItem(row, column, item)
-            if job['id'] == identifier: self.history.selectRow(row)
-        if identifier is None and jobs: self.history.selectRow(0)
+            if job['id'] in selected_ids:
+                restore_rows.append(row)
+            if job['id'] == primary_id:
+                primary_row = row
+        self.history.clearSelection()
+        if restore_rows:
+            model = self.history.model()
+            selection = self.history.selectionModel()
+            item_selection = QtCore.QItemSelection()
+            for row in restore_rows:
+                idx = model.index(row, 0)
+                item_selection.select(idx, idx)
+            flags = QtCore.QItemSelectionModel.SelectionFlag.Select | QtCore.QItemSelectionModel.SelectionFlag.Rows
+            selection.select(item_selection, flags)
+            focus_row = primary_row if primary_row >= 0 else restore_rows[0]
+            selection.setCurrentIndex(model.index(focus_row, 0), QtCore.QItemSelectionModel.SelectionFlag.NoUpdate)
+        elif not selected_ids and jobs:
+            self.history.selectRow(0)
         self.history.blockSignals(False)
         self.generate.setEnabled(not self.plugin.stopping); self.check.setEnabled(not busy)
         self.refresh_models.setEnabled(not busy)
@@ -830,10 +948,16 @@ class RemixDialog(QtWidgets.QDialog):
 
     def show_results(self):
         self.update_completion_controls()
+        selected = self.selected_jobs()
+        active_instant = [j for j in selected if j['spec'].get('mode', 'batch') == 'instant' and j['status'] in ('ready', 'running', 'submitting', 'planning', 'repairing', 'repair_unknown')]
+        cancellable = self._cancellable_jobs(selected)
+        self.stop_button.setText(f'停止后续图片（{len(active_instant)}）' if len(active_instant) > 1 else '停止后续图片')
+        self.stop_button.setEnabled(bool(active_instant))
+        self.cancel_button.setText(f'取消所选（{len(cancellable)}）…' if len(cancellable) > 1 else '取消所选…')
+        can_cancel_now = bool(cancellable) and (not self.operation_busy or len(active_instant) == len(cancellable))
+        self.cancel_button.setEnabled(can_cancel_now)
         job = self.selected_job(); self.results.clear()
         self.results.setVisible(False)
-        self.stop_button.setEnabled(bool(job and job['spec'].get('mode', 'batch') == 'instant'
-                                        and job['status'] in ('ready', 'running', 'submitting', 'planning', 'repairing', 'repair_unknown')))
         if not job: return
         for result in job['items']:
             if result['status'] == 'done':
@@ -846,9 +970,37 @@ class RemixDialog(QtWidgets.QDialog):
 
     def history_menu(self, position):
         row = self.history.rowAt(position.y())
-        if row >= 0: self.history.selectRow(row)
-        job = self.selected_job()
-        if not job: return
+        selected_rows = {index.row() for index in self.history.selectionModel().selectedRows()}
+        if row >= 0 and row not in selected_rows:
+            self.history.selectRow(row)
+        jobs = self.selected_jobs()
+        if not jobs: return
+        if len(jobs) > 1:
+            menu = QtWidgets.QMenu(self)
+            cancellable = self._cancellable_jobs(jobs)
+            removable = self._removable_jobs(jobs)
+            retryable = completion_targets(jobs)
+            all_cancellable = self._cancellable_jobs(self.jobs)
+            batch_cancel = menu.addAction(f'批量取消所选任务（{len(cancellable)} 条）…')
+            batch_cancel.setEnabled(bool(cancellable) and not self.plugin.busy())
+            batch_retry = menu.addAction(f'批量补全／重试所选失败任务（{len(retryable)} 条）…')
+            batch_retry.setEnabled(bool(retryable) and not self.plugin.busy())
+            batch_remove = menu.addAction(f'批量删除所选记录（{len(removable)} 条，保留图片）…')
+            batch_remove.setEnabled(bool(removable) and not self.plugin.busy())
+            menu.addSeparator()
+            select_active = menu.addAction(f'选中全部可取消任务（{len(all_cancellable)} 条）')
+            select_active.setEnabled(bool(all_cancellable))
+            chosen = menu.exec(self.history.viewport().mapToGlobal(position))
+            if chosen == batch_cancel:
+                self.cancel_selected_jobs(jobs)
+            elif chosen == batch_retry:
+                self.complete_missing(all_jobs=False, jobs=jobs)
+            elif chosen == batch_remove:
+                self.delete_selected_jobs(jobs)
+            elif chosen == select_active:
+                self.select_all_cancellable()
+            return
+        job = jobs[0]
         menu = QtWidgets.QMenu(self)
         inspect = menu.addAction('查看提示词与错误详情')
         folder = menu.addAction('打开结果目录')
@@ -872,9 +1024,16 @@ class RemixDialog(QtWidgets.QDialog):
         planning_retry = menu.addAction('重试失败／未确认的提示词创新…')
         planning_retry.setEnabled(job.get('planning', {}).get('state') in ('failed', 'unknown')
                                   and not job['attempts'] and not self.plugin.busy())
+        all_cancellable = self._cancellable_jobs(self.jobs)
+        select_active = None
+        if len(all_cancellable) > 1:
+            menu.addSeparator()
+            select_active = menu.addAction(f'选中全部可取消任务（{len(all_cancellable)} 条）')
         chosen = menu.exec(self.history.viewport().mapToGlobal(position))
         try:
-            if chosen == folder: QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(job['output']))
+            if chosen == select_active and select_active is not None:
+                self.select_all_cancellable()
+            elif chosen == folder: QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(job['output']))
             elif chosen == inspect:
                 dialog = QtWidgets.QDialog(self); dialog.setWindowTitle('图片批次详情'); dialog.resize(750, 600)
                 layout = QtWidgets.QVBoxLayout(dialog); text = QtWidgets.QPlainTextEdit(dialog); text.setReadOnly(True)

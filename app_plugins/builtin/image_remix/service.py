@@ -319,8 +319,17 @@ def _run_operation(store, payload, context):
         store.draft(payload['draft'])
         return {'jobs': store.all()}
     if action == 'delete':
-        store.delete(payload['id'])
-        return {'jobs': store.all()}
+        ids = list(payload.get('ids') or ([payload['id']] if payload.get('id') else []))
+        removed, skipped = 0, []
+        for identifier in ids:
+            try:
+                store.delete(identifier)
+                removed += 1
+            except (ValueError, OSError) as error:
+                skipped.append(identifier[:8] + '：' + redact_sensitive_text(error)[:200])
+        messages = [f'已删除 {removed} 条本地记录（已保存图片及参考图均保留）。'] if removed else []
+        messages.extend(skipped)
+        return {'jobs': store.all(), 'messages': messages}
     config = payload.get('config') or {}
     if action == 'models':
         key = read_provider_key(config, 'openai')
@@ -332,8 +341,8 @@ def _run_operation(store, payload, context):
     if action == 'create':
         job = store.create(payload['spec'], payload['credential'], identifier=payload['id'])
         identifiers = [job['id']]
-    elif action == 'create_many':
-        identifiers = payload['ids']
+    elif action in ('create_many', 'cancel') and payload.get('ids'):
+        identifiers = list(dict.fromkeys(payload['ids']))
     elif action == 'complete':
         targets = payload.get('targets')
         if not isinstance(targets, list) or not targets:
@@ -361,8 +370,11 @@ def _run_operation(store, payload, context):
             if action == 'complete' and completion_target(job) != confirmed[identifier]:
                 messages.append(identifier[:8] + '：状态已变化或原请求尚未核对，跳过补全，未重新生成。')
                 continue
+            if action == 'cancel' and job['status'] in SETTLED:
+                messages.append(identifier[:8] + '：任务已结束，跳过取消。')
+                continue
         except (ValueError, OSError) as error:
-            if action not in ('create_many', 'complete'):
+            if action not in ('create_many', 'complete', 'cancel'):
                 raise
             messages.append(identifier[:8] + '：' + redact_sensitive_text(error)[:800])
             continue

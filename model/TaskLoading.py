@@ -47,11 +47,16 @@ class TaskLoadResult:
     language_hits: int
 
 
+_LANGDETECT_LOCK = threading.Lock()
+
+
 def detect_language(text):
     # Do not import SubtitleHelper/Whisper just to classify text in this worker.
+    # langdetect's global DetectorFactory is not thread-safe under concurrent loads.
     from langdetect import detect, LangDetectException
     try:
-        return detect(text) or 'unknown'
+        with _LANGDETECT_LOCK:
+            return detect(text) or 'unknown'
     except LangDetectException:
         return 'unknown'
 
