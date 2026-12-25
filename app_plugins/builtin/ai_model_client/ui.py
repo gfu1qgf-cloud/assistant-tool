@@ -3,6 +3,7 @@ import functools
 import copy
 import html
 import logging
+import os
 import threading
 import time
 import traceback
@@ -387,6 +388,14 @@ class AIClientDialog(QtWidgets.QDialog):
         self.model.lineEdit().setPlaceholderText("刷新列表，或填写具体模型 ID")
         self.model.setMinimumWidth(140)
         self.refresh_button = QtWidgets.QPushButton("刷新模型", right)
+        self.local_load_button = QtWidgets.QPushButton("加载 GGUF…", right)
+        self.local_load_button.setToolTip("选择已下载的 .gguf 文件、模型文件夹，或指定 llama-server.exe 路径")
+        self.local_load_button.clicked.connect(self.pick_local_model)
+        self.local_load_button.hide()
+        self.local_unload_button = QtWidgets.QPushButton("卸载模型", right)
+        self.local_unload_button.setToolTip("立即停止本地模型进程并释放内存/显存")
+        self.local_unload_button.clicked.connect(self.unload_local_model_now)
+        self.local_unload_button.hide()
         self.options_button = QtWidgets.QToolButton(right)
         self.options_button.setText("参数 / 联网")
         self.options_button.setCheckable(True)
@@ -394,6 +403,8 @@ class AIClientDialog(QtWidgets.QDialog):
         selectors.addWidget(self.provider)
         selectors.addWidget(self.model, 1)
         selectors.addWidget(self.refresh_button)
+        selectors.addWidget(self.local_load_button)
+        selectors.addWidget(self.local_unload_button)
         selectors.addWidget(self.options_button)
         header_layout.addLayout(selectors)
         right_layout.addWidget(self.header)
@@ -1041,7 +1052,15 @@ class AIClientDialog(QtWidgets.QDialog):
 
     @safe_ui
     def ensure_openai_catalog(self):
-        if not self.isVisible() or self.handle or is_offline() or self.provider.currentData() != 'openai':
+        if not self.isVisible() or self.handle:
+            return
+        if self.provider.currentData() == 'local':
+            if 'local' not in self.catalogs:
+                from model.LocalLLMClient import discover_local_models
+                self.catalogs['local'] = discover_local_models(self.connection_snapshot())
+                self.fill_models(self.model_id())
+            return
+        if is_offline() or self.provider.currentData() != 'openai':
             return
         config=self.connection_snapshot()
         try: selected_credential(config,'openai')
@@ -1287,6 +1306,13 @@ class AIClientDialog(QtWidgets.QDialog):
         }
         self.billing_hint.setText(billing_notes.get(provider, ""))
         self.billing_hint.setVisible(provider in billing_notes)
+        self.local_load_button.setVisible(provider == 'local')
+        self.local_unload_button.setVisible(provider == 'local')
+        if not self.handle:
+            can_request = (provider == 'local') or not is_offline()
+            self.send_button.setEnabled(can_request)
+            self.refresh_button.setEnabled(can_request)
+            self.retry_button.setEnabled(can_request)
         if provider == 'openai':
             if provider in self.catalogs:
                 note = f'已读取账号的 {len(rows)} 个聊天模型候选；是否可调用以实际权限为准。' if rows else '账号模型列表未返回可选聊天模型；可手动填写具体模型 ID。'
@@ -1295,15 +1321,27 @@ class AIClientDialog(QtWidgets.QDialog):
             if self.catalog_errors.get(provider):
                 note += '\n模型列表读取失败：' + self.catalog_errors[provider] + ' 可手动刷新或直接填写模型聊天。'
             self.catalog_hint.setText(note)
+        elif provider == 'local':
+            from model.LocalLLMClient import local_llm_manager
+            loaded = local_llm_manager().loaded_label()
+            if rows:
+                note = f'已发现 {len(rows)} 个本地模型（离线可用）。' + (f'当前常驻内存：{loaded}' if loaded else '发送首条消息时自动加载所选模型。')
+            else:
+                note = '尚未添加本地模型。点击上方「加载 GGUF…」直接选择已下载的 .gguf 文件（如 Gemma 4 12B）或模型文件夹。'
+            self.catalog_hint.setText(note)
         else:
             self.catalog_hint.setText('')
-        self.catalog_hint.setVisible(provider == 'openai')
+        self.catalog_hint.setVisible(provider in {'openai', 'local'})
         self.model.blockSignals(True)
         self.model.clear()
         for row in rows:
-            label = row["id"] + ("  [图片]" if row["vision"] else "") + ("  [免费]" if row["free"] else "") + ("  [免费额度适用]" if row.get("allowance") else "")
+            if provider == 'local':
+                label = row["name"] + ("  [图片]" if row.get("vision") else "")
+            else:
+                label = row["id"] + ("  [图片]" if row["vision"] else "") + ("  [免费]" if row["free"] else "") + ("  [免费额度适用]" if row.get("allowance") else "")
             self.model.addItem(label, row)
-            self.model.setItemData(self.model.count()-1, label + "\n" + row["name"], QtCore.Qt.ItemDataRole.ToolTipRole)
+            tip_extra = row.get("path") or row["name"]
+            self.model.setItemData(self.model.count()-1, label + "\n" + tip_extra, QtCore.Qt.ItemDataRole.ToolTipRole)
         target = next((index for index, row in enumerate(rows) if row["id"] == selected), None)
         if target is not None:
             self.model.setCurrentIndex(target)
@@ -1319,6 +1357,69 @@ class AIClientDialog(QtWidgets.QDialog):
         self.model.setToolTip(self.model_id() + '\n切换仅影响下一条请求；已有对话内容保留，不能用模型自我介绍判断真实模型。')
         self.sync_capabilities()
         self.update_offer_hint()
+
+    @safe_ui
+    def pick_local_model(self, _checked=False):
+        if self.handle:
+            return
+        menu = QtWidgets.QMenu(self)
+        act_gguf = menu.addAction("选择已下载的 .gguf 模型文件…")
+        act_dir = menu.addAction("选择模型文件夹 / HuggingFace 目录…")
+        act_bin = menu.addAction("指定 llama-server.exe 路径…")
+        chosen = menu.exec(self.local_load_button.mapToGlobal(QtCore.QPoint(0, self.local_load_button.height())))
+        if chosen is None:
+            return
+        from copy import deepcopy
+        from model.LocalLLMClient import LOCAL_CONFIG_KEY, discover_local_models, normalize_local_settings
+        full_cfg = self.context.load_config() or {}
+        old_entry = deepcopy(full_cfg.get(CONFIG_KEY)) if isinstance(full_cfg.get(CONFIG_KEY), dict) else {}
+        new_entry = deepcopy(old_entry)
+        local_cfg = normalize_local_settings(new_entry.get(LOCAL_CONFIG_KEY))
+        select_path = ""
+        if chosen is act_gguf:
+            paths, _ = QtWidgets.QFileDialog.getOpenFileNames(
+                self, "选择已下载的 GGUF 模型文件", "", "GGUF 模型 (*.gguf);;所有文件 (*)"
+            )
+            if not paths:
+                return
+            for p in paths:
+                norm = os.path.normpath(p)
+                if norm.casefold() not in {x.casefold() for x in local_cfg["model_files"]}:
+                    local_cfg["model_files"].append(norm)
+            select_path = os.path.normpath(paths[0])
+        elif chosen is act_dir:
+            folder = QtWidgets.QFileDialog.getExistingDirectory(self, "选择模型文件夹或 HuggingFace 模型目录")
+            if not folder:
+                return
+            norm = os.path.normpath(folder)
+            if norm.casefold() not in {x.casefold() for x in local_cfg["model_dirs"]}:
+                local_cfg["model_dirs"].append(norm)
+        elif chosen is act_bin:
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(
+                self, "选择 llama-server.exe", "", "可执行文件 (*.exe);;所有文件 (*)"
+            )
+            if not path:
+                return
+            local_cfg["llama_server_path"] = os.path.normpath(path)
+        new_entry[LOCAL_CONFIG_KEY] = normalize_local_settings(local_cfg)
+        self.context.patch_config({CONFIG_KEY: new_entry}, expected={CONFIG_KEY: old_entry})
+        rows = discover_local_models({CONFIG_KEY: new_entry})
+        self.catalogs['local'] = rows
+        target_id = ""
+        if select_path:
+            hit = next((r["id"] for r in rows if os.path.normpath(r.get("path", "")).casefold() == select_path.casefold()), "")
+            target_id = hit
+        self.fill_models(target_id or self.model_id())
+        self.status.setText("已更新本地模型列表。" if rows else "已保存配置，当前目录未扫描到 .gguf 或 HuggingFace 模型。")
+
+    @safe_ui
+    def unload_local_model_now(self, _checked=False):
+        if self.handle:
+            return
+        from model.LocalLLMClient import unload_local_model
+        released = unload_local_model()
+        self.fill_models(self.model_id())
+        self.status.setText(f"已卸载本地模型「{released}」，内存与显存已释放。" if released else "当前没有常驻内存的本地模型。")
 
     @safe_ui
     def refresh_models(self, _checked=False):
@@ -1353,13 +1454,17 @@ class AIClientDialog(QtWidgets.QDialog):
 
     def set_busy(self, busy):
         self.transcript.set_busy(busy)
+        is_local = self.provider.currentData() == 'local'
+        can_request = not busy and (is_local or not is_offline())
         self.batch_check_button.setEnabled(not busy and not is_offline())
-        self.send_button.setEnabled(not busy and not is_offline())
+        self.send_button.setEnabled(can_request)
         self.stop_button.setEnabled(busy)
         self.stop_button.setVisible(busy)
-        self.refresh_button.setEnabled(not busy and not is_offline())
+        self.refresh_button.setEnabled(can_request)
+        self.local_load_button.setEnabled(not busy)
+        self.local_unload_button.setEnabled(not busy)
         self.attach_button.setEnabled(not busy)
-        self.retry_button.setEnabled(not busy and not is_offline())
+        self.retry_button.setEnabled(can_request)
         self.delete_button.setEnabled(not busy)
         purging = busy and self.operation and self.operation.get('type') == 'purge'
         self.history.setEnabled(not purging)
@@ -1478,8 +1583,8 @@ class AIClientDialog(QtWidgets.QDialog):
         if self.handle:
             self.status.setText('请等待当前操作完成后再重试。')
             return
-        if is_offline():
-            self.status.setText('离线模式下不能重试请求。')
+        if is_offline() and self.provider.currentData() != 'local':
+            self.status.setText('离线模式下不能重试云端请求；可切换至“本地模型”离线使用。')
             return
         rows = self.store.messages(self.current_id)
         if not rows:

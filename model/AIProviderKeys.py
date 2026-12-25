@@ -35,6 +35,8 @@ def provider_config_snapshot(config, provider=None):
             snapshot["ai_model_client"] = copy.deepcopy(settings)
         elif provider == "cloudflare" and "cloudflare_account_id" in settings:
             snapshot["ai_model_client"] = {"cloudflare_account_id": settings["cloudflare_account_id"]}
+        elif provider == "local" and "local_models" in settings:
+            snapshot["ai_model_client"] = {"local_models": copy.deepcopy(settings["local_models"])}
     return snapshot
 
 
@@ -159,6 +161,9 @@ def provider_key_identity(config,provider):
 def pin_provider_config(config,provider):
     """Pin only the active credential at submission, not an entire key list."""
     if provider=='gemini': return {}
+    if provider=='local':
+        settings = config.get('ai_model_client') if isinstance(config.get('ai_model_client'), dict) else {}
+        return {'ai_model_client': {'local_models': copy.deepcopy(settings.get('local_models') or {})}}
     row=selected_credential(config,provider)
     result={KEYS_CONFIG_KEY:{provider:row['encrypted']}} if row else {}
     if provider=='cloudflare': result['ai_model_client']={'cloudflare_account_id':cloudflare_account(config)}

@@ -18,7 +18,8 @@ from model.AIChatCapabilities import apply_options
 from model.AIChatSources import response_metadata
 
 PROVIDERS = {"gemini": "Gemini", "mistral": "Mistral", "openrouter": "OpenRouter",
-             "cloudflare": "Cloudflare Workers AI", "groq": "Groq", "openai": "OpenAI / GPT"}
+             "cloudflare": "Cloudflare Workers AI", "groq": "Groq", "openai": "OpenAI / GPT",
+             "local": "本地模型"}
 OR_PUBLISHERS = {"google", "mistralai", "openai", "anthropic", "meta-llama", "microsoft",
                  "nvidia", "arcee-ai", "allenai", "cohere", "perplexity", "x-ai", "amazon",
                  "ai21labs", "ibm-granite"}
@@ -48,6 +49,10 @@ class AIProviderError(RuntimeError):
 
 def validate_model(provider, model):
     model = str(model).strip()
+    if provider == "local":
+        if not model or len(model) > 500 or "\n" in model or "\r" in model or ".." in model:
+            raise ValueError("请选择一个已添加的本地模型，或填写有效的本地模型路径。")
+        return model
     if provider == "gemini" and model.startswith("models/"):
         model = model[7:]
     if provider not in PROVIDERS or not MODEL_ID.fullmatch(model):
@@ -217,6 +222,10 @@ class AIProviderClient:
                 response.close()
 
     def list_models(self, provider, config, context, *, force=False):
+        if provider == "local":
+            from model.LocalLLMClient import discover_local_models
+            context.report("扫描本地模型…", 10)
+            return discover_local_models(config)
         require_online("查询 AI 模型列表")
         key = self._key(provider, None, config)
         account = cloudflare_account(config) if provider == "cloudflare" else ""
@@ -312,6 +321,13 @@ class AIProviderClient:
                 and not (foreign_only and provider == "groq" and row["id"].split("/")[0] not in GROQ_FOREIGN_PUBLISHERS)]
 
     def chat(self, provider, model, messages, options, config, context, *, on_delta=None):
+        if provider == "local":
+            from model.LocalLLMClient import local_llm_manager
+            model = validate_model(provider, model)
+            try:
+                return local_llm_manager().chat(model, messages, options, config, context, on_delta=on_delta)
+            except RuntimeError as error:
+                raise AIProviderError(str(error)) from None
         require_online("AI 聊天请求")
         model = validate_model(provider, model)
         key = self._key(provider, model, config)

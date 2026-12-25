@@ -69,6 +69,10 @@ def capabilities(provider, model, row=None, options=None):
         result['verbosity'] = 'verbosity' in supported
         result['web'] = not options.get('free_only', True)
         result['note'] = '专属参数依据账号模型目录；路由平台可能映射思考等级。联网插件可另外收费，仅免费模式下禁用联网。'
+    elif provider == 'local':
+        result['web'] = False
+        result['sampling'] = True
+        result['note'] = '本地模型在当前电脑离线运行，不消耗 API 额度；支持采样温度与 Top P。'
     if not result['sampling']:
         result['note'] = '当前推理模型／等级不支持采样参数；温度与 Top P 不发送，原值保留。'
     return result
