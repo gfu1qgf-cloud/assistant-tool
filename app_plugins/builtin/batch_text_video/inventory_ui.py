@@ -549,6 +549,10 @@ class InventoryBagWidget(QtWidgets.QFrame):
             " border: 1px solid #34D399; border-radius: 5px; padding: 2px 9px; font-size: 11px; font-weight: 700; }"
             "QPushButton#bagNewPoolBtn:hover, QPushButton#bagAddAssetBtn:hover { background: #14433C; }"
             "QScrollArea#bagScroll { background: transparent; border: none; }"
+            "QScrollArea#bagScroll QScrollBar:vertical { background: #09101E; width: 7px; margin: 2px 0; }"
+            "QScrollArea#bagScroll QScrollBar::handle:vertical { background: #263B59; border-radius: 3px; min-height: 22px; }"
+            "QScrollArea#bagScroll QScrollBar::handle:vertical:hover { background: #38BDF8; }"
+            "QScrollArea#bagScroll QScrollBar::add-line:vertical, QScrollArea#bagScroll QScrollBar::sub-line:vertical { height: 0; }"
         )
 
         root = QtWidgets.QVBoxLayout(self)

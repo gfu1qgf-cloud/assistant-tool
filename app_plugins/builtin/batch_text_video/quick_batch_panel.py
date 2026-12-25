@@ -101,12 +101,40 @@ class QuickBatchPanel(QtWidgets.QWidget):
         if hasattr(owner, "layer_panel") and owner.layer_panel is not None:
             owner.layer_panel.changed.connect(self.loadout_board.refresh)
 
-        # Compact bottom action & preview-task switcher bar
+        # Compact bottom action & preview-task switcher bar (unified dark navy-cyan theme)
         bar = QtWidgets.QFrame(self)
         bar.setObjectName("quickBatchFooter")
         bar.setStyleSheet(
-            "QFrame#quickBatchFooter { background: #0B1221; border: 1px solid #223554; border-radius: 9px; }"
-            "QLabel#quickQueueMeta { color: #94A3B8; font-size: 11px; background: transparent; }"
+            "QFrame#quickBatchFooter {"
+            " background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #0E182B, stop:1 #09101E);"
+            " border: 1.5px solid #2A4060; border-radius: 10px; }"
+            "QLabel#quickQueueMeta { color: #7C93B0; font-size: 11px; background: transparent; }"
+            "QComboBox#quickPreviewCombo {"
+            " background: #101B30; color: #E2F1FF; border: 1px solid #2A4060; border-radius: 6px;"
+            " padding: 3px 24px 3px 9px; font-size: 11px; min-height: 22px; }"
+            "QComboBox#quickPreviewCombo:hover, QComboBox#quickPreviewCombo:focus {"
+            " border-color: #38BDF8; background: #15243E; }"
+            "QComboBox#quickPreviewCombo:disabled { background: #0B1221; color: #475569; border-color: #1E293B; }"
+            "QComboBox#quickPreviewCombo::drop-down {"
+            " subcontrol-origin: padding; subcontrol-position: top right; width: 20px;"
+            " border-left: 1px solid #223554; border-top-right-radius: 6px; border-bottom-right-radius: 6px;"
+            " background: #13213A; }"
+            "QComboBox#quickPreviewCombo QAbstractItemView {"
+            " background: #0C1526; color: #E2F1FF; border: 1px solid #38BDF8;"
+            " selection-background-color: #173454; selection-color: #69F7D7; outline: 0; padding: 3px; }"
+            "QPushButton[footerBtn='secondary'] {"
+            " background: #101B30; color: #CBD5E1; border: 1px solid #2A4060; border-radius: 6px;"
+            " padding: 4px 11px; font-size: 11px; font-weight: 600; min-height: 22px; }"
+            "QPushButton[footerBtn='secondary']:hover {"
+            " background: #172B47; color: #E2F1FF; border-color: #38BDF8; }"
+            "QPushButton[footerBtn='secondary']:pressed { background: #0D192B; }"
+            "QPushButton[footerBtn='secondary']:disabled { background: #0B1221; color: #475569; border-color: #1E293B; }"
+            "QPushButton[footerBtn='primary'] {"
+            " background: #133955; color: #69F7D7; border: 1px solid #38BDF8; border-radius: 6px;"
+            " padding: 4px 13px; font-size: 11px; font-weight: 700; min-height: 22px; }"
+            "QPushButton[footerBtn='primary']:hover {"
+            " background: #1B4E73; color: #E2F1FF; border-color: #69F7D7; }"
+            "QPushButton[footerBtn='primary']:pressed { background: #0F2D45; }"
         )
         launch_row = QtWidgets.QHBoxLayout(bar)
         launch_row.setContentsMargins(10, 6, 10, 6)
@@ -117,6 +145,7 @@ class QuickBatchPanel(QtWidgets.QWidget):
         launch_row.addWidget(lbl)
 
         self.preview_job_combo = QtWidgets.QComboBox(bar)
+        self.preview_job_combo.setObjectName("quickPreviewCombo")
         self.preview_job_combo.setMinimumWidth(140)
         self.preview_job_combo.setMaximumWidth(240)
         self.preview_job_combo.setToolTip("切换右侧实时预览当前查看的队列任务")
@@ -130,20 +159,18 @@ class QuickBatchPanel(QtWidgets.QWidget):
         launch_row.addStretch()
 
         self.auto_pair_btn = QtWidgets.QPushButton("一键搭配", bar)
+        self.auto_pair_btn.setProperty("footerBtn", "secondary")
         self.auto_pair_btn.setToolTip("按当前文案池与背景池自动配对入队。")
         self.auto_pair_btn.clicked.connect(lambda: quick_auto_pair(self.owner))
 
         self.edit_in_studio_btn = QtWidgets.QPushButton("去工坊精调", bar)
+        self.edit_in_studio_btn.setProperty("footerBtn", "secondary")
         self.edit_in_studio_btn.setToolTip("切换到完整「工坊精调」界面细调图层与参数。")
         self.edit_in_studio_btn.clicked.connect(lambda: self.owner.set_workspace_mode("studio"))
 
         self.goto_render_btn = QtWidgets.QPushButton("前往渲染队列 →", bar)
+        self.goto_render_btn.setProperty("footerBtn", "primary")
         self.goto_render_btn.setToolTip("直接跳转到原有渲染队列面板管理任务并开始批量渲染。")
-        self.goto_render_btn.setStyleSheet(
-            "QPushButton { background: #133955; color: #E2F1FF; border: 1px solid #38BDF8;"
-            " border-radius: 6px; padding: 4px 12px; font-weight: 700; }"
-            "QPushButton:hover { background: #1B4E73; }"
-        )
         self.goto_render_btn.clicked.connect(self._jump_to_render_queue)
 
         for btn in (self.auto_pair_btn, self.edit_in_studio_btn, self.goto_render_btn):
