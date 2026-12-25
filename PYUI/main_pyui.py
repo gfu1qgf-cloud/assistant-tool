@@ -1223,7 +1223,7 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
 
     @contextmanager
     def batchTaskTableUpdate(self):
-        """Suspend ResizeToContents and model signals so bulk updates stay O(N) instead of O(N^2)."""
+        """Suspend ResizeToContents and repaints so bulk updates stay O(N) instead of O(N^2)."""
         depth = getattr(self, '_task_table_batch_depth', 0)
         self._task_table_batch_depth = depth + 1
         if depth > 0:
@@ -1237,15 +1237,13 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         updates = table.updatesEnabled()
         prev_modes = [header.sectionResizeMode(col) for col in range(table.columnCount())]
         table_blocker = QtCore.QSignalBlocker(table)
-        model = table.model()
-        model_blocker = QtCore.QSignalBlocker(model) if model is not None else None
         table.setUpdatesEnabled(False)
         try:
-            header.setSectionResizeMode(QHeaderView.Interactive)
+            interactive = getattr(QHeaderView, 'Interactive', QHeaderView.ResizeMode.Interactive)
+            header.setSectionResizeMode(interactive)
             yield
         finally:
             self._task_table_batch_depth -= 1
-            del model_blocker
             del table_blocker
             for col, mode in enumerate(prev_modes):
                 if col < table.columnCount():
