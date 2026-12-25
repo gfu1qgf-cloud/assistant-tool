@@ -76,3 +76,41 @@ class PluginTabPage:
     title: str
     factory: Callable
     order: int = 100
+
+
+PLUGIN_PERMISSIONS = frozenset({
+    "storage",
+    "network",
+    "background_tasks",
+    "google_account",
+    "workflow",
+    "events",
+    "ui",
+})
+
+
+@dataclass(frozen=True)
+class PluginManifest:
+    """Declarative metadata, permissions and settings schema for a plugin."""
+
+    plugin_id: str
+    name: str
+    version: str = "1.0.0"
+    description: str = ""
+    permissions: FrozenSet[str] = frozenset()
+    settings_schema: tuple = ()
+    min_host_version: int = 1
+
+    def __post_init__(self):
+        if not str(self.plugin_id or "").strip():
+            raise ValueError("PluginManifest 必须提供非空 plugin_id。")
+        if not str(self.name or "").strip():
+            raise ValueError("PluginManifest 必须提供非空 name。")
+        invalid = set(self.permissions) - set(PLUGIN_PERMISSIONS)
+        if invalid:
+            raise ValueError(f"PluginManifest 包含未知权限：{sorted(invalid)}")
+        if int(self.min_host_version) < 1:
+            raise ValueError("min_host_version 必须大于等于 1。")
+
+
+from app_plugins.events import PluginEvent, PluginEventBus  # noqa: E402,F401

@@ -12,9 +12,11 @@ from app_plugins.api import (
     TOOLS_MENU,
     PluginCommand,
     PluginMainWidget,
+    PluginManifest,
     PluginSettingsPage,
     PluginTabPage,
 )
+from app_plugins.events import PluginEventBus
 from app_plugins.menu_usage import PluginMenuUsage, arrange_menu
 
 
@@ -441,6 +443,18 @@ class PluginContext:
         """Only an opaque credential session may enter plugin job snapshots."""
         return self._host.prepare_elevenlabs()
 
+    def register_manifest(self, manifest):
+        return self._host.register_manifest(self.plugin_id, manifest)
+
+    def publish_event(self, topic, payload=None):
+        return self._host.publish_event(self.plugin_id, topic, payload)
+
+    def subscribe_event(self, pattern, handler):
+        return self._host.subscribe_event(self.plugin_id, pattern, handler)
+
+    def unsubscribe_event(self, subscription_id):
+        return self._host.event_bus.unsubscribe(subscription_id)
+
     def log(self, message, level=logging.INFO):
         self._host.main_window.appendLog(
             f"[插件/{self.plugin_id}] {message}",
@@ -583,6 +597,11 @@ class PluginHost:
         self.main_window = main_window
         self._plugins = OrderedDict()
         self._contexts = {}
+        self._manifests = OrderedDict()
+        self.event_bus = PluginEventBus(
+            logger=lambda msg: main_window.appendLog(msg, end="", level=logging.ERROR)
+            if hasattr(main_window, "appendLog") else None
+        )
         self._commands = OrderedDict()
         self._settings_pages = OrderedDict()
         self._settings_controllers = []
@@ -808,8 +827,13 @@ class PluginHost:
         self._plugins[plugin_id] = plugin
         self._contexts[plugin_id] = context
         try:
+            declared_manifest = getattr(plugin, "manifest", None)
+            if isinstance(declared_manifest, PluginManifest):
+                self.register_manifest(plugin_id, declared_manifest)
             plugin.register(context)
         except Exception:
+            self.event_bus.unsubscribe_owner(plugin_id)
+            self._manifests.pop(plugin_id, None)
             self.google_authorizations.unregister_owner(plugin_id)
             if self._task_badge_controller is not None: self._task_badge_controller.clear(plugin_id)
             self._plugins.pop(plugin_id, None)
@@ -837,6 +861,31 @@ class PluginHost:
 
     def plugin(self, plugin_id):
         return self._plugins.get(plugin_id)
+
+    def register_manifest(self, plugin_id, manifest):
+        if not isinstance(manifest, PluginManifest):
+            raise TypeError("register_manifest 只接受 PluginManifest。")
+        if manifest.plugin_id != plugin_id:
+            raise ValueError(f"PluginManifest.plugin_id ({manifest.plugin_id}) 与插件 ID ({plugin_id}) 不一致。")
+        if manifest.min_host_version > self.api_version:
+            raise RuntimeError(
+                f"插件 {plugin_id} 清单要求宿主接口版本 {manifest.min_host_version}，当前仅支持 {self.api_version}。"
+            )
+        self._manifests[plugin_id] = manifest
+        return manifest
+
+    def plugin_manifest(self, plugin_id):
+        return self._manifests.get(plugin_id)
+
+    def publish_event(self, source_plugin_id, topic, payload=None):
+        if source_plugin_id != "core" and not self.is_enabled(source_plugin_id):
+            raise RuntimeError("插件已禁用，不能发布事件。")
+        return self.event_bus.publish(source_plugin_id, topic, payload)
+
+    def subscribe_event(self, plugin_id, pattern, handler):
+        if plugin_id != "core" and not self.is_enabled(plugin_id):
+            raise RuntimeError("插件已禁用，不能订阅事件。")
+        return self.event_bus.subscribe(plugin_id, pattern, handler)
 
     def register_command(self, plugin_id, command):
         if not isinstance(command, PluginCommand):
