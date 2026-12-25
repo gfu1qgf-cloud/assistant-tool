@@ -80,6 +80,7 @@ def stage_review_drafts(config, records, *, path=None, today=None):
     today = today or date.today()
     submitter = review_submitter(config)
     count = 0
+    changed = False
     with _LOCK:
         rows = _load(path)
         history = read_review_history().get("items", {})
@@ -97,11 +98,16 @@ def stage_review_drafts(config, records, *, path=None, today=None):
             previous = history.get(key, {})
             queued = latest.get(key)
             revision = _review_revision(record)
+            is_drive_update = str(record.get("action") or "").startswith("updated")
             if not (record.get("review_routed") or record.get("final_review_decision") == "review"
                     or previous or queued):
                 continue
             row_id = json.dumps([key, revision], ensure_ascii=False)
             if row_id in rows:
+                existing = rows[row_id]
+                if (is_drive_update or previous) and not existing.get("review_resubmitted"):
+                    existing["review_resubmitted"] = True
+                    changed = True
                 continue
             if previous:
                 last_revision = previous.get("review_revision")
@@ -114,12 +120,12 @@ def stage_review_drafts(config, records, *, path=None, today=None):
                 last_revision = queued.get("review_revision") or ""
                 if (not revision or (revision.startswith("time:") and last_revision.startswith("time:")
                                      and revision <= last_revision)
-                        or (not last_revision and not str(record.get("action") or "").startswith("updated"))):
+                        or (not last_revision and not is_drive_update)):
                     continue
                 if not queued.get("pasted"):
                     queued["superseded"] = True
             name = str(record.get("name") or Path(str(record.get("local_file") or "")).name or "未命名视频")
-            is_update = bool(previous or (queued and queued.get("pasted")))
+            is_update = bool(previous or is_drive_update or (queued and queued.get("pasted")))
             draft_day = record.get("draft_date")
             row = {"id": row_id, "key": key, "date": draft_day if _valid_day(draft_day) else today.isoformat(),
                    "submitter": submitter, "link": link, "name": name, "review_revision": revision,
@@ -127,7 +133,8 @@ def stage_review_drafts(config, records, *, path=None, today=None):
                    **{field: str(record.get(field) or "") for field in ("local_admin", "local_task_name", "local_task_id")}}
             rows[row_id] = latest[key] = row
             count += 1
-        if count:
+            changed = True
+        if changed:
             _save(path, rows)
     return count
 
@@ -194,8 +201,8 @@ def review_drafts_tsv(rows, fallback_submitter=""):
     def linked_filename(row):
         title = row["name"]
         revision = row.get("review_revision")
-        if row.get("review_resubmitted") and revision:
-            title = f"【更新版:{revision}】{title}"
+        if row.get("review_resubmitted"):
+            title = f"【更新版:{revision}】{title}" if revision else f"【更新版】{title}"
         # A Google Drive filename can have tabs/line breaks. Keep each
         # submission on one clipboard row, then escape formula string quotes.
         title = re.sub(r"[\x00-\x1f\x7f]+", " ", title).strip() or "未命名视频"

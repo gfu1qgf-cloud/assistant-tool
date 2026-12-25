@@ -135,19 +135,21 @@ class ReviewDraftDialog(QtWidgets.QDialog):
             self.table.setRowCount(len(self.visible_rows))
             for index, row in enumerate(self.visible_rows):
                 updated = row["id"] in updates
-                title = ("【更新】" if updated else "") + row["name"]
+                title = ("【更新版】" if updated else "") + row["name"]
                 for col, value in enumerate((row["date"], row["submitter"] or fallback, title)):
                     item = QtWidgets.QTableWidgetItem(value)
                     state = "已被同链接新版替换，不再作为待填行" if row.get("superseded") else (
                         "已粘贴" if row.get("pasted") else "未标记粘贴")
                     tip = row["name"] + "\n" + state
                     if updated:
-                        tip += "\n同一成品链接的后续版本。"
+                        tip += "\n同一成品链接的更新版本。"
                     if col == 2 and not row.get("superseded"):
                         tip += "\n双击打开：" + row["link"]
                         item.setForeground(self.table.palette().color(QtGui.QPalette.ColorRole.Link))
                         font = item.font()
                         font.setUnderline(True)
+                        if updated:
+                            font.setBold(True)
                         item.setFont(font)
                     elif not self._pending(row):
                         item.setForeground(self.table.palette().color(QtGui.QPalette.ColorRole.PlaceholderText))

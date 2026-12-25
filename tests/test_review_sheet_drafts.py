@@ -151,16 +151,47 @@ class ReviewSheetDraftTests(unittest.TestCase):
             before = self.path.read_bytes()
             dialog.refresh()
             self.assertEqual(dialog.table.rowCount(), 20)
-            self.assertEqual(dialog.table.item(0, 2).text(), "【更新】同一成品.mp4")
+            self.assertEqual(dialog.table.item(0, 2).text(), "【更新版】同一成品.mp4")
+            self.assertTrue(dialog.table.item(0, 2).font().bold())
             self.assertEqual(dialog.table.verticalScrollBar().value(), 0)
             self.assertEqual(self.path.read_bytes(), before)
             with patch("app_plugins.builtin.task_delivery_review_drafts.set_internal_clipboard_text") as clipboard:
                 dialog.copy_all_button.click()
             copied = clipboard.call_args.args[0].splitlines()
             self.assertTrue(copied[0].endswith('"initial-00.mp4")'))
-            self.assertEqual(copied[-1], f'{today}\t提交人\t=HYPERLINK("https://drive.google.com/file/d/same-link/view","同一成品.mp4")')
+            self.assertTrue(copied[-1].startswith(f"{today}\t提交人\t=HYPERLINK("))
+            self.assertTrue(copied[-1].endswith(f'"【更新版:time:{today}T18:56:00Z】同一成品.mp4")'))
         finally:
             dialog.close()
+
+    def test_drive_updated_action_marks_update_prefix_even_without_prior_history_or_draft(self):
+        today = date.today()
+        record = upload("only-updated", name="修改后成品.mp4", modifiedTime=f"{today}T12:00:00Z", action="updated")
+        self.assertEqual(drafts.stage_review_drafts(CONFIG, [record], today=today), 1)
+        [row] = drafts.review_drafts()
+        self.assertTrue(row["review_resubmitted"])
+        formula = drafts.review_drafts_tsv([row]).split("\t")[2]
+        self.assertTrue(formula.endswith(f'"【更新版:time:{today}T12:00:00Z】修改后成品.mp4")'))
+
+    def test_recover_backfills_missing_update_flag_on_existing_draft(self):
+        today = date.today()
+        stamp = f"{today}T09:30:00Z"
+        # Simulate an existing draft saved before drive_action was respected.
+        drafts.stage_review_drafts(CONFIG, [upload("existing-upd", name="旧漏标.mp4", modifiedTime=stamp)], today=today)
+        self.assertFalse(drafts.review_drafts()[0]["review_resubmitted"])
+        ledger = {"records": [{
+            "source": "upload",
+            "recorded_at": stamp,
+            "drive_modified_at": stamp,
+            "drive_file_id": "existing-upd",
+            "drive_action": "updated_previous_batch",
+            "remote_prefix": "review/person",
+            "file_name": "旧漏标.mp4",
+        }]}
+        with patch("model.VideoUploadHistory.load_video_upload_history", return_value=ledger):
+            self.assertEqual(drafts.recover_recent_review_drafts(CONFIG, today=today), 0)
+        [row] = drafts.review_drafts()
+        self.assertTrue(row["review_resubmitted"])
 
     def test_refresh_keeps_historical_selection_and_shows_today_pending_count(self):
         self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
