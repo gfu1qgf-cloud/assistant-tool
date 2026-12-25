@@ -21,7 +21,7 @@ from .gesture_config import (
     GESTURE_ACTIONS, default_gesture_settings, format_gesture_arrows,
     normalize_gesture_code, normalize_gesture_settings,
 )
-from .gesture_dialog import GestureRuleDialog
+from .gesture_dialog import GestureRuleDialog, TextGestureDialog
 from .ipc import (
     WorkbenchHostServer, deserialize_clip, serialize_clip,
     serialize_indicator, serialize_operations, workbench_pipe_name,
@@ -34,6 +34,9 @@ from .qr_totp import (
 )
 from .route_history import HISTORY_FILE, RouteHistory, file_kind
 from .task_progress import task_indicator
+from .text_gesture import (
+    TRIGGER_MODIFIER_CHOICES, default_text_gesture_settings, normalize_text_gesture_settings,
+)
 
 
 CONFIG_KEY = "quick_workbench"
@@ -312,7 +315,14 @@ class QuickWorkbenchGestureSettings:
         form.addRow("忽略的软件进程：", self.excluded_apps)
         layout.addLayout(form)
 
-        self.table = QtWidgets.QTableWidget(0, 4, self.widget)
+        self.tabs = QtWidgets.QTabWidget(self.widget)
+        layout.addWidget(self.tabs, 1)
+
+        # --- Tab 1: 8-Direction Mouse Gestures ---
+        dir_tab = QtWidgets.QWidget(self.tabs)
+        dir_layout = QtWidgets.QVBoxLayout(dir_tab)
+
+        self.table = QtWidgets.QTableWidget(0, 4, dir_tab)
         self.table.setHorizontalHeaderLabels(["启用", "手势方向（双击录制）", "执行动作", "自定义快捷键"])
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
@@ -324,14 +334,14 @@ class QuickWorkbenchGestureSettings:
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.cellDoubleClicked.connect(self._on_cell_double_clicked)
-        self.table.setMinimumHeight(240)
-        layout.addWidget(self.table, 1)
+        self.table.setMinimumHeight(210)
+        dir_layout.addWidget(self.table, 1)
 
         btn_row = QtWidgets.QHBoxLayout()
-        add_btn = QtWidgets.QPushButton("＋ 录制 / 新增手势…", self.widget)
-        edit_btn = QtWidgets.QPushButton("编辑选中…", self.widget)
-        del_btn = QtWidgets.QPushButton("删除选中", self.widget)
-        reset_btn = QtWidgets.QPushButton("恢复默认手势", self.widget)
+        add_btn = QtWidgets.QPushButton("＋ 录制 / 新增手势…", dir_tab)
+        edit_btn = QtWidgets.QPushButton("编辑选中…", dir_tab)
+        del_btn = QtWidgets.QPushButton("删除选中", dir_tab)
+        reset_btn = QtWidgets.QPushButton("恢复默认手势", dir_tab)
         add_btn.clicked.connect(self._add_rule_via_dialog)
         edit_btn.clicked.connect(self._edit_selected_row)
         del_btn.clicked.connect(self._remove_selected_row)
@@ -341,15 +351,80 @@ class QuickWorkbenchGestureSettings:
         btn_row.addWidget(del_btn)
         btn_row.addStretch()
         btn_row.addWidget(reset_btn)
-        layout.addLayout(btn_row)
+        dir_layout.addLayout(btn_row)
 
         note = WrappedHint(
             "点击「＋ 录制 / 新增手势…」或双击表格中的任意手势，即可打开手势画板直接按住左键画出手势或点选 8 方向箭头。"
             "预设已对齐 WGestures 经典默认手势（↗ 最大化、↙ 最小化、↘ 显示桌面、↑→↑ 窗口置顶、↓← 关闭窗口、→↓→ 切换窗口等）。",
-            self.widget,
+            dir_tab,
         )
         note.setWordWrap(True)
-        layout.addWidget(note)
+        dir_layout.addWidget(note)
+        self.tabs.addTab(dir_tab, "方向手势 (8 方向)")
+
+        # --- Tab 2: Multi-stroke Text Gestures ---
+        text_tab = QtWidgets.QWidget(self.tabs)
+        text_layout = QtWidgets.QVBoxLayout(text_tab)
+
+        self.text_enabled = QtWidgets.QCheckBox("启用文字手势（在窗口上写出文字或符号触发对应动作）", text_tab)
+        text_layout.addWidget(self.text_enabled)
+
+        text_form = QtWidgets.QFormLayout()
+        self.text_modifier = QtWidgets.QComboBox(text_tab)
+        for label, code in TRIGGER_MODIFIER_CHOICES:
+            self.text_modifier.addItem(label, code)
+        self.text_timeout = QtWidgets.QSpinBox(text_tab)
+        self.text_timeout.setRange(250, 2000)
+        self.text_timeout.setSingleStep(50)
+        self.text_timeout.setSuffix(" ms")
+        self.text_timeout.setToolTip(
+            "写完一笔后等待下一笔的时间。如果书写节奏偏慢可调大（如 900~1200 ms），超时后自动识别并触发。"
+        )
+        text_form.addRow("第一笔触发方式：", self.text_modifier)
+        text_form.addRow("多笔等待间隔：", self.text_timeout)
+        text_layout.addLayout(text_form)
+
+        self.text_table = QtWidgets.QTableWidget(0, 5, text_tab)
+        self.text_table.setHorizontalHeaderLabels(["启用", "字符名称（双击录制）", "笔画", "执行动作", "自定义快捷键"])
+        t_header = self.text_table.horizontalHeader()
+        t_header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        t_header.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        t_header.setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        t_header.setSectionResizeMode(3, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        t_header.setSectionResizeMode(4, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        self.text_table.verticalHeader().setVisible(False)
+        self.text_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        self.text_table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
+        self.text_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.text_table.cellDoubleClicked.connect(self._on_text_cell_double_clicked)
+        self.text_table.setMinimumHeight(180)
+        text_layout.addWidget(self.text_table, 1)
+
+        text_btn_row = QtWidgets.QHBoxLayout()
+        t_add_btn = QtWidgets.QPushButton("＋ 录制新文字手势…", text_tab)
+        t_edit_btn = QtWidgets.QPushButton("编辑选中…", text_tab)
+        t_del_btn = QtWidgets.QPushButton("删除选中", text_tab)
+        t_reset_btn = QtWidgets.QPushButton("恢复默认文字手势", text_tab)
+        t_add_btn.clicked.connect(self._add_text_template_via_dialog)
+        t_edit_btn.clicked.connect(self._edit_selected_text_row)
+        t_del_btn.clicked.connect(self._remove_selected_text_row)
+        t_reset_btn.clicked.connect(self._restore_default_text_templates)
+        text_btn_row.addWidget(t_add_btn)
+        text_btn_row.addWidget(t_edit_btn)
+        text_btn_row.addWidget(t_del_btn)
+        text_btn_row.addStretch()
+        text_btn_row.addWidget(t_reset_btn)
+        text_layout.addLayout(text_btn_row)
+
+        text_note = WrappedHint(
+            "使用方法：第一笔按住触发键（默认 Ctrl）+ 鼠标右键写出，松开后在「多笔等待间隔」内直接按住右键续写后续笔画。"
+            "停笔超时后，轨迹会缩小飞向悬浮球并触发燃烧消散动效；若识别结果接近，会在悬浮球旁弹出候选操作列表供手动点击或取消。按 Esc 或左键可随时取消。",
+            text_tab,
+        )
+        text_note.setWordWrap(True)
+        text_layout.addWidget(text_note)
+        self.tabs.addTab(text_tab, "文字手势 (多笔画)")
+
         self.load_config({})
 
     def _append_rule_row(self, rule):
@@ -467,6 +542,139 @@ class QuickWorkbenchGestureSettings:
     def _restore_defaults(self):
         self._populate(default_gesture_settings())
 
+    # --- Text gesture table helpers ---
+
+    def _append_text_row(self, tpl):
+        row = self.text_table.rowCount()
+        self.text_table.insertRow(row)
+
+        chk_box = QtWidgets.QCheckBox(self.text_table)
+        chk_box.setChecked(bool(tpl.get("enabled", True)))
+        chk_wrap = QtWidgets.QWidget(self.text_table)
+        chk_lay = QtWidgets.QHBoxLayout(chk_wrap)
+        chk_lay.setContentsMargins(6, 0, 6, 0)
+        chk_lay.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        chk_lay.addWidget(chk_box)
+        self.text_table.setCellWidget(row, 0, chk_wrap)
+
+        strokes = tpl.get("strokes") or []
+        name_item = QtWidgets.QTableWidgetItem(str(tpl.get("name") or ""))
+        name_item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        name_item.setData(QtCore.Qt.ItemDataRole.UserRole, strokes)
+        name_item.setToolTip("双击打开文字手势画板重新录制笔画")
+        self.text_table.setItem(row, 1, name_item)
+
+        stroke_item = QtWidgets.QTableWidgetItem(f"{len(strokes)} 笔")
+        stroke_item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.text_table.setItem(row, 2, stroke_item)
+
+        combo = QtWidgets.QComboBox(self.text_table)
+        for action_id, label, category in GESTURE_ACTIONS:
+            combo.addItem(f"[{category}] {label}", action_id)
+        idx = combo.findData(tpl.get("action", "window_toggle_topmost"))
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+        self.text_table.setCellWidget(row, 3, combo)
+
+        sc_edit = QtWidgets.QLineEdit(self.text_table)
+        sc_edit.setPlaceholderText("如 Ctrl+Shift+S")
+        sc_edit.setText(str(tpl.get("shortcut") or ""))
+        sc_edit.setEnabled(combo.currentData() == "custom_shortcut")
+        combo.currentIndexChanged.connect(lambda _i, c=combo, e=sc_edit: e.setEnabled(c.currentData() == "custom_shortcut"))
+        self.text_table.setCellWidget(row, 4, sc_edit)
+        return row
+
+    def _text_row_template(self, row):
+        chk_wrap = self.text_table.cellWidget(row, 0)
+        chk = chk_wrap.findChild(QtWidgets.QCheckBox) if chk_wrap else None
+        name_item = self.text_table.item(row, 1)
+        combo = self.text_table.cellWidget(row, 3)
+        sc_edit = self.text_table.cellWidget(row, 4)
+        return {
+            "name": name_item.text().strip() if name_item else "",
+            "strokes": (name_item.data(QtCore.Qt.ItemDataRole.UserRole) or []) if name_item else [],
+            "action": combo.currentData() if combo else "window_toggle_topmost",
+            "shortcut": sc_edit.text().strip() if sc_edit else "",
+            "enabled": bool(chk.isChecked()) if chk else True,
+        }
+
+    def _existing_text_names(self, *, exclude_row=-1):
+        names = set()
+        for r in range(self.text_table.rowCount()):
+            if r == exclude_row:
+                continue
+            item = self.text_table.item(r, 1)
+            name = item.text().strip() if item else ""
+            if name:
+                names.add(name)
+        return names
+
+    def _add_text_template_via_dialog(self):
+        dialog = TextGestureDialog(
+            existing_names=self._existing_text_names(),
+            parent=self.widget,
+        )
+        if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted and dialog.template():
+            row = self._append_text_row(dialog.template())
+            self.text_table.selectRow(row)
+            self.text_table.scrollToItem(self.text_table.item(row, 1))
+
+    def _edit_text_row(self, row):
+        if row < 0 or row >= self.text_table.rowCount():
+            return
+        dialog = TextGestureDialog(
+            template=self._text_row_template(row),
+            existing_names=self._existing_text_names(exclude_row=row),
+            parent=self.widget,
+        )
+        if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted and dialog.template():
+            updated = dialog.template()
+            chk_wrap = self.text_table.cellWidget(row, 0)
+            chk = chk_wrap.findChild(QtWidgets.QCheckBox) if chk_wrap else None
+            if chk is not None:
+                chk.setChecked(updated["enabled"])
+            name_item = self.text_table.item(row, 1)
+            if name_item is not None:
+                name_item.setText(updated["name"])
+                name_item.setData(QtCore.Qt.ItemDataRole.UserRole, updated["strokes"])
+            stroke_item = self.text_table.item(row, 2)
+            if stroke_item is not None:
+                stroke_item.setText(f"{len(updated['strokes'])} 笔")
+            combo = self.text_table.cellWidget(row, 3)
+            if combo is not None:
+                idx = combo.findData(updated["action"])
+                if idx >= 0:
+                    combo.setCurrentIndex(idx)
+            sc_edit = self.text_table.cellWidget(row, 4)
+            if sc_edit is not None:
+                sc_edit.setText(updated["shortcut"])
+                sc_edit.setEnabled(updated["action"] == "custom_shortcut")
+
+    def _edit_selected_text_row(self):
+        self._edit_text_row(self.text_table.currentRow())
+
+    def _on_text_cell_double_clicked(self, row, _column):
+        self._edit_text_row(row)
+
+    def _remove_selected_text_row(self):
+        row = self.text_table.currentRow()
+        if row >= 0:
+            self.text_table.removeRow(row)
+
+    def _populate_text_gestures(self, tg):
+        tg = normalize_text_gesture_settings(tg)
+        self.text_enabled.setChecked(tg["enabled"])
+        idx = self.text_modifier.findData(tg["trigger_modifier"])
+        if idx >= 0:
+            self.text_modifier.setCurrentIndex(idx)
+        self.text_timeout.setValue(tg["stroke_timeout_ms"])
+        self.text_table.setRowCount(0)
+        for tpl in tg["templates"]:
+            self._append_text_row(tpl)
+
+    def _restore_default_text_templates(self):
+        self._populate_text_gestures(default_text_gesture_settings())
+
     def _populate(self, mg):
         self.enabled.setChecked(mg["enabled"])
         self.allow_diagonals.setChecked(mg["allow_diagonals"])
@@ -477,6 +685,7 @@ class QuickWorkbenchGestureSettings:
         self.table.setRowCount(0)
         for rule in mg["rules"]:
             self._append_rule_row(rule)
+        self._populate_text_gestures(mg.get("text_gestures"))
 
     def load_config(self, config):
         self._populate(_settings(config)["mouse_gestures"])
@@ -509,11 +718,29 @@ class QuickWorkbenchGestureSettings:
             })
         return rules
 
+    def _collect_text_templates(self):
+        templates = []
+        seen = set()
+        for row in range(self.text_table.rowCount()):
+            tpl = self._text_row_template(row)
+            name = tpl["name"]
+            if not name or not tpl["strokes"]:
+                continue
+            if name in seen:
+                raise ValueError(f"文字手势「{name}」重复配置，请保留一条。")
+            seen.add(name)
+            if tpl["action"] == "custom_shortcut" and not tpl["shortcut"]:
+                raise ValueError(f"文字手势「{name}」选择了自定义快捷键，但未填写按键组合。")
+            templates.append(tpl)
+        return templates
+
     def validate(self):
         self._collect_rules()
+        self._collect_text_templates()
 
     def update_config(self, config):
         rules = self._collect_rules()
+        text_templates = self._collect_text_templates()
         excluded = [part.strip() for part in self.excluded_apps.text().split(",") if part.strip()]
         entry = dict(config.get(CONFIG_KEY)) if isinstance(config.get(CONFIG_KEY), dict) else {}
         entry["mouse_gestures"] = normalize_gesture_settings({
@@ -524,6 +751,12 @@ class QuickWorkbenchGestureSettings:
             "show_label": self.show_label.isChecked(),
             "excluded_apps": excluded,
             "rules": rules,
+            "text_gestures": {
+                "enabled": self.text_enabled.isChecked(),
+                "trigger_modifier": self.text_modifier.currentData() or "ctrl",
+                "stroke_timeout_ms": self.text_timeout.value(),
+                "templates": text_templates,
+            },
         })
         config[CONFIG_KEY] = entry
 

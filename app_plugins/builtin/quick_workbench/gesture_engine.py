@@ -8,7 +8,9 @@ from ctypes import wintypes
 import math
 import os
 from pathlib import Path
+import random
 import threading
+import time
 
 from qt_compat import QtCore, QtGui, QtWidgets
 from .gesture_config import (
@@ -16,6 +18,7 @@ from .gesture_config import (
     format_gesture_arrows,
     normalize_gesture_settings,
 )
+from .text_gesture import match_text_gesture
 
 IS_WINDOWS = os.name == "nt"
 
@@ -678,12 +681,21 @@ class GestureTracker:
         return True, changed
 
 
+_TRIGGER_MODIFIER_VK = {
+    "ctrl": 0x11,
+    "alt": 0x12,
+    "shift": 0x10,
+}
+
+
 class MouseGestureHook(QtCore.QObject):
     """Ultra-lightweight Win32 WH_MOUSE_LL listener (O(1) per mouse-move, zero hook lag)."""
 
     gesture_started = QtCore.Signal(int, int)
     gesture_finished = QtCore.Signal(int)
     gesture_cancelled = QtCore.Signal()
+    text_stroke_started = QtCore.Signal(int, int, int)
+    text_stroke_finished = QtCore.Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -693,6 +705,9 @@ class MouseGestureHook(QtCore.QObject):
         self._paused = False
         self._threshold = 16
         self._excluded = frozenset()
+        self._text_enabled = True
+        self._text_mod_vk = 0x11
+        self._text_session_active = False
         self._pending_points = []
 
         self._thread = None
@@ -704,6 +719,7 @@ class MouseGestureHook(QtCore.QObject):
         # Hook-thread-only tracking state (tiny integer ops only)
         self._tracking = False
         self._activated = False
+        self._is_text_stroke = False
         self._swallow_next_rup = False
         self._start_x = 0
         self._start_y = 0
@@ -712,20 +728,28 @@ class MouseGestureHook(QtCore.QObject):
         self._active_threshold_sq = 256
         self._target_hwnd = 0
 
-    def configure(self, *, enabled, paused, threshold, excluded_apps):
+    def configure(self, *, enabled, paused, threshold, excluded_apps, text_enabled=True, text_modifier="ctrl"):
         with self._lock:
             self._enabled = bool(enabled)
             self._paused = bool(paused)
             self._threshold = max(10, min(60, int(threshold)))
             self._excluded = frozenset(str(app).casefold() for app in excluded_apps if app)
+            self._text_enabled = bool(text_enabled)
+            self._text_mod_vk = _TRIGGER_MODIFIER_VK.get(str(text_modifier).lower(), 0x11)
+
+    def set_text_session_active(self, active):
+        with self._lock:
+            self._text_session_active = bool(active)
 
     def cancel_active_stroke(self):
         """Cancel an in-progress gesture from the UI thread (e.g. when Esc is pressed)."""
         self._tracking = False
         self._activated = False
+        self._is_text_stroke = False
         self._swallow_next_rup = True
         self._target_hwnd = 0
         with self._lock:
+            self._text_session_active = False
             self._pending_points = []
 
     def drain_points(self):
@@ -775,6 +799,7 @@ class MouseGestureHook(QtCore.QObject):
     def _reset_tracking(self):
         self._tracking = False
         self._activated = False
+        self._is_text_stroke = False
         self._target_hwnd = 0
 
     def _low_level_mouse_proc(self, n_code, w_param, l_param):
@@ -798,6 +823,9 @@ class MouseGestureHook(QtCore.QObject):
                 active = self._enabled and not self._paused
                 threshold = self._threshold
                 excluded = self._excluded
+                text_enabled = self._text_enabled
+                text_mod_vk = self._text_mod_vk
+                text_session = self._text_session_active
             if not active:
                 return user32.CallNextHookEx(self._hook_handle, n_code, w_param, l_param)
 
@@ -805,16 +833,18 @@ class MouseGestureHook(QtCore.QObject):
             if hwnd and window_pid(hwnd) == self._own_pid:
                 return user32.CallNextHookEx(self._hook_handle, n_code, w_param, l_param)
 
-            if hwnd and excluded:
+            if hwnd and excluded and not text_session:
                 proc = process_name_for_hwnd(hwnd).casefold()
                 if proc and proc in excluded:
                     return user32.CallNextHookEx(self._hook_handle, n_code, w_param, l_param)
 
+            is_text = bool(text_enabled and (text_session or (user32.GetAsyncKeyState(text_mod_vk) & 0x8000)))
             self._tracking = True
             self._activated = False
+            self._is_text_stroke = is_text
             self._start_x = self._last_x = x
             self._start_y = self._last_y = y
-            self._active_threshold_sq = threshold * threshold
+            self._active_threshold_sq = 36 if is_text else (threshold * threshold)
             self._target_hwnd = hwnd
             with self._lock:
                 self._pending_points = []
@@ -830,11 +860,15 @@ class MouseGestureHook(QtCore.QObject):
                         self._last_x, self._last_y = x, y
                         with self._lock:
                             self._pending_points.append((x, y))
-                        self.gesture_started.emit(self._start_x, self._start_y)
+                        if self._is_text_stroke:
+                            self.text_stroke_started.emit(self._start_x, self._start_y, self._target_hwnd)
+                        else:
+                            self.gesture_started.emit(self._start_x, self._start_y)
                 else:
                     dx = x - self._last_x
                     dy = y - self._last_y
-                    if dx * dx + dy * dy >= 64:
+                    min_sq = 36 if self._is_text_stroke else 64
+                    if dx * dx + dy * dy >= min_sq:
                         self._last_x, self._last_y = x, y
                         with self._lock:
                             if len(self._pending_points) < 256:
@@ -842,10 +876,11 @@ class MouseGestureHook(QtCore.QObject):
                 return user32.CallNextHookEx(self._hook_handle, n_code, w_param, l_param)
 
             if w_param == WM_LBUTTONDOWN:
-                was_active = self._activated
+                was_active = self._activated or self._is_text_stroke
                 self._reset_tracking()
                 self._swallow_next_rup = True
                 with self._lock:
+                    self._text_session_active = False
                     self._pending_points = []
                 if was_active:
                     self.gesture_cancelled.emit()
@@ -853,15 +888,25 @@ class MouseGestureHook(QtCore.QObject):
 
             if w_param == WM_RBUTTONUP:
                 was_active = self._activated
+                is_text = self._is_text_stroke
                 hwnd = self._target_hwnd
                 self._reset_tracking()
                 if was_active:
                     if user32.GetAsyncKeyState(0x1B) & 0x8000:
+                        with self._lock:
+                            self._text_session_active = False
                         self.gesture_cancelled.emit()
                         return 1
                     with self._lock:
                         self._pending_points.append((x, y))
-                    self.gesture_finished.emit(hwnd)
+                    if is_text:
+                        self.text_stroke_finished.emit()
+                    else:
+                        self.gesture_finished.emit(hwnd)
+                    return 1
+                with self._lock:
+                    in_session = self._text_session_active
+                if in_session:
                     return 1
                 threading.Thread(target=_send_right_click, daemon=True).start()
                 return 1
@@ -870,7 +915,9 @@ class MouseGestureHook(QtCore.QObject):
 
 
 class GestureOverlay(QtWidgets.QWidget):
-    """Click-through translucent HUD rendering glowing gesture trails and action badges."""
+    """Click-through translucent HUD for directional trails, multi-stroke text gestures,
+    fly-to-ball shrink animation, and ember burn-away effect.
+    """
 
     def __init__(self, parent=None):
         flags = (
@@ -885,11 +932,34 @@ class GestureOverlay(QtWidgets.QWidget):
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_QuitOnClose, False)
 
+        # Directional gesture state
         self._points = []
         self._arrows_text = ""
         self._action_text = ""
         self._matched = False
         self._toast_text = ""
+
+        # Multi-stroke text gesture state
+        self._text_strokes = []
+        self._current_text_stroke = []
+        self._text_hint_title = ""
+        self._text_hint_sub = ""
+
+        # Fly-to-ball & burn-away animation state
+        self._anim_mode = ""  # "", "fly", "burn"
+        self._anim_start_ts = 0.0
+        self._anim_duration = 0.28
+        self._fly_strokes = []
+        self._fly_origin = QtCore.QPointF()
+        self._fly_target = QtCore.QPointF()
+        self._fly_char = ""
+        self._fly_action_label = ""
+        self._fly_on_arrived = None
+        self._burn_center = QtCore.QPointF()
+        self._burn_char = ""
+        self._burn_label = ""
+        self._burn_particles = []
+
         self._show_trail = True
         self._show_label = True
         self._screen_geo = QtCore.QRect()
@@ -899,12 +969,16 @@ class GestureOverlay(QtWidgets.QWidget):
         self._toast_timer.setInterval(850)
         self._toast_timer.timeout.connect(self._clear_all)
 
+        self._anim_timer = QtCore.QTimer(self)
+        self._anim_timer.setInterval(16)
+        self._anim_timer.timeout.connect(self._tick_animation)
+
     def set_display_options(self, *, show_trail, show_label):
         self._show_trail = bool(show_trail)
         self._show_label = bool(show_label)
 
-    def _cover_cursor_screen(self):
-        pos = QtGui.QCursor.pos()
+    def _cover_screen_at(self, global_pt=None):
+        pos = global_pt if global_pt is not None else QtGui.QCursor.pos()
         screen = QtGui.QGuiApplication.screenAt(pos) or QtGui.QGuiApplication.primaryScreen()
         geo = screen.geometry() if screen else QtCore.QRect(0, 0, 1920, 1080)
         if geo != self._screen_geo:
@@ -912,10 +986,26 @@ class GestureOverlay(QtWidgets.QWidget):
             self.setGeometry(geo)
         return pos
 
+    def _stop_animations(self):
+        self._anim_timer.stop()
+        self._anim_mode = ""
+        self._fly_strokes = []
+        self._fly_on_arrived = None
+        self._burn_particles = []
+        self._burn_char = ""
+        self._burn_label = ""
+
+    # ---- Directional stroke methods ----
+
     def begin_stroke(self):
         self._toast_timer.stop()
+        self._stop_animations()
+        self._text_strokes = []
+        self._current_text_stroke = []
+        self._text_hint_title = ""
+        self._text_hint_sub = ""
         self._toast_text = ""
-        pos = self._cover_cursor_screen()
+        pos = self._cover_screen_at()
         self._points = [pos - self._screen_geo.topLeft()]
         self._arrows_text = ""
         self._action_text = ""
@@ -941,15 +1031,153 @@ class GestureOverlay(QtWidgets.QWidget):
         self._matched = bool(matched)
         self.update()
 
+    # ---- Multi-stroke text gesture methods ----
+
+    def start_text_stroke(self, *, reset_session=False, stroke_count=1):
+        self._toast_timer.stop()
+        self._stop_animations()
+        self._points = []
+        self._arrows_text = ""
+        self._action_text = ""
+        self._toast_text = ""
+        if reset_session:
+            self._text_strokes = []
+        pos = self._cover_screen_at()
+        self._current_text_stroke = [pos - self._screen_geo.topLeft()]
+        self._text_hint_title = f"文字手势 · 第 {stroke_count} 笔"
+        self._text_hint_sub = "松开后可继续补画，按 Esc 取消"
+        if not self.isVisible():
+            self.show()
+        self.raise_()
+        self.repaint()
+
+    def append_text_point(self):
+        if not self.isVisible():
+            return
+        pos = QtGui.QCursor.pos() - self._screen_geo.topLeft()
+        if not self._current_text_stroke or (pos - self._current_text_stroke[-1]).manhattanLength() >= 3:
+            self._current_text_stroke.append(pos)
+            if len(self._current_text_stroke) > 160:
+                self._current_text_stroke = self._current_text_stroke[-160:]
+            self.update()
+
+    def finish_text_stroke(self, stroke_count, timeout_ms):
+        if len(self._current_text_stroke) >= 2:
+            self._text_strokes.append(list(self._current_text_stroke))
+        self._current_text_stroke = []
+        self._text_hint_title = f"文字手势 · 已画 {stroke_count} 笔"
+        self._text_hint_sub = f"右键可继续下一笔（{timeout_ms / 1000.0:.2f}s 后识别 · Esc 取消）"
+        self.update()
+
+    def play_fly_to_ball(self, target_global_pt, *, char_text="", action_label="", on_arrived=None):
+        """Shrink all drawn text strokes and fly them smoothly to the floating ball."""
+        self._toast_timer.stop()
+        strokes = [list(s) for s in self._text_strokes if len(s) >= 2]
+        if len(self._current_text_stroke) >= 2:
+            strokes.append(list(self._current_text_stroke))
+        self._text_strokes = []
+        self._current_text_stroke = []
+        self._text_hint_title = ""
+        self._text_hint_sub = ""
+
+        if not strokes:
+            if callable(on_arrived):
+                on_arrived()
+            if char_text:
+                self.play_burn_effect(target_global_pt, char_text, action_label)
+            else:
+                self._clear_all()
+            return
+
+        # Compute centroid of drawn strokes in current overlay coords
+        all_pts = [pt for s in strokes for pt in s]
+        cx = sum(pt.x() for pt in all_pts) / len(all_pts)
+        cy = sum(pt.y() for pt in all_pts) / len(all_pts)
+        self._fly_strokes = strokes
+        self._fly_origin = QtCore.QPointF(cx, cy)
+        self._fly_target = QtCore.QPointF(target_global_pt - self._screen_geo.topLeft())
+        self._fly_char = char_text
+        self._fly_action_label = action_label
+        self._fly_on_arrived = on_arrived
+        self._anim_mode = "fly"
+        self._anim_duration = 0.28
+        self._anim_start_ts = time.monotonic()
+        if not self.isVisible():
+            self.show()
+        self.raise_()
+        self._anim_timer.start()
+        self.update()
+
+    def play_burn_effect(self, target_global_pt, char_text, action_label=""):
+        """Render the recognized character over the floating ball burning away into embers."""
+        self._toast_timer.stop()
+        self._cover_screen_at(target_global_pt)
+        local_center = QtCore.QPointF(target_global_pt - self._screen_geo.topLeft())
+        self._burn_center = QtCore.QPointF(local_center.x(), local_center.y() - 10.0)
+        self._burn_char = char_text
+        self._burn_label = action_label
+        self._burn_particles = []
+        rng = random.Random()
+        for _ in range(42):
+            self._burn_particles.append({
+                "x": self._burn_center.x() + rng.uniform(-24.0, 24.0),
+                "y": self._burn_center.y() + rng.uniform(-16.0, 22.0),
+                "vx": rng.uniform(-22.0, 22.0),
+                "vy": rng.uniform(-95.0, -35.0),
+                "size": rng.uniform(2.0, 4.6),
+                "delay": rng.uniform(0.0, 0.36),
+                "life": rng.uniform(0.38, 0.72),
+                "warm": rng.random(),
+            })
+        self._anim_mode = "burn"
+        self._anim_duration = 0.78
+        self._anim_start_ts = time.monotonic()
+        if not self.isVisible():
+            self.show()
+        self.raise_()
+        self._anim_timer.start()
+        self.update()
+
+    def _tick_animation(self):
+        elapsed = time.monotonic() - self._anim_start_ts
+        if self._anim_mode == "fly":
+            if elapsed >= self._anim_duration:
+                callback = self._fly_on_arrived
+                char_text = self._fly_char
+                action_label = self._fly_action_label
+                target_global = self._fly_target.toPoint() + self._screen_geo.topLeft()
+                self._stop_animations()
+                if callable(callback):
+                    callback()
+                if char_text:
+                    self.play_burn_effect(target_global, char_text, action_label)
+                else:
+                    self._clear_all()
+                return
+            self.update()
+        elif self._anim_mode == "burn":
+            if elapsed >= self._anim_duration:
+                self._stop_animations()
+                self._clear_all()
+                return
+            self.update()
+        else:
+            self._anim_timer.stop()
+
     def show_toast(self, text):
         self._toast_timer.stop()
+        self._stop_animations()
         self._points = []
+        self._text_strokes = []
+        self._current_text_stroke = []
+        self._text_hint_title = ""
+        self._text_hint_sub = ""
         self._arrows_text = ""
         self._action_text = ""
         if not text or not self._show_label:
             self._clear_all()
             return
-        self._cover_cursor_screen()
+        self._cover_screen_at()
         self._toast_text = text
         if not self.isVisible():
             self.show()
@@ -959,17 +1187,70 @@ class GestureOverlay(QtWidgets.QWidget):
 
     def cancel(self):
         self._toast_timer.stop()
+        self._stop_animations()
         self._clear_all()
 
     def _clear_all(self):
         self._points = []
+        self._text_strokes = []
+        self._current_text_stroke = []
+        self._text_hint_title = ""
+        self._text_hint_sub = ""
         self._arrows_text = ""
         self._action_text = ""
         self._toast_text = ""
         if self.isVisible():
-            # Flush a clean transparent frame into Windows DWM backing store before hiding
             self.repaint()
             self.hide()
+
+    def _draw_stroke_path(self, painter, pts, glow_color, core_color, glow_w=10.0, core_w=3.2):
+        if len(pts) < 2:
+            return
+        path = QtGui.QPainterPath()
+        path.moveTo(QtCore.QPointF(pts[0]))
+        for pt in pts[1:]:
+            path.lineTo(QtCore.QPointF(pt))
+        for width, color in ((glow_w, glow_color), (core_w, core_color)):
+            pen = QtGui.QPen(
+                color, width,
+                QtCore.Qt.PenStyle.SolidLine,
+                QtCore.Qt.PenCapStyle.RoundCap,
+                QtCore.Qt.PenJoinStyle.RoundJoin,
+            )
+            painter.setPen(pen)
+            painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+            painter.drawPath(path)
+
+    def _draw_hud_pill(self, painter, primary, secondary="", *, accent=True):
+        cx = self.width() / 2.0
+        cy = self.height() * 0.44
+        font_main = QtGui.QFont("Segoe UI", 15, QtGui.QFont.Weight.DemiBold)
+        font_sub = QtGui.QFont("Microsoft YaHei UI", 10, QtGui.QFont.Weight.Normal)
+        fm_main = QtGui.QFontMetrics(font_main)
+        fm_sub = QtGui.QFontMetrics(font_sub)
+
+        text_w = max(fm_main.horizontalAdvance(primary), fm_sub.horizontalAdvance(secondary) if secondary else 0)
+        pad_x = 24
+        pad_y = 13
+        pill_w = max(148, text_w + pad_x * 2)
+        pill_h = fm_main.height() + (fm_sub.height() + 6 if secondary else 0) + pad_y * 2
+        rect = QtCore.QRectF(cx - pill_w / 2.0, cy - pill_h / 2.0, pill_w, pill_h)
+
+        painter.setPen(QtGui.QPen(QtGui.QColor(56, 189, 248, 185) if accent else QtGui.QColor(148, 163, 184, 130), 1.4))
+        painter.setBrush(QtGui.QColor(15, 23, 42, 218))
+        painter.drawRoundedRect(rect, 15, 15)
+
+        painter.setFont(font_main)
+        painter.setPen(QtGui.QColor(224, 242, 254) if accent else QtGui.QColor(203, 213, 225))
+        if secondary:
+            top_rect = QtCore.QRectF(rect.left(), rect.top() + pad_y - 2, rect.width(), fm_main.height())
+            painter.drawText(top_rect, QtCore.Qt.AlignmentFlag.AlignCenter, primary)
+            painter.setFont(font_sub)
+            painter.setPen(QtGui.QColor(125, 211, 252) if accent else QtGui.QColor(148, 163, 184))
+            bot_rect = QtCore.QRectF(rect.left(), top_rect.bottom() + 4, rect.width(), fm_sub.height())
+            painter.drawText(bot_rect, QtCore.Qt.AlignmentFlag.AlignCenter, secondary)
+        else:
+            painter.drawText(rect, QtCore.Qt.AlignmentFlag.AlignCenter, primary)
 
     def paintEvent(self, _event):
         painter = QtGui.QPainter(self)
@@ -978,62 +1259,132 @@ class GestureOverlay(QtWidgets.QWidget):
         painter.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_SourceOver)
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
 
-        # Glowing neon cyan trail (matches floating ball aesthetic)
+        # 1. Fly-to-ball shrink animation
+        if self._anim_mode == "fly" and self._fly_strokes:
+            raw_t = min(1.0, max(0.0, (time.monotonic() - self._anim_start_ts) / max(0.05, self._anim_duration)))
+            ease = 1.0 - (1.0 - raw_t) ** 3  # OutCubic
+            scale = max(0.08, 1.0 - 0.88 * ease)
+            cur_cx = self._fly_origin.x() + (self._fly_target.x() - self._fly_origin.x()) * ease
+            cur_cy = self._fly_origin.y() + (self._fly_target.y() - self._fly_origin.y()) * ease
+            alpha = int(235 * (1.0 - 0.25 * ease))
+            glow = QtGui.QColor(56, 189, 248, int(85 * (1.0 - 0.3 * ease)))
+            core = QtGui.QColor(186, 230, 253, alpha)
+            for stroke in self._fly_strokes:
+                transformed = [
+                    QtCore.QPointF(
+                        cur_cx + (pt.x() - self._fly_origin.x()) * scale,
+                        cur_cy + (pt.y() - self._fly_origin.y()) * scale,
+                    )
+                    for pt in stroke
+                ]
+                self._draw_stroke_path(painter, transformed, glow, core, glow_w=10.0 * scale + 2.5, core_w=3.2 * scale + 1.0)
+            return
+
+        # 2. Character burn-away ember dissipation animation over floating ball
+        if self._anim_mode == "burn" and self._burn_char:
+            elapsed = time.monotonic() - self._anim_start_ts
+            t = min(1.0, max(0.0, elapsed / max(0.05, self._anim_duration)))
+            cx = self._burn_center.x()
+            cy = self._burn_center.y()
+
+            # Soft radial warm glow pulse on floating ball
+            pulse_alpha = int(125 * math.sin(min(1.0, t * 1.4) * math.pi))
+            if pulse_alpha > 0:
+                grad = QtGui.QRadialGradient(cx, cy + 10, 56)
+                grad.setColorAt(0.0, QtGui.QColor(251, 146, 60, pulse_alpha))
+                grad.setColorAt(0.55, QtGui.QColor(234, 88, 12, int(pulse_alpha * 0.45)))
+                grad.setColorAt(1.0, QtGui.QColor(234, 88, 12, 0))
+                painter.setPen(QtCore.Qt.PenStyle.NoPen)
+                painter.setBrush(grad)
+                painter.drawEllipse(QtCore.QPointF(cx, cy + 10), 56, 56)
+
+            # Character dissolving bottom-to-top
+            burn_progress = min(1.0, max(0.0, (t - 0.08) / 0.62))
+            char_box = QtCore.QRectF(cx - 56, cy - 42, 112, 76)
+            if burn_progress < 1.0:
+                remain_h = char_box.height() * (1.0 - burn_progress)
+                clip_rect = QtCore.QRectF(char_box.left(), char_box.top(), char_box.width(), remain_h)
+                painter.save()
+                painter.setClipRect(clip_rect)
+                font_char = QtGui.QFont("Microsoft YaHei UI", 34, QtGui.QFont.Weight.Bold)
+                painter.setFont(font_char)
+                # Outer warm glow
+                painter.setPen(QtGui.QColor(251, 146, 60, int(190 * (1.0 - burn_progress * 0.4))))
+                painter.drawText(char_box.adjusted(0, 2, 0, 2), QtCore.Qt.AlignmentFlag.AlignCenter, self._burn_char)
+                # Bright white-gold core
+                painter.setPen(QtGui.QColor(255, 247, 237, int(245 * (1.0 - burn_progress * 0.3))))
+                painter.drawText(char_box, QtCore.Qt.AlignmentFlag.AlignCenter, self._burn_char)
+                painter.restore()
+
+                # Glowing ember line along the active burn edge
+                edge_y = char_box.top() + remain_h
+                edge_pen = QtGui.QPen(QtGui.QColor(253, 186, 116, int(210 * (1.0 - burn_progress))), 2.2)
+                painter.setPen(edge_pen)
+                painter.drawLine(QtCore.QPointF(cx - 26, edge_y), QtCore.QPointF(cx + 26, edge_y))
+
+            # Rising ember particles
+            painter.setPen(QtCore.Qt.PenStyle.NoPen)
+            for p in self._burn_particles:
+                dt = elapsed - p["delay"]
+                if dt <= 0.0 or dt >= p["life"]:
+                    continue
+                pt_t = dt / p["life"]
+                px = p["x"] + p["vx"] * dt + math.sin(dt * 9.0 + p["warm"] * 6.0) * 5.0
+                py = p["y"] + p["vy"] * dt
+                r = p["size"] * (1.0 - 0.65 * pt_t)
+                a = int(245 * (1.0 - pt_t) ** 1.4)
+                if pt_t < 0.35:
+                    col = QtGui.QColor(255, 247, 237, a)
+                elif pt_t < 0.72:
+                    col = QtGui.QColor(251, 146, 60, a)
+                else:
+                    col = QtGui.QColor(220, 38, 38, int(a * 0.75))
+                painter.setBrush(col)
+                painter.drawEllipse(QtCore.QPointF(px, py), r, r)
+
+            # Subtle action feedback caption below floating ball
+            if self._burn_label:
+                fade = 1.0 if t < 0.7 else max(0.0, (1.0 - t) / 0.3)
+                font_lbl = QtGui.QFont("Microsoft YaHei UI", 10, QtGui.QFont.Weight.DemiBold)
+                fm = QtGui.QFontMetrics(font_lbl)
+                lw = fm.horizontalAdvance(self._burn_label) + 22
+                lh = fm.height() + 10
+                lrect = QtCore.QRectF(cx - lw / 2.0, cy + 48, lw, lh)
+                painter.setPen(QtGui.QPen(QtGui.QColor(251, 146, 60, int(185 * fade)), 1.2))
+                painter.setBrush(QtGui.QColor(15, 23, 42, int(215 * fade)))
+                painter.drawRoundedRect(lrect, 10, 10)
+                painter.setFont(font_lbl)
+                painter.setPen(QtGui.QColor(255, 237, 213, int(245 * fade)))
+                painter.drawText(lrect, QtCore.Qt.AlignmentFlag.AlignCenter, self._burn_label)
+            return
+
+        # 3. Live multi-stroke text gesture canvas
+        if self._text_strokes or self._current_text_stroke:
+            glow = QtGui.QColor(56, 189, 248, 72)
+            core = QtGui.QColor(186, 230, 253, 240)
+            for stroke in self._text_strokes:
+                self._draw_stroke_path(painter, stroke, glow, core)
+            if len(self._current_text_stroke) >= 2:
+                self._draw_stroke_path(painter, self._current_text_stroke, glow, core)
+            if self._show_label and self._text_hint_title:
+                self._draw_hud_pill(painter, self._text_hint_title, self._text_hint_sub, accent=True)
+            return
+
+        # 4. Directional gesture trail & HUD pill
         if self._show_trail and len(self._points) >= 2:
-            path = QtGui.QPainterPath()
-            path.moveTo(QtCore.QPointF(self._points[0]))
-            for pt in self._points[1:]:
-                path.lineTo(QtCore.QPointF(pt))
             glow_color = QtGui.QColor(56, 189, 248, 70) if self._matched else QtGui.QColor(148, 163, 184, 55)
             core_color = QtGui.QColor(125, 211, 252, 235) if self._matched else QtGui.QColor(226, 232, 240, 210)
-            for width, color in ((11.0, glow_color), (3.4, core_color)):
-                pen = QtGui.QPen(color, width, QtCore.Qt.PenStyle.SolidLine, QtCore.Qt.PenCapStyle.RoundCap, QtCore.Qt.PenJoinStyle.RoundJoin)
-                painter.setPen(pen)
-                painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
-                painter.drawPath(path)
+            self._draw_stroke_path(painter, self._points, glow_color, core_color, glow_w=11.0, core_w=3.4)
 
-        # Center HUD pill (live gesture preview or post-action toast)
         if self._show_label and (self._arrows_text or self._toast_text):
-            cx = self.width() / 2.0
-            cy = self.height() * 0.44
             if self._toast_text:
-                primary = self._toast_text
-                secondary = ""
+                self._draw_hud_pill(painter, self._toast_text, "", accent=True)
             else:
-                primary = self._arrows_text
-                secondary = self._action_text or "未绑定手势"
-
-            font_main = QtGui.QFont("Segoe UI", 16, QtGui.QFont.Weight.DemiBold)
-            font_sub = QtGui.QFont("Microsoft YaHei UI", 11, QtGui.QFont.Weight.Normal)
-            fm_main = QtGui.QFontMetrics(font_main)
-            fm_sub = QtGui.QFontMetrics(font_sub)
-
-            text_w = max(fm_main.horizontalAdvance(primary), fm_sub.horizontalAdvance(secondary) if secondary else 0)
-            pad_x = 26
-            pad_y = 14
-            pill_w = max(140, text_w + pad_x * 2)
-            pill_h = fm_main.height() + (fm_sub.height() + 6 if secondary else 0) + pad_y * 2
-            rect = QtCore.QRectF(cx - pill_w / 2.0, cy - pill_h / 2.0, pill_w, pill_h)
-
-            painter.setPen(QtGui.QPen(QtGui.QColor(56, 189, 248, 185) if (self._matched or self._toast_text) else QtGui.QColor(148, 163, 184, 130), 1.4))
-            painter.setBrush(QtGui.QColor(15, 23, 42, 218))
-            painter.drawRoundedRect(rect, 16, 16)
-
-            painter.setFont(font_main)
-            painter.setPen(QtGui.QColor(224, 242, 254) if (self._matched or self._toast_text) else QtGui.QColor(203, 213, 225))
-            if secondary:
-                top_rect = QtCore.QRectF(rect.left(), rect.top() + pad_y - 2, rect.width(), fm_main.height())
-                painter.drawText(top_rect, QtCore.Qt.AlignmentFlag.AlignCenter, primary)
-                painter.setFont(font_sub)
-                painter.setPen(QtGui.QColor(125, 211, 252) if self._matched else QtGui.QColor(148, 163, 184))
-                bot_rect = QtCore.QRectF(rect.left(), top_rect.bottom() + 4, rect.width(), fm_sub.height())
-                painter.drawText(bot_rect, QtCore.Qt.AlignmentFlag.AlignCenter, secondary)
-            else:
-                painter.drawText(rect, QtCore.Qt.AlignmentFlag.AlignCenter, primary)
+                self._draw_hud_pill(painter, self._arrows_text, self._action_text or "未绑定手势", accent=self._matched)
 
 
 class MouseGestureController(QtCore.QObject):
-    """Coordinates settings, 60Hz frame-paced recognition, Win32 hook, HUD overlay, and actions."""
+    """Coordinates settings, 60Hz frame-paced directional & multi-stroke text gestures, HUD, and actions."""
 
     def __init__(self, workbench, settings=None, parent=None):
         super().__init__(parent)
@@ -1042,14 +1393,30 @@ class MouseGestureController(QtCore.QObject):
         self._rule_map = {}
         self._paused = False
         self._tracker = None
+
+        # Multi-stroke text gesture session state
+        self._text_active = False
+        self._text_drawing = False
+        self._text_target_hwnd = 0
+        self._text_raw_strokes = []
+        self._text_current_raw = []
+        self._candidate_menu = None
+
         self._overlay = GestureOverlay()
         self._frame_timer = QtCore.QTimer(self)
         self._frame_timer.setInterval(16)
         self._frame_timer.timeout.connect(self._on_frame_tick)
+
+        self._text_timer = QtCore.QTimer(self)
+        self._text_timer.setSingleShot(True)
+        self._text_timer.timeout.connect(self._on_text_timeout)
+
         self._hook = MouseGestureHook(self)
         self._hook.gesture_started.connect(self._on_started)
         self._hook.gesture_finished.connect(self._on_finished)
         self._hook.gesture_cancelled.connect(self._on_cancelled)
+        self._hook.text_stroke_started.connect(self._on_text_stroke_started)
+        self._hook.text_stroke_finished.connect(self._on_text_stroke_finished)
         self.apply_settings(self._settings)
 
     def start(self):
@@ -1058,7 +1425,9 @@ class MouseGestureController(QtCore.QObject):
 
     def stop(self):
         self._frame_timer.stop()
+        self._text_timer.stop()
         self._tracker = None
+        self._reset_text_session()
         self._hook.stop()
         self._overlay.cancel()
         self._overlay.close()
@@ -1071,6 +1440,7 @@ class MouseGestureController(QtCore.QObject):
             for row in self._settings["rules"]
             if row.get("enabled", True)
         }
+        tg = self._settings["text_gestures"]
         self._overlay.set_display_options(
             show_trail=self._settings["show_trail"],
             show_label=self._settings["show_label"],
@@ -1080,13 +1450,17 @@ class MouseGestureController(QtCore.QObject):
             paused=self._paused,
             threshold=self._settings["threshold"],
             excluded_apps=self._settings["excluded_apps"],
+            text_enabled=tg["enabled"],
+            text_modifier=tg["trigger_modifier"],
         )
         if IS_WINDOWS:
             if self._settings["enabled"] and not self._paused:
                 self._hook.start()
             else:
                 self._frame_timer.stop()
+                self._text_timer.stop()
                 self._tracker = None
+                self._reset_text_session()
                 self._overlay.cancel()
                 self._hook.stop()
 
@@ -1101,7 +1475,29 @@ class MouseGestureController(QtCore.QObject):
         self.apply_settings(self._settings)
         return self._paused
 
+    def _floating_ball_target(self):
+        win = getattr(self.workbench, "window", None)
+        if win is not None and win.isVisible():
+            if getattr(win, "orbit", None) is not None:
+                return win.mapToGlobal(win.orbit.ball.center().toPoint())
+            if getattr(win, "anchor", None) is not None:
+                return QtCore.QPoint(win.anchor)
+        return QtGui.QCursor.pos()
+
+    def _reset_text_session(self):
+        self._text_timer.stop()
+        self._text_active = False
+        self._text_drawing = False
+        self._text_target_hwnd = 0
+        self._text_raw_strokes = []
+        self._text_current_raw = []
+        self._hook.set_text_session_active(False)
+
+    # ---- Directional gesture handlers ----
+
     def _on_started(self, start_x, start_y):
+        if self._text_active:
+            self._reset_text_session()
         self._tracker = GestureTracker(
             start_x,
             start_y,
@@ -1124,12 +1520,21 @@ class MouseGestureController(QtCore.QObject):
         return True
 
     def _on_frame_tick(self):
-        if self._tracker is None:
-            self._frame_timer.stop()
-            return
         if IS_WINDOWS and (user32.GetAsyncKeyState(0x1B) & 0x8000):
             self._hook.cancel_active_stroke()
             self._on_cancelled()
+            return
+
+        if self._text_active:
+            if self._text_drawing:
+                pts = self._hook.drain_points()
+                if pts:
+                    self._text_current_raw.extend(pts)
+                    self._overlay.append_text_point()
+            return
+
+        if self._tracker is None:
+            self._frame_timer.stop()
             return
         if not self._drain_into_tracker():
             return
@@ -1145,6 +1550,7 @@ class MouseGestureController(QtCore.QObject):
     def _on_cancelled(self):
         self._frame_timer.stop()
         self._tracker = None
+        self._reset_text_session()
         self._hook.drain_points()
         self._overlay.cancel()
 
@@ -1171,3 +1577,99 @@ class MouseGestureController(QtCore.QObject):
             self._overlay.show_toast(feedback)
         else:
             self._overlay.cancel()
+
+    # ---- Multi-stroke text gesture handlers ----
+
+    def _on_text_stroke_started(self, start_x, start_y, hwnd):
+        self._tracker = None
+        self._text_timer.stop()
+        is_new_session = not self._text_active
+        if is_new_session:
+            self._text_active = True
+            self._text_target_hwnd = hwnd
+            self._text_raw_strokes = []
+            self._hook.set_text_session_active(True)
+        self._text_drawing = True
+        self._text_current_raw = [(start_x, start_y)]
+        stroke_num = len(self._text_raw_strokes) + 1
+        self._overlay.start_text_stroke(reset_session=is_new_session, stroke_count=stroke_num)
+        self._frame_timer.start()
+
+    def _on_text_stroke_finished(self):
+        if not self._text_active:
+            return
+        pts = self._hook.drain_points()
+        if pts:
+            self._text_current_raw.extend(pts)
+        if len(self._text_current_raw) >= 2:
+            self._text_raw_strokes.append(list(self._text_current_raw))
+        self._text_current_raw = []
+        self._text_drawing = False
+        timeout_ms = self._settings["text_gestures"]["stroke_timeout_ms"]
+        self._overlay.finish_text_stroke(len(self._text_raw_strokes), timeout_ms)
+        self._text_timer.start(timeout_ms)
+
+    def _execute_text_template(self, tpl, hwnd):
+        return execute_gesture_action(
+            tpl["action"],
+            hwnd=hwnd,
+            shortcut=tpl.get("shortcut", ""),
+            workbench=self.workbench,
+        )
+
+    def _show_candidate_menu(self, candidates, hwnd, target_pt):
+        menu = QtWidgets.QMenu(None)
+        menu.setWindowFlags(menu.windowFlags() | QtCore.Qt.WindowType.WindowStaysOnTopHint)
+        header = menu.addAction("识别结果较接近，请选择操作：")
+        header.setEnabled(False)
+        for score, tpl in candidates:
+            pct = int(round(score * 100))
+            label = f"「{tpl['name']}」{describe_rule(tpl)}  ({pct}%)"
+            menu.addAction(
+                label,
+                lambda _checked=False, t=tpl, h=hwnd, pt=target_pt: self._run_candidate(t, h, pt),
+            )
+        menu.addSeparator()
+        menu.addAction("取消")
+        self._candidate_menu = menu
+        menu.popup(target_pt + QtCore.QPoint(18, 18))
+
+    def _run_candidate(self, tpl, hwnd, target_pt):
+        feedback = self._execute_text_template(tpl, hwnd)
+        self._overlay.play_burn_effect(target_pt, tpl["name"], feedback or describe_rule(tpl))
+
+    def _on_text_timeout(self):
+        self._frame_timer.stop()
+        strokes = list(self._text_raw_strokes)
+        hwnd = self._text_target_hwnd
+        self._reset_text_session()
+        if not strokes:
+            self._overlay.cancel()
+            return
+
+        templates = self._settings["text_gestures"]["templates"]
+        matches = match_text_gesture(strokes, templates)
+        if not matches or matches[0][0] < 0.45:
+            self._overlay.show_toast("未识别到匹配的文字手势")
+            return
+
+        target_pt = self._floating_ball_target()
+        top_score, top_tpl = matches[0]
+        second_score = matches[1][0] if len(matches) > 1 else 0.0
+        is_confident = top_score >= 0.72 and (len(matches) == 1 or (top_score - second_score) >= 0.08)
+
+        if is_confident:
+            action_label = describe_rule(top_tpl)
+            self._overlay.play_fly_to_ball(
+                target_pt,
+                char_text=top_tpl["name"],
+                action_label=action_label,
+                on_arrived=lambda t=top_tpl, h=hwnd: self._execute_text_template(t, h),
+            )
+        else:
+            candidates = [(s, t) for s, t in matches[:3] if s >= 0.45]
+            self._overlay.play_fly_to_ball(
+                target_pt,
+                char_text="",
+                on_arrived=lambda c=candidates, h=hwnd, pt=target_pt: self._show_candidate_menu(c, h, pt),
+            )

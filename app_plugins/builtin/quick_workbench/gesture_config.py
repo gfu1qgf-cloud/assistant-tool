@@ -122,6 +122,7 @@ def describe_rule(rule):
 
 
 def default_gesture_settings():
+    from .text_gesture import default_text_gesture_settings
     return {
         "enabled": True,
         "allow_diagonals": True,
@@ -130,10 +131,12 @@ def default_gesture_settings():
         "show_label": True,
         "excluded_apps": list(DEFAULT_EXCLUDED_APPS),
         "rules": [dict(row) for row in DEFAULT_GESTURE_RULES],
+        "text_gestures": default_text_gesture_settings(),
     }
 
 
 def normalize_gesture_settings(raw):
+    from .text_gesture import normalize_text_gesture_settings
     defaults = default_gesture_settings()
     if not isinstance(raw, dict):
         return defaults
@@ -187,4 +190,5 @@ def normalize_gesture_settings(raw):
         "show_label": show_label,
         "excluded_apps": excluded,
         "rules": rules,
+        "text_gestures": normalize_text_gesture_settings(raw.get("text_gestures")),
     }
