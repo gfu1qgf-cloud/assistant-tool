@@ -161,6 +161,8 @@ if IS_WINDOWS:
         ctypes.POINTER(wintypes.DWORD),
     ]
     user32.GetLayeredWindowAttributes.restype = wintypes.BOOL
+    user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+    user32.GetAsyncKeyState.restype = ctypes.c_short
 
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -555,7 +557,12 @@ def _rdp_simplify(points, epsilon):
 
 
 class GestureTracker:
-    """Whole-stroke RDP polyline recognizer (8-direction, jitter & wobble resistant)."""
+    """Fixed-scale RDP 8-direction recognizer with irreversible overflow latch.
+
+    Once a stroke exceeds max_segments turns (or scribbles wildly), it latches into
+    `invalidated = True` permanently for the rest of the stroke and never reverts to
+    an earlier simple direction.
+    """
 
     def __init__(self, start_x, start_y, *, threshold=16, max_segments=4, allow_diagonals=True):
         self.start_x = int(start_x)
@@ -564,15 +571,18 @@ class GestureTracker:
         self.max_segments = max_segments
         self.allow_diagonals = bool(allow_diagonals)
         self.activated = False
+        self.invalidated = False
         self._points = [(self.start_x, self.start_y)]
         self._path_len = 0.0
         self.directions = []
 
     @property
     def code(self):
-        return "".join(self.directions)
+        return "" if self.invalidated else "".join(self.directions)
 
     def _recognize(self):
+        if self.invalidated:
+            return []
         pts = self._points
         if len(pts) < 2:
             return []
@@ -581,33 +591,38 @@ class GestureTracker:
         chord = math.hypot(ex - sx, ey - sy)
         path_len = max(self._path_len, chord, 1.0)
 
+        # Scribble guard: very long non-straight stroke permanently invalidates
+        if path_len > 2400.0 and (chord / path_len) < 0.85:
+            self.invalidated = True
+            return []
+
         # Single-stroke straightness check: wavy human lines stay 1 crisp direction
-        if chord >= self.threshold and (chord / path_len) >= 0.88:
+        if chord >= self.threshold and (chord / path_len) >= 0.86:
             max_dev = 0.0
             for px, py in pts[1:-1]:
                 d = _point_to_segment_dist(px, py, sx, sy, ex, ey)
                 if d > max_dev:
                     max_dev = d
-            if max_dev <= max(28.0, chord * 0.16):
+            if max_dev <= min(68.0, max(32.0, chord * 0.16)):
                 return [_classify_direction(ex - sx, ey - sy, allow_diagonals=self.allow_diagonals, equal_sectors=True)]
 
-        # Multi-segment simplification via adaptive RDP
-        eps = max(24.0, path_len * 0.085)
+        # Fixed-scale RDP epsilon (never grows unbounded with path length!)
+        eps = min(42.0, max(28.0, self.threshold * 1.8))
         simplified = _rdp_simplify(pts, eps)
         raw_segs = []
         for (ax, ay), (bx, by) in zip(simplified, simplified[1:]):
             dx = bx - ax
             dy = by - ay
             seg_len = math.hypot(dx, dy)
-            if seg_len >= 12.0:
+            if seg_len >= 18.0:
                 raw_segs.append((dx, dy, seg_len))
         if not raw_segs:
             return []
 
-        # Prune tiny accidental press/release flicks at the start or end
+        # Prune tiny accidental flicks at press/release only for short strokes
         if len(raw_segs) > 1:
             longest = max(s[2] for s in raw_segs)
-            min_keep = max(20.0, longest * 0.22)
+            min_keep = min(34.0, max(20.0, longest * 0.18))
             filtered = [s for s in raw_segs if s[2] >= min_keep]
             if filtered:
                 raw_segs = filtered
@@ -628,8 +643,10 @@ class GestureTracker:
                     dirs[-1] = d
                     continue
             dirs.append(d)
-            if len(dirs) >= self.max_segments:
-                break
+            if len(dirs) > self.max_segments:
+                # Too many turns -> irreversibly invalid for the rest of this stroke
+                self.invalidated = True
+                return []
         return dirs
 
     def feed(self, x, y):
@@ -640,15 +657,17 @@ class GestureTracker:
                 return False, False
             self.activated = True
 
+        if self.invalidated:
+            return True, False
+
         lx, ly = self._points[-1]
         step = math.hypot(x - lx, y - ly)
-        if step < 8.0:
+        if step < 12.0:
             return True, False
 
         self._points.append((x, y))
         self._path_len += step
-        if len(self._points) > 320:
-            # Thin evenly while preserving exact start and end points
+        if len(self._points) > 160:
             self._points = self._points[::2]
             if self._points[-1] != (x, y):
                 self._points.append((x, y))
@@ -660,11 +679,10 @@ class GestureTracker:
 
 
 class MouseGestureHook(QtCore.QObject):
-    """Background Win32 WH_MOUSE_LL listener emitting thread-safe Qt signals."""
+    """Ultra-lightweight Win32 WH_MOUSE_LL listener (O(1) per mouse-move, zero hook lag)."""
 
     gesture_started = QtCore.Signal(int, int)
-    gesture_updated = QtCore.Signal(int, int, str)
-    gesture_completed = QtCore.Signal(str, int)
+    gesture_finished = QtCore.Signal(int)
     gesture_cancelled = QtCore.Signal()
 
     def __init__(self, parent=None):
@@ -673,9 +691,9 @@ class MouseGestureHook(QtCore.QObject):
         self._lock = threading.Lock()
         self._enabled = True
         self._paused = False
-        self._allow_diagonals = True
         self._threshold = 16
         self._excluded = frozenset()
+        self._pending_points = []
 
         self._thread = None
         self._thread_id = None
@@ -683,18 +701,40 @@ class MouseGestureHook(QtCore.QObject):
         self._hook_proc = None
         self._running = False
 
-        # Hook-thread-only tracking state
+        # Hook-thread-only tracking state (tiny integer ops only)
         self._tracking = False
-        self._tracker = None
+        self._activated = False
+        self._swallow_next_rup = False
+        self._start_x = 0
+        self._start_y = 0
+        self._last_x = 0
+        self._last_y = 0
+        self._active_threshold_sq = 256
         self._target_hwnd = 0
 
-    def configure(self, *, enabled, paused, allow_diagonals, threshold, excluded_apps):
+    def configure(self, *, enabled, paused, threshold, excluded_apps):
         with self._lock:
             self._enabled = bool(enabled)
             self._paused = bool(paused)
-            self._allow_diagonals = bool(allow_diagonals)
             self._threshold = max(10, min(60, int(threshold)))
             self._excluded = frozenset(str(app).casefold() for app in excluded_apps if app)
+
+    def cancel_active_stroke(self):
+        """Cancel an in-progress gesture from the UI thread (e.g. when Esc is pressed)."""
+        self._tracking = False
+        self._activated = False
+        self._swallow_next_rup = True
+        self._target_hwnd = 0
+        with self._lock:
+            self._pending_points = []
+
+    def drain_points(self):
+        with self._lock:
+            if not self._pending_points:
+                return ()
+            pts = self._pending_points
+            self._pending_points = []
+            return pts
 
     def start(self):
         if not IS_WINDOWS or self._running:
@@ -734,7 +774,7 @@ class MouseGestureHook(QtCore.QObject):
 
     def _reset_tracking(self):
         self._tracking = False
-        self._tracker = None
+        self._activated = False
         self._target_hwnd = 0
 
     def _low_level_mouse_proc(self, n_code, w_param, l_param):
@@ -742,24 +782,26 @@ class MouseGestureHook(QtCore.QObject):
             return user32.CallNextHookEx(self._hook_handle, n_code, w_param, l_param)
 
         info = ctypes.cast(l_param, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
-        # Ignore injected mouse events (such as our own replayed right-click)
         if info.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED):
             return user32.CallNextHookEx(self._hook_handle, n_code, w_param, l_param)
 
         x = int(info.pt.x)
         y = int(info.pt.y)
 
+        if w_param == WM_RBUTTONUP and self._swallow_next_rup:
+            self._swallow_next_rup = False
+            return 1
+
         if w_param == WM_RBUTTONDOWN:
+            self._swallow_next_rup = False
             with self._lock:
                 active = self._enabled and not self._paused
-                allow_diagonals = self._allow_diagonals
                 threshold = self._threshold
                 excluded = self._excluded
             if not active:
                 return user32.CallNextHookEx(self._hook_handle, n_code, w_param, l_param)
 
             hwnd = target_root_window_at(x, y)
-            # Never intercept right-clicks on our own floating ball / popovers / menus
             if hwnd and window_pid(hwnd) == self._own_pid:
                 return user32.CallNextHookEx(self._hook_handle, n_code, w_param, l_param)
 
@@ -769,38 +811,58 @@ class MouseGestureHook(QtCore.QObject):
                     return user32.CallNextHookEx(self._hook_handle, n_code, w_param, l_param)
 
             self._tracking = True
+            self._activated = False
+            self._start_x = self._last_x = x
+            self._start_y = self._last_y = y
+            self._active_threshold_sq = threshold * threshold
             self._target_hwnd = hwnd
-            self._tracker = GestureTracker(x, y, threshold=threshold, allow_diagonals=allow_diagonals)
-            return 1  # Hold right-down until we know whether it's a click or a gesture
+            with self._lock:
+                self._pending_points = []
+            return 1
 
         if self._tracking:
             if w_param == WM_MOUSEMOVE:
-                was_active = self._tracker.activated
-                activated, _changed = self._tracker.feed(x, y)
-                if activated:
-                    if not was_active:
-                        self.gesture_started.emit(self._tracker.start_x, self._tracker.start_y)
-                    self.gesture_updated.emit(x, y, self._tracker.code)
+                if not self._activated:
+                    dx = x - self._start_x
+                    dy = y - self._start_y
+                    if dx * dx + dy * dy >= self._active_threshold_sq:
+                        self._activated = True
+                        self._last_x, self._last_y = x, y
+                        with self._lock:
+                            self._pending_points.append((x, y))
+                        self.gesture_started.emit(self._start_x, self._start_y)
+                else:
+                    dx = x - self._last_x
+                    dy = y - self._last_y
+                    if dx * dx + dy * dy >= 64:
+                        self._last_x, self._last_y = x, y
+                        with self._lock:
+                            if len(self._pending_points) < 256:
+                                self._pending_points.append((x, y))
                 return user32.CallNextHookEx(self._hook_handle, n_code, w_param, l_param)
 
             if w_param == WM_LBUTTONDOWN:
-                was_active = self._tracker.activated
+                was_active = self._activated
                 self._reset_tracking()
+                self._swallow_next_rup = True
+                with self._lock:
+                    self._pending_points = []
                 if was_active:
                     self.gesture_cancelled.emit()
                 return user32.CallNextHookEx(self._hook_handle, n_code, w_param, l_param)
 
             if w_param == WM_RBUTTONUP:
-                tracker = self._tracker
+                was_active = self._activated
                 hwnd = self._target_hwnd
                 self._reset_tracking()
-                if tracker is not None and tracker.activated and tracker.code:
-                    self.gesture_completed.emit(tracker.code, hwnd)
-                    return 1  # Swallow right-up so context menu does not pop up
-                if tracker is not None and tracker.activated:
-                    self.gesture_cancelled.emit()
+                if was_active:
+                    if user32.GetAsyncKeyState(0x1B) & 0x8000:
+                        self.gesture_cancelled.emit()
+                        return 1
+                    with self._lock:
+                        self._pending_points.append((x, y))
+                    self.gesture_finished.emit(hwnd)
                     return 1
-                # Movement never exceeded threshold -> replay a genuine right-click
                 threading.Thread(target=_send_right_click, daemon=True).start()
                 return 1
 
@@ -870,10 +932,10 @@ class GestureOverlay(QtWidgets.QWidget):
         if not self.isVisible():
             self.begin_stroke()
         pos = QtGui.QCursor.pos() - self._screen_geo.topLeft()
-        if not self._points or (pos - self._points[-1]).manhattanLength() >= 3:
+        if not self._points or (pos - self._points[-1]).manhattanLength() >= 4:
             self._points.append(pos)
-            if len(self._points) > 400:
-                self._points = self._points[-400:]
+            if len(self._points) > 160:
+                self._points = self._points[-160:]
         self._arrows_text = arrows_text
         self._action_text = action_text
         self._matched = bool(matched)
@@ -971,7 +1033,7 @@ class GestureOverlay(QtWidgets.QWidget):
 
 
 class MouseGestureController(QtCore.QObject):
-    """Coordinates settings, pause state, Win32 hook, HUD overlay, and action execution."""
+    """Coordinates settings, 60Hz frame-paced recognition, Win32 hook, HUD overlay, and actions."""
 
     def __init__(self, workbench, settings=None, parent=None):
         super().__init__(parent)
@@ -979,11 +1041,14 @@ class MouseGestureController(QtCore.QObject):
         self._settings = normalize_gesture_settings(settings)
         self._rule_map = {}
         self._paused = False
+        self._tracker = None
         self._overlay = GestureOverlay()
+        self._frame_timer = QtCore.QTimer(self)
+        self._frame_timer.setInterval(16)
+        self._frame_timer.timeout.connect(self._on_frame_tick)
         self._hook = MouseGestureHook(self)
         self._hook.gesture_started.connect(self._on_started)
-        self._hook.gesture_updated.connect(self._on_updated)
-        self._hook.gesture_completed.connect(self._on_completed)
+        self._hook.gesture_finished.connect(self._on_finished)
         self._hook.gesture_cancelled.connect(self._on_cancelled)
         self.apply_settings(self._settings)
 
@@ -992,6 +1057,8 @@ class MouseGestureController(QtCore.QObject):
             self._hook.start()
 
     def stop(self):
+        self._frame_timer.stop()
+        self._tracker = None
         self._hook.stop()
         self._overlay.cancel()
         self._overlay.close()
@@ -1011,7 +1078,6 @@ class MouseGestureController(QtCore.QObject):
         self._hook.configure(
             enabled=self._settings["enabled"],
             paused=self._paused,
-            allow_diagonals=self._settings["allow_diagonals"],
             threshold=self._settings["threshold"],
             excluded_apps=self._settings["excluded_apps"],
         )
@@ -1019,6 +1085,8 @@ class MouseGestureController(QtCore.QObject):
             if self._settings["enabled"] and not self._paused:
                 self._hook.start()
             else:
+                self._frame_timer.stop()
+                self._tracker = None
                 self._overlay.cancel()
                 self._hook.stop()
 
@@ -1033,19 +1101,62 @@ class MouseGestureController(QtCore.QObject):
         self.apply_settings(self._settings)
         return self._paused
 
-    def _on_started(self, _x, _y):
+    def _on_started(self, start_x, start_y):
+        self._tracker = GestureTracker(
+            start_x,
+            start_y,
+            threshold=self._settings["threshold"],
+            allow_diagonals=self._settings["allow_diagonals"],
+        )
+        self._tracker.activated = True
         self._overlay.begin_stroke()
+        self._frame_timer.start()
+        self._on_frame_tick()
 
-    def _on_updated(self, _x, _y, code):
+    def _drain_into_tracker(self):
+        if self._tracker is None:
+            return False
+        pts = self._hook.drain_points()
+        if not pts:
+            return False
+        for x, y in pts:
+            self._tracker.feed(x, y)
+        return True
+
+    def _on_frame_tick(self):
+        if self._tracker is None:
+            self._frame_timer.stop()
+            return
+        if IS_WINDOWS and (user32.GetAsyncKeyState(0x1B) & 0x8000):
+            self._hook.cancel_active_stroke()
+            self._on_cancelled()
+            return
+        if not self._drain_into_tracker():
+            return
+        if self._tracker.invalidated:
+            self._overlay.append_stroke("···", "无效手势（Esc 取消）", False)
+            return
+        code = self._tracker.code
         arrows = format_gesture_arrows(code)
         rule = self._rule_map.get(code)
         label = describe_rule(rule) if rule else ""
         self._overlay.append_stroke(arrows, label, bool(rule))
 
     def _on_cancelled(self):
+        self._frame_timer.stop()
+        self._tracker = None
+        self._hook.drain_points()
         self._overlay.cancel()
 
-    def _on_completed(self, code, hwnd):
+    def _on_finished(self, hwnd):
+        self._frame_timer.stop()
+        self._drain_into_tracker()
+        tracker = self._tracker
+        self._tracker = None
+        if tracker is None or tracker.invalidated:
+            self._overlay.cancel()
+            return
+        code = tracker.code
         rule = self._rule_map.get(code)
         if not rule:
             self._overlay.cancel()
