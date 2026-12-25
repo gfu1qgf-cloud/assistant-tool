@@ -101,7 +101,9 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self._hud_timer.setInterval(55)
         self._hud_timer.timeout.connect(self._advance_hud_phase)
         self._axis = "horizontal"
-        self.setToolTip("悬停查看剪贴板；处理文件时，把文件拖到主球。")
+        self._host_state = "connected"
+        self._host_detail = ""
+        self.setToolTip(self._default_tooltip())
 
     def _animation(self, duration):
         animation = QtCore.QVariantAnimation(self)
@@ -453,11 +455,28 @@ class WorkbenchWindow(QtWidgets.QWidget):
         else:
             event.ignore()
 
+    def _default_tooltip(self):
+        if self._host_state == "unresponsive":
+            return "主程序无响应（可能已卡死）。点击或右键悬浮球可强制重启主程序。"
+        if self._host_state == "offline":
+            return "主程序已离线。临时功能仍可用，点击或右键悬浮球可重新启动主程序。"
+        return "悬停查看剪贴板；处理文件时，把文件拖到主球。"
+
+    def set_host_state(self, state, detail=""):
+        state = state if state in ("connected", "offline", "unresponsive") else "offline"
+        changed = (state != self._host_state or detail != self._host_detail)
+        self._host_state = state
+        self._host_detail = detail
+        if not self._brief:
+            self.setToolTip(self._default_tooltip())
+        if changed:
+            self._update_ball_progress()
+
     def _run(self, key, files, choice):
         if not self.plugin.start_operation(key, files, choice):
             return False
         operation = self.plugin.operations[key]
-        if operation.animate_cut and self.plugin.settings["animate"]:
+        if operation.animate_cut and self.plugin.settings.get("animate", True):
             self._axis = operation.choices[choice][1]["axis"]
             self._cut.stop()
             self._cut.start()
@@ -465,6 +484,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
 
     def _dismiss_status(self):
         self._brief = ""
+        self.setToolTip(self._default_tooltip())
         if not self.dragging:
             self._relayout()
 
@@ -496,8 +516,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
         if not self._progress_refresh.isActive():
             self._progress_refresh.start()
 
-    def _refresh_task_progress(self):
-        current = task_indicator(self._background.active_progress())
+    def set_task_indicator(self, current):
         previous = self._task_progress
         self._task_progress = current
         if current.spinning:
@@ -512,6 +531,11 @@ class WorkbenchWindow(QtWidgets.QWidget):
                 if current.active != previous.active:
                     self._relayout()
             self._update_ball_progress()
+
+    def _refresh_task_progress(self):
+        if self._background is None:
+            return
+        self.set_task_indicator(task_indicator(self._background.active_progress()))
 
     def _update_ball_progress(self):
         if self.orbit is not None:
@@ -610,6 +634,8 @@ class WorkbenchWindow(QtWidgets.QWidget):
             self._press = None
             if self._moved:
                 self.plugin.remember_anchor(self.anchor)
+            elif self._host_state != "connected":
+                self._ball_menu().exec(event.globalPosition().toPoint())
             else:
                 self.set_status("拖住文件，在对应的功能或子选项上松手。", brief="拖入文件")
             event.accept()
@@ -633,10 +659,14 @@ class WorkbenchWindow(QtWidgets.QWidget):
         if menu is None:
             menu = QtWidgets.QMenu(self)
         key = item.key
+        can_write = getattr(self.plugin, "can_write_config", lambda: True)()
         menu.addAction("放入剪贴板", lambda: self._copy_clip(key))
         if item.kind == "text":
             menu.addAction("生成二维码", lambda: self.plugin.show_qr_popover(item.value, self.satellites.get(key)))
-        menu.addAction("解锁" if item.locked else "锁定", lambda: self.plugin.clipboard_action("lock", key))
+        lock_label = "解锁" if item.locked else "锁定"
+        if not can_write:
+            lock_label += "（需主程序在线）"
+        menu.addAction(lock_label, lambda: self.plugin.clipboard_action("lock", key)).setEnabled(can_write)
         menu.addAction("删除（请先解锁）" if item.locked else "删除",
                        lambda: self.plugin.clipboard_action("delete", key)).setEnabled(not item.locked)
         return menu
@@ -663,11 +693,33 @@ class WorkbenchWindow(QtWidgets.QWidget):
 
     def _ball_menu(self):
         menu = QtWidgets.QMenu(self)
-        menu.addAction("选择文件…", self._browse).setEnabled(not self.busy)
+        is_companion = getattr(self.plugin, "is_companion", False)
+        can_write = getattr(self.plugin, "can_write_config", lambda: True)()
+        if is_companion:
+            if self._host_state == "connected":
+                status_text = "● 主程序已连接"
+                primary_text = "唤起主程序"
+            elif self._host_state == "unresponsive":
+                status_text = "⚠ 主程序无响应（可能已卡死）"
+                primary_text = "强制重启主程序（卡死救场）"
+            else:
+                status_text = "⚠ 主程序已离线"
+                primary_text = "启动主程序"
+            header = menu.addAction(status_text)
+            header.setEnabled(False)
+            menu.addAction(primary_text, self.plugin.raise_or_launch_main)
+            if self._host_state == "connected":
+                menu.addAction("重启主程序（温和重启）", self.plugin.graceful_restart_main)
+            if self._host_state != "unresponsive" and (self._host_state == "connected" or getattr(self.plugin, "host_pid", None)):
+                menu.addAction("强制重启主程序（卡死救场）", self.plugin.force_restart_main)
+            menu.addSeparator()
+        browse_label = "选择文件…" if can_write else "选择文件…（需主程序在线）"
+        menu.addAction(browse_label, self._browse).setEnabled(not self.busy and can_write)
         if self.paths:
             menu.addAction("打开上次成品目录", self._open_output)
         menu.addSeparator()
-        menu.addAction("二维码生成面板", self.plugin.open_qr_panel)
+        qr_label = "二维码生成面板" if can_write else "二维码生成面板（需主程序在线）"
+        menu.addAction(qr_label, self.plugin.open_qr_panel).setEnabled(can_write)
         menu.addAction("剪贴板文字转二维码", self.plugin.show_clipboard_qr)
         menu.addAction("临时 TOTP 验证码", lambda: self.plugin.show_totp_popover(auto_paste=True))
         menu.addAction("生成 UUID 并复制", self.plugin.copy_uuid)
@@ -676,6 +728,10 @@ class WorkbenchWindow(QtWidgets.QWidget):
         if any(not clip.locked for clip in self.plugin.clipboard_items()):
             menu.addAction("清空未锁定的剪贴板小球", lambda: self.plugin.clipboard_action("clear"))
         menu.addAction("隐藏悬浮球", lambda: self.plugin.set_visible(False))
+        if is_companion:
+            menu.addSeparator()
+            menu.addAction("仅退出悬浮球", self.plugin.quit_companion_only)
+            menu.addAction("完全退出（主程序 + 悬浮球）", self.plugin.quit_all)
         return menu
 
     def _browse(self):
@@ -814,14 +870,20 @@ class WorkbenchWindow(QtWidgets.QWidget):
     def _ball(self, painter, rect):
         center = rect.center()
         r = rect.width() / 2.0
-        pulse = 0.5 + 0.5 * math.sin(self._hud_phase * math.tau * 1.4)
+        alert = self._host_state != "connected"
+        pulse = 0.5 + 0.5 * math.sin(self._hud_phase * math.tau * (2.2 if alert else 1.4))
 
         # 1. Breathing volumetric sci-fi aura
         aura_r = r + _GLOW_RADIUS
         aura = QtGui.QRadialGradient(center, aura_r)
-        aura.setColorAt(0.62, QtGui.QColor(77, 242, 216, int((58 if self.dragging else 34) + 18 * pulse)))
-        aura.setColorAt(0.84, QtGui.QColor(56, 189, 248, int((28 if self.dragging else 16) + 10 * pulse)))
-        aura.setColorAt(1.0, QtGui.QColor(56, 189, 248, 0))
+        if alert:
+            aura.setColorAt(0.60, QtGui.QColor(239, 68, 68, int(52 + 34 * pulse)))
+            aura.setColorAt(0.84, QtGui.QColor(251, 113, 133, int(24 + 16 * pulse)))
+            aura.setColorAt(1.0, QtGui.QColor(239, 68, 68, 0))
+        else:
+            aura.setColorAt(0.62, QtGui.QColor(77, 242, 216, int((58 if self.dragging else 34) + 18 * pulse)))
+            aura.setColorAt(0.84, QtGui.QColor(56, 189, 248, int((28 if self.dragging else 16) + 10 * pulse)))
+            aura.setColorAt(1.0, QtGui.QColor(56, 189, 248, 0))
         painter.setPen(QtCore.Qt.PenStyle.NoPen)
         painter.setBrush(aura)
         painter.drawEllipse(center, aura_r, aura_r)
@@ -834,18 +896,29 @@ class WorkbenchWindow(QtWidgets.QWidget):
             angle = math.radians(i * 15.0 + self._hud_phase * 24.0)
             ca, sa = math.cos(angle), math.sin(angle)
             tick_out = r + (4.2 if major else 2.8)
-            self._ink(painter, "#A869F7D7" if (major or self.dragging) else "#4A67C6E8", 1.15 if major else 0.75)
+            if alert:
+                tick_color = "#CCF87171" if major else "#66EF4444"
+            else:
+                tick_color = "#A869F7D7" if (major or self.dragging) else "#4A67C6E8"
+            self._ink(painter, tick_color, 1.15 if major else 0.75)
             painter.drawLine(QtCore.QPointF(center.x() + ca * tick_in, center.y() + sa * tick_in),
                              QtCore.QPointF(center.x() + ca * tick_out, center.y() + sa * tick_out))
         painter.restore()
 
         # 3. Obsidian-navy holographic glass dome
         gradient = QtGui.QRadialGradient(QtCore.QPointF(center.x() - r * 0.28, center.y() - r * 0.34), r * 1.55)
-        gradient.setColorAt(0.0, QtGui.QColor("#2A6D80" if self.dragging else "#254866"))
-        gradient.setColorAt(0.55, QtGui.QColor("#0E2239"))
-        gradient.setColorAt(1.0, QtGui.QColor("#050C1B"))
+        if alert:
+            gradient.setColorAt(0.0, QtGui.QColor("#4C1D2A"))
+            gradient.setColorAt(0.55, QtGui.QColor("#1F0D18"))
+            gradient.setColorAt(1.0, QtGui.QColor("#0B060E"))
+            rim_color = "#FB7185"
+        else:
+            gradient.setColorAt(0.0, QtGui.QColor("#2A6D80" if self.dragging else "#254866"))
+            gradient.setColorAt(0.55, QtGui.QColor("#0E2239"))
+            gradient.setColorAt(1.0, QtGui.QColor("#050C1B"))
+            rim_color = "#78FFE8" if self.dragging else "#5CAAB2"
         painter.setBrush(gradient)
-        self._ink(painter, "#78FFE8" if self.dragging else "#5CAAB2", 1.6)
+        self._ink(painter, rim_color, 1.65 if alert else 1.6)
         painter.drawEllipse(rect)
 
         # 4. Faint inner hexagonal wireframe + upper specular glass crescent
@@ -859,12 +932,12 @@ class WorkbenchWindow(QtWidgets.QWidget):
                    for a in range(0, 360, 60)]
         hex_pts.append(hex_pts[0])
         painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
-        self._ink(painter, "#2469F7D7", 0.85)
+        self._ink(painter, "#30FB7185" if alert else "#2469F7D7", 0.85)
         painter.drawPolyline(QtGui.QPolygonF(hex_pts))
         sheen_rect = QtCore.QRectF(rect.left() + r * 0.24, rect.top() + r * 0.10, r * 1.52, r * 0.72)
         sheen = QtGui.QLinearGradient(sheen_rect.topLeft(), sheen_rect.bottomLeft())
-        sheen.setColorAt(0.0, QtGui.QColor("#40D8FFF9"))
-        sheen.setColorAt(1.0, QtGui.QColor("#00D8FFF9"))
+        sheen.setColorAt(0.0, QtGui.QColor("#38FFE4E6" if alert else "#40D8FFF9"))
+        sheen.setColorAt(1.0, QtGui.QColor("#00FFE4E6" if alert else "#00D8FFF9"))
         painter.setPen(QtCore.Qt.PenStyle.NoPen)
         painter.setBrush(sheen)
         painter.drawEllipse(sheen_rect)
@@ -876,18 +949,18 @@ class WorkbenchWindow(QtWidgets.QWidget):
         inner_ring = rect.adjusted(6.8, 6.8, -6.8, -6.8)
         rot_cw = (self._hud_phase * 360.0) % 360.0
         rot_ccw = (-self._hud_phase * 480.0) % 360.0
-        self._ink(painter, "#D653F5D7", 1.55)
+        self._ink(painter, "#E0F87171" if alert else "#D653F5D7", 1.55)
         painter.drawArc(outer_ring, round((18.0 - rot_cw) * 16.0), 98 * 16)
         painter.drawArc(outer_ring, round((198.0 - rot_cw) * 16.0), 62 * 16)
-        self._ink(painter, "#CE8796FF", 1.2)
+        self._ink(painter, "#CCFB923C" if alert else "#CE8796FF", 1.2)
         painter.drawArc(inner_ring, round((210.0 - rot_ccw) * 16.0), 84 * 16)
         painter.drawArc(inner_ring, round((42.0 - rot_ccw) * 16.0), 42 * 16)
-        # Micro orbital energy node riding the outer cyan arc
+        # Micro orbital energy node riding the outer orbital arc
         node_rad = math.radians(-(18.0 - rot_cw))
         node_pt = QtCore.QPointF(center.x() + (r - 3.6) * math.cos(node_rad),
                                  center.y() + (r - 3.6) * math.sin(node_rad))
         painter.setPen(QtCore.Qt.PenStyle.NoPen)
-        painter.setBrush(QtGui.QColor("#E8FFFFFF"))
+        painter.setBrush(QtGui.QColor("#FFFFE4E6" if alert else "#E8FFFFFF"))
         painter.drawEllipse(node_pt, 1.55, 1.55)
 
         # 6. Center holographic core icon
@@ -897,6 +970,29 @@ class WorkbenchWindow(QtWidgets.QWidget):
         painter.scale(scale, scale)
         if self._cut.state() == QtCore.QAbstractAnimation.State.Running:
             self._saw(painter, QtCore.QPointF(), float(self._cut.currentValue() or 0))
+            painter.restore()
+            return
+        if alert:
+            core_glow = QtGui.QRadialGradient(QtCore.QPointF(0, 0), 15.0)
+            core_glow.setColorAt(0.0, QtGui.QColor(239, 68, 68, int(130 + 55 * pulse)))
+            core_glow.setColorAt(1.0, QtGui.QColor(239, 68, 68, 0))
+            painter.setPen(QtCore.Qt.PenStyle.NoPen)
+            painter.setBrush(core_glow)
+            painter.drawEllipse(QtCore.QPointF(0, 0), 15.0, 15.0)
+            # Crisp luminous red exclamation mark (!)
+            stem = QtGui.QPainterPath()
+            stem.moveTo(-2.4, -11.5)
+            stem.lineTo(2.4, -11.5)
+            stem.lineTo(1.5, 3.2)
+            stem.lineTo(-1.5, 3.2)
+            stem.closeSubpath()
+            painter.setBrush(QtGui.QColor("#FF3B5C"))
+            self._ink(painter, "#FFE4E6", 1.1)
+            painter.drawPath(stem)
+            painter.drawEllipse(QtCore.QPointF(0, 9.2), 2.5, 2.5)
+            painter.setPen(QtCore.Qt.PenStyle.NoPen)
+            painter.setBrush(QtGui.QColor("#FFF1F2"))
+            painter.drawEllipse(QtCore.QPointF(0, 9.2), 1.0, 1.0)
             painter.restore()
             return
         core_glow = QtGui.QRadialGradient(QtCore.QPointF(0, 0), 13.5)

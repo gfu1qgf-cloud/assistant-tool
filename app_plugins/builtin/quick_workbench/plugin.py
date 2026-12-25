@@ -1,8 +1,13 @@
 """Built-in operation registry and host lifecycle for the quick workbench."""
 from dataclasses import dataclass
+import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 from uuid import uuid4
 
+from app_paths import APP_ROOT
 from app_plugins.api import MAIN_MENU, PluginCommand, PluginSettingsPage, TOOLS_MENU
 from model.BackgroundTasks import directory_resource
 from model.GlobalHotkey import (
@@ -12,6 +17,10 @@ from model.GlobalHotkey import (
 from qt_compat import QtCore, QtGui, QtWidgets
 from PYUI.wrapped_hint import WrappedHint
 from .clipboard import ClipboardCollection, DEFAULT_LIMIT, MAX_LIMIT, copy_clip
+from .ipc import (
+    WorkbenchHostServer, deserialize_clip, serialize_clip,
+    serialize_indicator, serialize_operations, workbench_pipe_name,
+)
 from .orbit import DEFAULT_BALL_SIZE, MAX_BALL_SIZE, MIN_BALL_SIZE
 from .qr_totp import (
     ECC_CHOICES, MODE_CHOICES, TOTP_ALG_CHOICES, TOTP_DIGIT_CHOICES,
@@ -19,6 +28,7 @@ from .qr_totp import (
     normalize_qr_settings, normalize_totp_settings, run_qr_scan, validate_qr_colors,
 )
 from .route_history import HISTORY_FILE, RouteHistory, file_kind
+from .task_progress import task_indicator
 
 
 CONFIG_KEY = "quick_workbench"
@@ -297,6 +307,12 @@ class QuickWorkbenchPlugin:
         self._qr_popover = None
         self._totp_popover = None
         self._otp_clipboard = None
+        self._companion_mode = self._should_use_companion()
+        self._companion_visible = False
+        self._ipc_server = None
+        self._quit_companion_on_stop = False
+        self._progress_sync_timer = None
+        self._progress_connected = False
         self.operations = {}
         self.register_operation(FileOperation(
             "image_split", "图片切割", "从中间切成两张 PNG，另存到原图目录，原图保留。",
@@ -337,12 +353,27 @@ class QuickWorkbenchPlugin:
             raise ValueError("快捷工作台操作 ID 为空或重复。")
         self.operations[operation.key] = operation
 
+    @staticmethod
+    def _should_use_companion():
+        if os.environ.get("QUICK_WORKBENCH_INPROCESS") == "1":
+            return False
+        if os.environ.get("QT_QPA_PLATFORM", "").lower() == "offscreen":
+            return False
+        if "unittest" in sys.modules or "pytest" in sys.modules:
+            return False
+        return True
+
+    def _is_ball_visible(self):
+        if self._companion_mode:
+            return self._companion_visible
+        return bool(self.window and self.window.isVisible())
+
     def register(self, context):
         self.context = context
         context.register_command(PluginCommand(
             "toggle_ball", "快捷工作台 · 悬浮球", lambda _rows, checked: self.set_visible(checked),
             frozenset({MAIN_MENU, TOOLS_MENU}), submenu="快捷工作台", tooltip="拖入文件，选择对应的快捷功能", order=95,
-            checkable=True, checked=lambda: bool(self.window and self.window.isVisible()),
+            checkable=True, checked=self._is_ball_visible,
         ))
         context.register_command(PluginCommand(
             "locate_ball", "找回悬浮球", lambda _rows: self.locate_ball(),
@@ -382,6 +413,21 @@ class QuickWorkbenchPlugin:
 
     def start(self):
         self.apply_settings(self.context.load_config())
+        if self.clips is None:
+            self.clips = ClipboardCollection(self.context, self._clips_changed)
+            self.clips.configure(self.settings["clipboard_limit"], self.settings["clipboard_persist_unlocked"], initial=True)
+        self._read_floating_state()
+        self._read_route_history()
+        mode = self.settings["startup_mode"]
+        visible = self._floating.get("visible", self.settings["show_at_start"]) if mode == "remember" else mode == "show"
+        if self._companion_mode:
+            try:
+                self.locate_hotkey = normalize_hotkey_sequence(self.settings[HOTKEY_KEY])
+            except ValueError:
+                self.locate_hotkey = DEFAULT_QUICK_WORKBENCH_HOTKEY
+            if self._start_companion_host(visible=visible):
+                return
+            self._companion_mode = False
         if self.hotkey_manager is None:
             self.hotkey_manager = GlobalHotkeyManager(hotkey_id=QUICK_WORKBENCH_HOTKEY_ID)
             self.hotkey_manager.activated.connect(self.locate_ball)
@@ -390,14 +436,164 @@ class QuickWorkbenchPlugin:
             except ValueError:
                 self.locate_hotkey = DEFAULT_QUICK_WORKBENCH_HOTKEY
             self._register_hotkey(self.locate_hotkey)
-        if self.clips is None:
-            self.clips = ClipboardCollection(self.context, self._clips_changed)
-            self.clips.configure(self.settings["clipboard_limit"], self.settings["clipboard_persist_unlocked"], initial=True)
-        self._read_floating_state()
-        self._read_route_history()
-        mode = self.settings["startup_mode"]
-        visible = self._floating.get("visible", self.settings["show_at_start"]) if mode == "remember" else mode == "show"
         self.set_visible(visible, remember=False)
+
+    def _host_launch_cmd(self):
+        if getattr(sys, "frozen", False):
+            return [sys.executable]
+        return [sys.executable, str(Path(APP_ROOT) / "main.py")]
+
+    def _start_companion_host(self, *, visible=True):
+        pipe_name = workbench_pipe_name(APP_ROOT)
+        server = WorkbenchHostServer(pipe_name)
+        if not server.start():
+            self.context.log("快捷工作台：本地 IPC 启动失败，将回退到进程内悬浮球。")
+            return False
+        self._ipc_server = server
+        server.client_connected.connect(self._on_companion_connected)
+        server.client_disconnected.connect(self._on_companion_disconnected)
+        server.message_received.connect(self._on_ipc_message)
+        self._setup_progress_sync()
+        self._companion_visible = bool(visible)
+        self.context.update_command("toggle_ball", checked=self._companion_visible)
+        if self.clips is not None:
+            self.clips.listen(False)
+        self._spawn_companion(visible=self._companion_visible)
+        return True
+
+    def _spawn_companion(self, *, visible=True, locate=False):
+        pipe_name = workbench_pipe_name(APP_ROOT)
+        launch_cmd = self._host_launch_cmd()
+        cmd = list(launch_cmd) + [
+            "--workbench-companion",
+            "--pipe", pipe_name,
+            "--host-pid", str(os.getpid()),
+            "--launch-cmd", json.dumps(launch_cmd, ensure_ascii=False),
+            "--visible", "1" if visible else "0",
+        ]
+        anchor = self._floating.get("anchor")
+        if isinstance(anchor, list) and len(anchor) == 2:
+            cmd.extend(["--anchor", f"{anchor[0]},{anchor[1]}"])
+        if locate:
+            cmd.append("--locate")
+        kwargs = {"cwd": str(APP_ROOT), "close_fds": True}
+        if os.name == "nt":
+            kwargs["creationflags"] = 0x00000200 | 0x00000008  # CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS
+        else:
+            kwargs["start_new_session"] = True
+        try:
+            subprocess.Popen(cmd, **kwargs)
+        except Exception as error:
+            self.context.log(f"快捷工作台：启动独立悬浮球进程失败：{error}")
+
+    def _setup_progress_sync(self):
+        bg = getattr(self.context, "background_tasks", None)
+        if bg is None:
+            return
+        if self._progress_sync_timer is None:
+            self._progress_sync_timer = QtCore.QTimer()
+            self._progress_sync_timer.setSingleShot(True)
+            self._progress_sync_timer.setInterval(90)
+            self._progress_sync_timer.timeout.connect(self._push_progress_sync)
+        if not self._progress_connected:
+            bg.changed.connect(self._schedule_progress_sync)
+            self._progress_connected = True
+
+    def _schedule_progress_sync(self, _task_id=None):
+        if self._progress_sync_timer is not None and not self._progress_sync_timer.isActive():
+            self._progress_sync_timer.start()
+
+    def _current_progress_payload(self):
+        bg = getattr(self.context, "background_tasks", None)
+        if bg is None:
+            return serialize_indicator(task_indicator(()))
+        return serialize_indicator(task_indicator(bg.active_progress()))
+
+    def _push_progress_sync(self):
+        if self._ipc_server is not None and self._ipc_server.has_client():
+            self._ipc_server.send({"type": "progress_sync", "progress": self._current_progress_payload()})
+
+    def _on_companion_connected(self):
+        self._send_full_state()
+
+    def _on_companion_disconnected(self):
+        pass
+
+    def _send_full_state(self):
+        if self._ipc_server is None or not self._ipc_server.has_client():
+            return
+        self._ipc_server.send({
+            "type": "state_sync",
+            "host_pid": os.getpid(),
+            "launch_cmd": self._host_launch_cmd(),
+            "settings": self.settings,
+            "operations": serialize_operations(self.operations),
+            "floating": dict(self._floating),
+            "visible": self._companion_visible,
+            "clips": [serialize_clip(item) for item in self.clipboard_items()],
+            "route_history": self.history.rows(),
+            "progress": self._current_progress_payload(),
+        })
+
+    def _raise_main_window(self):
+        parent = getattr(self.context, "parent_widget", None)
+        if parent is None:
+            return
+        if parent.isMinimized():
+            parent.showNormal()
+        else:
+            parent.show()
+        parent.raise_()
+        parent.activateWindow()
+
+    def _close_main_window(self):
+        parent = getattr(self.context, "parent_widget", None)
+        if parent is not None:
+            parent.close()
+        else:
+            QtWidgets.QApplication.quit()
+
+    def _on_ipc_message(self, msg):
+        msg_type = msg.get("type")
+        if msg_type == "ping":
+            if self._ipc_server is not None:
+                self._ipc_server.send({"type": "pong", "ts": msg.get("ts")})
+        elif msg_type == "hello":
+            self._send_full_state()
+        elif msg_type == "save_anchor":
+            anchor = msg.get("anchor")
+            if isinstance(anchor, list) and len(anchor) == 2:
+                self.remember_anchor(QtCore.QPoint(int(anchor[0]), int(anchor[1])))
+        elif msg_type == "set_visible":
+            visible = bool(msg.get("visible"))
+            self._companion_visible = visible
+            self._floating["visible"] = visible
+            self._save_floating()
+            self.context.update_command("toggle_ball", checked=visible)
+        elif msg_type == "clipboard_action":
+            self.clipboard_action(msg.get("operation"), msg.get("key"))
+        elif msg_type == "clip_captured":
+            clip = deserialize_clip(msg.get("clip"))
+            if clip is not None and self.clips is not None:
+                if self.clips.history.add(clip):
+                    self.clips.updated()
+        elif msg_type == "start_operation":
+            self.start_operation(msg.get("key"), msg.get("files") or (), int(msg.get("choice", 0)))
+        elif msg_type == "open_qr_panel":
+            self._raise_main_window()
+            self.open_qr_panel(msg.get("initial_text"), tab=int(msg.get("tab", 1)))
+        elif msg_type == "open_totp_dialog":
+            self._raise_main_window()
+            self.open_totp_dialog()
+        elif msg_type == "raise_main":
+            self._raise_main_window()
+        elif msg_type == "request_restart":
+            if self._ipc_server is not None:
+                self._ipc_server.send({"type": "host_restarting"})
+            QtCore.QTimer.singleShot(60, self._close_main_window)
+        elif msg_type == "request_quit_all":
+            self._quit_companion_on_stop = True
+            QtCore.QTimer.singleShot(30, self._close_main_window)
 
     def _read_floating_state(self):
         state = {}
@@ -458,6 +654,8 @@ class QuickWorkbenchPlugin:
             self.context.storage.file(HISTORY_FILE).write_json(self.history.rows())
         except (OSError, RuntimeError, ValueError):
             self.context.log("快捷工作台：常用路径暂未保存，本次启动仍可使用。")
+        if self._ipc_server is not None and self._ipc_server.has_client():
+            self._ipc_server.send({"type": "route_history_sync", "rows": self.history.rows()})
 
     def apply_settings(self, config):
         self.settings = _settings(config)
@@ -465,8 +663,17 @@ class QuickWorkbenchPlugin:
             self.window.set_ball_size(self.settings["ball_size"])
         if self.clips is not None:
             self.clips.configure(self.settings["clipboard_limit"], self.settings["clipboard_persist_unlocked"])
-            self.clips.listen(bool(self.window and self.window.isVisible() and self.settings["clipboard_capture"]))
+            if not self._companion_mode:
+                self.clips.listen(bool(self.window and self.window.isVisible() and self.settings["clipboard_capture"]))
         shortcut = self.settings[HOTKEY_KEY]
+        if self._companion_mode:
+            try:
+                self.locate_hotkey = normalize_hotkey_sequence(shortcut)
+            except ValueError:
+                pass
+            if self._ipc_server is not None and self._ipc_server.has_client():
+                self._ipc_server.send({"type": "settings_sync", "settings": self.settings})
+            return True
         if self.hotkey_manager is not None and hotkey_setting_changed(shortcut, self.locate_hotkey):
             return self._register_hotkey(shortcut)
         return True
@@ -483,7 +690,7 @@ class QuickWorkbenchPlugin:
         return False
 
     def update_config(self, config):
-        if self.hotkey_manager is not None:
+        if self.hotkey_manager is not None or self._companion_mode:
             value = config.get(CONFIG_KEY)
             config[CONFIG_KEY] = {**(value if isinstance(value, dict) else {}), HOTKEY_KEY: self.locate_hotkey}
 
@@ -492,6 +699,17 @@ class QuickWorkbenchPlugin:
 
     def set_visible(self, visible, *, remember=True, locate=False):
         visible = bool(visible)
+        if self._companion_mode and self._ipc_server is not None:
+            self._companion_visible = visible
+            if self._ipc_server.has_client():
+                self._ipc_server.send({"type": "set_visible", "visible": visible, "locate": locate})
+            elif visible:
+                self._spawn_companion(visible=True, locate=locate)
+            if remember:
+                self._floating["visible"] = visible
+                self._save_floating()
+            self.context.update_command("toggle_ball", checked=visible)
+            return
         if not visible:
             if self._qr_popover is not None:
                 self._qr_popover.hide()
@@ -516,6 +734,11 @@ class QuickWorkbenchPlugin:
     def _clips_changed(self):
         if self.window is not None and self.window.isVisible():
             self.window.refresh_satellites()
+        if self._ipc_server is not None and self._ipc_server.has_client():
+            self._ipc_server.send({
+                "type": "clips_sync",
+                "clips": [serialize_clip(item) for item in self.clipboard_items()],
+            })
 
     def clipboard_items(self):
         return self.clips.history.items if self.clips is not None else ()
@@ -635,7 +858,7 @@ class QuickWorkbenchPlugin:
         return changed
 
     def start_operation(self, key, files, choice):
-        if self.handle is not None:
+        if self.handle is not None or key not in self.operations:
             return False
         operation = self.operations[key]
         paths = [path for path in files if operation.matches(path)]
@@ -649,7 +872,11 @@ class QuickWorkbenchPlugin:
                 resources={directory_resource(parent) for parent in {Path(path).parent for path in paths}},
             )
         except (OSError, RuntimeError, ValueError) as error:
-            self.window.set_status(f"未开始：{error}", brief="未开始")
+            if self.window is not None:
+                self.window.set_status(f"未开始：{error}", brief="未开始")
+            if self._ipc_server is not None and self._ipc_server.has_client():
+                self._ipc_server.send({"type": "status", "message": f"未开始：{error}", "brief": "未开始"})
+                self._ipc_server.send({"type": "busy", "busy": False})
             return False
         self._result_seen = False
         kind = file_kind(files, self._image_extensions)
@@ -657,37 +884,71 @@ class QuickWorkbenchPlugin:
         self.handle.completed.connect(self._completed)
         self.handle.failed.connect(self._failed)
         self.handle.finished.connect(self._finished)
-        self.window.set_busy(True)
-        self.window.set_status(f"已交给后台处理 {len(paths)} 个文件…", brief="正在处理…")
+        if self.window is not None:
+            self.window.set_busy(True)
+            self.window.set_status(f"已交给后台处理 {len(paths)} 个文件…", brief="正在处理…")
+        if self._ipc_server is not None and self._ipc_server.has_client():
+            self._ipc_server.send({"type": "busy", "busy": True})
+            self._ipc_server.send({"type": "status", "message": f"已交给后台处理 {len(paths)} 个文件…", "brief": "正在处理…"})
         return True
 
     def _completed(self, result):
         self._result_seen = True
         self._learn_route(result)
         if result.get("totp_uri"):
-            self.show_totp_popover(secret_text=result["totp_uri"], auto_paste=False)
+            if not (self._ipc_server is not None and self._ipc_server.has_client()):
+                self.show_totp_popover(secret_text=result["totp_uri"], auto_paste=False)
         elif result.get("values"):
             clipboard = self.clips.clipboard if self.clips is not None else QtWidgets.QApplication.clipboard()
             clipboard.setText("\n".join(result["values"]))
         if self.window is not None:
             self.window.show_result(result)
-        if self.window is None or not self.window.isVisible():
+        companion_active = self._ipc_server is not None and self._ipc_server.has_client() and self._companion_visible
+        if self._ipc_server is not None and self._ipc_server.has_client():
+            self._ipc_server.send({"type": "operation_result", "result": result})
+        if not companion_active and (self.window is None or not self.window.isVisible()):
             self.context.notify("快捷工作台", result["summary"], critical=bool(result["failures"]))
 
     def _failed(self, message):
-        if not self._result_seen and self.window is not None:
-            self.window.set_status(f"未完成：{message}；原文件未修改。", brief="未完成")
+        if not self._result_seen:
+            if self.window is not None:
+                self.window.set_status(f"未完成：{message}；原文件未修改。", brief="未完成")
+            if self._ipc_server is not None and self._ipc_server.has_client():
+                self._ipc_server.send({"type": "status", "message": f"未完成：{message}；原文件未修改。", "brief": "未完成"})
 
     def _finished(self):
         self.handle = None
         self._job_route = None
         if self.window is not None:
             self.window.set_busy(False)
+        if self._ipc_server is not None and self._ipc_server.has_client():
+            self._ipc_server.send({"type": "busy", "busy": False})
 
     def can_close(self):
         return True, ""
 
     def stop(self):
+        if self._progress_connected:
+            bg = getattr(self.context, "background_tasks", None)
+            if bg is not None:
+                try:
+                    bg.changed.disconnect(self._schedule_progress_sync)
+                except Exception:
+                    pass
+            self._progress_connected = False
+        if self._progress_sync_timer is not None:
+            self._progress_sync_timer.stop()
+            self._progress_sync_timer.deleteLater()
+            self._progress_sync_timer = None
+        if self._ipc_server is not None:
+            if self._ipc_server.has_client():
+                if self._quit_companion_on_stop:
+                    self._ipc_server.send({"type": "shutdown_all"})
+                else:
+                    self._ipc_server.send({"type": "host_closing"})
+            self._ipc_server.flush_and_stop(180)
+            self._ipc_server.deleteLater()
+            self._ipc_server = None
         if self.hotkey_manager is not None:
             self.hotkey_manager.activated.disconnect(self.locate_ball)
             self.hotkey_manager.close()

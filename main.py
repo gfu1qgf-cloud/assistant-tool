@@ -33,6 +33,10 @@ if len(sys.argv) >= 2 and sys.argv[1] == '--drive-sync-worker':
     from model.DriveSyncWorker import main as drive_sync_main
     sys.exit(drive_sync_main(sys.argv[2:]))
 
+if len(sys.argv) >= 2 and sys.argv[1] == '--workbench-companion':
+    from app_plugins.builtin.quick_workbench.companion_app import main as workbench_companion_main
+    sys.exit(workbench_companion_main(sys.argv[2:]))
+
 from app_paths import APP_ROOT
 from model.OfflineMode import configure_offline, is_offline, install_qt_network_guard
 
