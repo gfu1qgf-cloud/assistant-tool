@@ -2,8 +2,6 @@
 
 import importlib
 import multiprocessing
-import queue
-import threading
 import time
 import traceback
 
@@ -26,10 +24,10 @@ def _resolve_runner(runner):
 
 
 class _ProcessTaskRunContext:
-    """Worker-process counterpart of TaskRunContext; streams updates via IPC Queue."""
+    """Worker-process counterpart of TaskRunContext; writes synchronously over IPC Pipe."""
 
-    def __init__(self, event_queue, cancel_event, checkpoint=None):
-        self._queue = event_queue
+    def __init__(self, conn, cancel_event, checkpoint=None):
+        self._conn = conn
         self._cancel_event = cancel_event
         self._checkpoint = checkpoint
 
@@ -49,30 +47,30 @@ class _ProcessTaskRunContext:
         self.check_canceled()
         if percent is not None:
             percent = max(0, min(100, int(percent)))
-        self._queue.put(("progress", str(message), percent))
+        self._conn.send(("progress", str(message), percent))
 
     def log(self, message):
-        self._queue.put(("log", str(message)))
+        self._conn.send(("log", str(message)))
 
     def report_item(self, identifier, percent):
-        self._queue.put(("item_progress", str(identifier), max(0, min(100, int(percent)))))
+        self._conn.send(("item_progress", str(identifier), max(0, min(100, int(percent)))))
 
     def report_item_stage(self, identifier, stage):
-        self._queue.put(("item_stage", str(identifier), str(stage)[:160]))
+        self._conn.send(("item_stage", str(identifier), str(stage)[:160]))
 
     def save_checkpoint(self, data):
         self._checkpoint = data
-        self._queue.put(("checkpoint", data))
+        self._conn.send(("checkpoint", data))
 
 
-def _child_entry(runner_ref, payload, checkpoint, event_queue, cancel_event):
+def _child_entry(runner_ref, payload, checkpoint, conn, cancel_event):
     from model.BackgroundTasks import (
         BackgroundTaskCanceled,
         BackgroundTaskResultError,
         _normalize_result,
     )
 
-    context = _ProcessTaskRunContext(event_queue, cancel_event, checkpoint=checkpoint)
+    context = _ProcessTaskRunContext(conn, cancel_event, checkpoint=checkpoint)
     try:
         context.check_canceled()
         runner = _resolve_runner(runner_ref)
@@ -104,9 +102,14 @@ def _child_entry(runner_ref, payload, checkpoint, event_queue, cancel_event):
             "checkpoint": context.checkpoint,
         }
     try:
-        event_queue.put(("outcome", outcome))
+        conn.send(("outcome", outcome))
     except Exception:
         pass
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 class ProcessTaskWorker(QtCore.QThread):
@@ -138,44 +141,51 @@ class ProcessTaskWorker(QtCore.QThread):
         self.checkpoint = checkpoint
         self.cancel_grace_seconds = max(0.2, float(cancel_grace_seconds))
 
-    def _drain_queue(self, event_queue):
+    def _handle_message(self, item):
+        kind = item[0]
+        if kind == "progress":
+            self.progress.emit(self.task_id, item[1], item[2])
+        elif kind == "log":
+            self.message.emit(self.task_id, item[1])
+        elif kind == "item_progress":
+            self.itemProgress.emit(self.task_id, item[1], item[2])
+        elif kind == "item_stage":
+            self.itemStage.emit(self.task_id, item[1], item[2])
+        elif kind == "checkpoint":
+            self.checkpoint = item[1]
+            self.checkpointSaved.emit(self.task_id, item[1])
+        elif kind == "outcome":
+            return item[1]
+        return None
+
+    def _drain_pipe(self, parent_conn):
         final_outcome = None
         while True:
             try:
-                item = event_queue.get_nowait()
-            except queue.Empty:
+                if not parent_conn.poll(0):
+                    break
+                item = parent_conn.recv()
+            except (EOFError, OSError):
                 break
-            except Exception:
-                break
-            kind = item[0]
-            if kind == "progress":
-                self.progress.emit(self.task_id, item[1], item[2])
-            elif kind == "log":
-                self.message.emit(self.task_id, item[1])
-            elif kind == "item_progress":
-                self.itemProgress.emit(self.task_id, item[1], item[2])
-            elif kind == "item_stage":
-                self.itemStage.emit(self.task_id, item[1], item[2])
-            elif kind == "checkpoint":
-                self.checkpoint = item[1]
-                self.checkpointSaved.emit(self.task_id, item[1])
-            elif kind == "outcome":
-                final_outcome = item[1]
+            result = self._handle_message(item)
+            if result is not None:
+                final_outcome = result
         return final_outcome
 
     def run(self):
         ctx = multiprocessing.get_context("spawn")
-        event_queue = ctx.Queue()
+        parent_conn, child_conn = ctx.Pipe(duplex=False)
         mp_cancel = ctx.Event()
         process = ctx.Process(
             target=_child_entry,
-            args=(self.runner, self.payload, self.checkpoint, event_queue, mp_cancel),
+            args=(self.runner, self.payload, self.checkpoint, child_conn, mp_cancel),
             daemon=True,
         )
         final_outcome = None
         cancel_deadline = None
         try:
             process.start()
+            child_conn.close()
             while process.is_alive():
                 if self.canceled.is_set() and not mp_cancel.is_set():
                     mp_cancel.set()
@@ -184,28 +194,19 @@ class ProcessTaskWorker(QtCore.QThread):
                     process.terminate()
                     break
                 try:
-                    item = event_queue.get(timeout=0.05)
-                except queue.Empty:
-                    continue
-                kind = item[0]
-                if kind == "progress":
-                    self.progress.emit(self.task_id, item[1], item[2])
-                elif kind == "log":
-                    self.message.emit(self.task_id, item[1])
-                elif kind == "item_progress":
-                    self.itemProgress.emit(self.task_id, item[1], item[2])
-                elif kind == "item_stage":
-                    self.itemStage.emit(self.task_id, item[1], item[2])
-                elif kind == "checkpoint":
-                    self.checkpoint = item[1]
-                    self.checkpointSaved.emit(self.task_id, item[1])
-                elif kind == "outcome":
-                    final_outcome = item[1]
+                    if not parent_conn.poll(0.05):
+                        continue
+                    item = parent_conn.recv()
+                except (EOFError, OSError):
+                    break
+                result = self._handle_message(item)
+                if result is not None:
+                    final_outcome = result
             process.join(timeout=2.0)
             if process.is_alive():
                 process.kill()
                 process.join(timeout=1.0)
-            drained = self._drain_queue(event_queue)
+            drained = self._drain_pipe(parent_conn)
             if drained is not None:
                 final_outcome = drained
             if final_outcome is None:
@@ -231,9 +232,9 @@ class ProcessTaskWorker(QtCore.QThread):
                 "checkpoint": self.checkpoint,
             }
         finally:
-            try:
-                event_queue.close()
-                event_queue.join_thread()
-            except Exception:
-                pass
+            for endpoint in (child_conn, parent_conn):
+                try:
+                    endpoint.close()
+                except Exception:
+                    pass
         self.outcome.emit(self.task_id, final_outcome)

@@ -22,6 +22,10 @@ class Migration:
     up: Callable[[sqlite3.Connection], None]
 
 
+class _TrackedConnection(sqlite3.Connection):
+    """Weakref-capable sqlite3.Connection subclass for ApplicationStorage tracking."""
+
+
 class SqliteStore:
     """Host-managed SQLite database with WAL mode and transactional migrations.
 
@@ -66,15 +70,20 @@ class SqliteStore:
             str(self.path),
             timeout=self.busy_timeout_ms / 1000.0,
             isolation_level=None,
+            factory=_TrackedConnection,
         )
-        conn.row_factory = sqlite3.Row
-        self.storage.connections.add(conn)
-        conn.execute(f"PRAGMA busy_timeout = {self.busy_timeout_ms}")
-        conn.execute("PRAGMA foreign_keys = ON")
-        if write:
-            conn.execute("PRAGMA journal_mode = WAL")
-            conn.execute("PRAGMA synchronous = NORMAL")
-        return conn
+        try:
+            conn.row_factory = sqlite3.Row
+            self.storage.connections.add(conn)
+            conn.execute(f"PRAGMA busy_timeout = {self.busy_timeout_ms}")
+            conn.execute("PRAGMA foreign_keys = ON")
+            if write:
+                conn.execute("PRAGMA journal_mode = WAL")
+                conn.execute("PRAGMA synchronous = NORMAL")
+            return conn
+        except Exception:
+            conn.close()
+            raise
 
     def ensure_migrated(self) -> int:
         """Apply any pending schema migrations atomically and return current version."""
