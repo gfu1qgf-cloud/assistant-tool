@@ -15,7 +15,7 @@ VISUAL_SUFFIXES = ANIMATED_SUFFIXES | {".png", ".jpg", ".jpeg", ".jfif", ".webp"
 VISUAL_FILTER = "图片 / 视频 / GIF (" + " ".join("*" + item for item in sorted(VISUAL_SUFFIXES)) + ")"
 DEFAULTS = {"blend_mode": "normal", "key_mode": "none", "key_similarity": .15,
             "key_softness": .08, "key_despill": False, "media_loop": True, "use_saved_matte": True,
-            "media_audio_enabled": False, "media_audio_volume": 100., "media_loop_transition": "none", "media_loop_fade": .3, "media_loop_regions": [], "matting_enabled": True,
+            "media_audio_enabled": False, "media_audio_volume": 100., "media_loop_transition": "none", "media_loop_fade": .3, "media_loop_regions": [], "matting_enabled": False,
             "position_reference": "canvas", "media_crop_alpha": False, "media_crop_alpha_threshold": 1, "media_crop_alpha_padding": 2,
             **MATTE_DEFAULTS, **ANIMATION_DEFAULTS, **KEY_DEFAULTS, **SHOW_DEFAULTS}
 
@@ -25,6 +25,10 @@ def is_animated(path):
 def normalize_visual(layer):
     from .size_modes import normalize as normalize_size
     normalize_size(layer)
+    # New visual layers default to matting disabled; legacy layers that explicitly
+    # configured inline color/AI keying before matting_enabled existed stay enabled.
+    if 'matting_enabled' not in layer:
+        layer['matting_enabled'] = bool(layer.get('key_mode', 'none') != 'none' or layer.get('key_method') == 'ai')
     # Legacy inline key settings without an explicit ownership flag keep using
     # their inline configuration. An explicit saved-result choice is exclusive.
     if 'use_saved_matte' not in layer:
