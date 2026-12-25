@@ -479,11 +479,11 @@ _DIAGONAL_NEIGHBORS = {
 }
 
 
-def _classify_direction(dx, dy, *, allow_diagonals=True):
-    """Classify a movement vector into 8 directions (↑↓←→↖↗↙↘) or 4 cardinal directions.
+def _classify_direction(dx, dy, *, allow_diagonals=True, equal_sectors=False):
+    """Classify a vector into 8 directions (↑↓←→↖↗↙↘) or 4 cardinal directions.
 
-    Gives cardinal axes slightly wider sectors (±27°) than diagonals (±18°) so straight
-    strokes feel forgiving while intentional 45° diagonals (↗ ↙ ↘ ↖) register cleanly.
+    Uses equal 45° sectors (±22.5°) for single-stroke straight lines so diagonals feel
+    natural, and slightly wider cardinal sectors (±27°) for multi-segment strokes.
     """
     angle = math.degrees(math.atan2(dy, dx))  # -180..180, +x right, +y down
     if not allow_diagonals:
@@ -495,60 +495,142 @@ def _classify_direction(dx, dy, *, allow_diagonals=True):
             return "↑"
         return "←"
 
-    if -27 <= angle <= 27:
+    half_card = 22.5 if equal_sectors else 27.0
+    if -half_card <= angle <= half_card:
         return "→"
-    if 27 < angle < 63:
+    if half_card < angle < 90.0 - half_card:
         return "↘"
-    if 63 <= angle <= 117:
+    if 90.0 - half_card <= angle <= 90.0 + half_card:
         return "↓"
-    if 117 < angle < 153:
+    if 90.0 + half_card < angle < 180.0 - half_card:
         return "↙"
-    if angle >= 153 or angle <= -153:
+    if angle >= 180.0 - half_card or angle <= -(180.0 - half_card):
         return "←"
-    if -153 < angle < -117:
+    if -(180.0 - half_card) < angle < -(90.0 + half_card):
         return "↖"
-    if -117 <= angle <= -63:
+    if -(90.0 + half_card) <= angle <= -(90.0 - half_card):
         return "↑"
     return "↗"
 
 
-class GestureTracker:
-    """WGestures-style 8-direction stroke recognizer with corner-diagonal smoothing."""
+def _point_to_segment_dist(px, py, ax, ay, bx, by):
+    vx = bx - ax
+    vy = by - ay
+    seg_len_sq = vx * vx + vy * vy
+    if seg_len_sq <= 1e-6:
+        return math.hypot(px - ax, py - ay)
+    t = ((px - ax) * vx + (py - ay) * vy) / seg_len_sq
+    t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
+    return math.hypot(px - (ax + t * vx), py - (ay + t * vy))
 
-    def __init__(self, start_x, start_y, *, threshold=16, segment_step=28, max_segments=4, allow_diagonals=True):
+
+def _rdp_simplify(points, epsilon):
+    """Iterative Ramer-Douglas-Peucker polyline simplification."""
+    n = len(points)
+    if n <= 2:
+        return list(points)
+    keep = [False] * n
+    keep[0] = True
+    keep[-1] = True
+    stack = [(0, n - 1)]
+    while stack:
+        start, end = stack.pop()
+        if end <= start + 1:
+            continue
+        ax, ay = points[start]
+        bx, by = points[end]
+        max_dist = -1.0
+        max_idx = start
+        for idx in range(start + 1, end):
+            px, py = points[idx]
+            d = _point_to_segment_dist(px, py, ax, ay, bx, by)
+            if d > max_dist:
+                max_dist = d
+                max_idx = idx
+        if max_dist > epsilon:
+            keep[max_idx] = True
+            stack.append((start, max_idx))
+            stack.append((max_idx, end))
+    return [pt for pt, flag in zip(points, keep) if flag]
+
+
+class GestureTracker:
+    """Whole-stroke RDP polyline recognizer (8-direction, jitter & wobble resistant)."""
+
+    def __init__(self, start_x, start_y, *, threshold=16, max_segments=4, allow_diagonals=True):
         self.start_x = int(start_x)
         self.start_y = int(start_y)
-        self.anchor_x = self.start_x
-        self.anchor_y = self.start_y
         self.threshold = max(10, int(threshold))
-        self.segment_step = max(self.threshold + 10, int(segment_step))
         self.max_segments = max_segments
         self.allow_diagonals = bool(allow_diagonals)
         self.activated = False
+        self._points = [(self.start_x, self.start_y)]
+        self._path_len = 0.0
         self.directions = []
 
     @property
     def code(self):
         return "".join(self.directions)
 
-    def _append_direction(self, direction):
-        if self.directions and self.directions[-1] == direction:
-            return False
-        # Collapse accidental transitional diagonal between two orthogonal cardinals
-        # (e.g. ↑ → ↑ turning smoothly through ↗ stays ↑ → ↑, while standalone ↗ stays ↗)
-        if (
-            len(self.directions) >= 2
-            and self.directions[-1] in _DIAGONAL_NEIGHBORS
-            and direction not in _DIAGONAL_NEIGHBORS
-        ):
-            neighbors = _DIAGONAL_NEIGHBORS[self.directions[-1]]
-            if self.directions[-2] in neighbors and direction in neighbors and self.directions[-2] != direction:
-                self.directions[-1] = direction
-                return True
-        if len(self.directions) < self.max_segments:
-            self.directions.append(direction)
-            return True
-        return False
+    def _recognize(self):
+        pts = self._points
+        if len(pts) < 2:
+            return []
+        sx, sy = pts[0]
+        ex, ey = pts[-1]
+        chord = math.hypot(ex - sx, ey - sy)
+        path_len = max(self._path_len, chord, 1.0)
+
+        # Single-stroke straightness check: wavy human lines stay 1 crisp direction
+        if chord >= self.threshold and (chord / path_len) >= 0.88:
+            max_dev = 0.0
+            for px, py in pts[1:-1]:
+                d = _point_to_segment_dist(px, py, sx, sy, ex, ey)
+                if d > max_dev:
+                    max_dev = d
+            if max_dev <= max(28.0, chord * 0.16):
+                return [_classify_direction(ex - sx, ey - sy, allow_diagonals=self.allow_diagonals, equal_sectors=True)]
+
+        # Multi-segment simplification via adaptive RDP
+        eps = max(24.0, path_len * 0.085)
+        simplified = _rdp_simplify(pts, eps)
+        raw_segs = []
+        for (ax, ay), (bx, by) in zip(simplified, simplified[1:]):
+            dx = bx - ax
+            dy = by - ay
+            seg_len = math.hypot(dx, dy)
+            if seg_len >= 12.0:
+                raw_segs.append((dx, dy, seg_len))
+        if not raw_segs:
+            return []
+
+        # Prune tiny accidental press/release flicks at the start or end
+        if len(raw_segs) > 1:
+            longest = max(s[2] for s in raw_segs)
+            min_keep = max(20.0, longest * 0.22)
+            filtered = [s for s in raw_segs if s[2] >= min_keep]
+            if filtered:
+                raw_segs = filtered
+
+        equal_sectors = len(raw_segs) == 1
+        dirs = []
+        for dx, dy, _seg_len in raw_segs:
+            d = _classify_direction(dx, dy, allow_diagonals=self.allow_diagonals, equal_sectors=equal_sectors)
+            if dirs and dirs[-1] == d:
+                continue
+            if (
+                len(dirs) >= 2
+                and dirs[-1] in _DIAGONAL_NEIGHBORS
+                and d not in _DIAGONAL_NEIGHBORS
+            ):
+                neighbors = _DIAGONAL_NEIGHBORS[dirs[-1]]
+                if dirs[-2] in neighbors and d in neighbors and dirs[-2] != d:
+                    dirs[-1] = d
+                    continue
+            dirs.append(d)
+            if len(dirs) >= self.max_segments:
+                break
+        return dirs
 
     def feed(self, x, y):
         x = int(x)
@@ -557,18 +639,23 @@ class GestureTracker:
             if math.hypot(x - self.start_x, y - self.start_y) < self.threshold:
                 return False, False
             self.activated = True
-            self.anchor_x = self.start_x
-            self.anchor_y = self.start_y
 
-        dx = x - self.anchor_x
-        dy = y - self.anchor_y
-        if math.hypot(dx, dy) < self.segment_step:
+        lx, ly = self._points[-1]
+        step = math.hypot(x - lx, y - ly)
+        if step < 8.0:
             return True, False
 
-        direction = _classify_direction(dx, dy, allow_diagonals=self.allow_diagonals)
-        self.anchor_x = x
-        self.anchor_y = y
-        changed = self._append_direction(direction)
+        self._points.append((x, y))
+        self._path_len += step
+        if len(self._points) > 320:
+            # Thin evenly while preserving exact start and end points
+            self._points = self._points[::2]
+            if self._points[-1] != (x, y):
+                self._points.append((x, y))
+
+        new_dirs = self._recognize()
+        changed = new_dirs != self.directions
+        self.directions = new_dirs
         return True, changed
 
 
@@ -772,9 +859,10 @@ class GestureOverlay(QtWidgets.QWidget):
         self._action_text = ""
         self._matched = False
         if self._show_trail or self._show_label:
-            self.show()
+            if not self.isVisible():
+                self.show()
             self.raise_()
-            self.update()
+            self.repaint()
 
     def append_stroke(self, arrows_text, action_text, matched):
         if not self._show_trail and not self._show_label:
@@ -792,6 +880,7 @@ class GestureOverlay(QtWidgets.QWidget):
         self.update()
 
     def show_toast(self, text):
+        self._toast_timer.stop()
         self._points = []
         self._arrows_text = ""
         self._action_text = ""
@@ -800,9 +889,10 @@ class GestureOverlay(QtWidgets.QWidget):
             return
         self._cover_cursor_screen()
         self._toast_text = text
-        self.show()
+        if not self.isVisible():
+            self.show()
         self.raise_()
-        self.update()
+        self.repaint()
         self._toast_timer.start()
 
     def cancel(self):
@@ -814,10 +904,16 @@ class GestureOverlay(QtWidgets.QWidget):
         self._arrows_text = ""
         self._action_text = ""
         self._toast_text = ""
-        self.hide()
+        if self.isVisible():
+            # Flush a clean transparent frame into Windows DWM backing store before hiding
+            self.repaint()
+            self.hide()
 
     def paintEvent(self, _event):
         painter = QtGui.QPainter(self)
+        painter.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_Source)
+        painter.fillRect(self.rect(), QtCore.Qt.GlobalColor.transparent)
+        painter.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_SourceOver)
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
 
         # Glowing neon cyan trail (matches floating ball aesthetic)
@@ -954,7 +1050,6 @@ class MouseGestureController(QtCore.QObject):
         if not rule:
             self._overlay.cancel()
             return
-        self._overlay.cancel()
         feedback = execute_gesture_action(
             rule["action"],
             hwnd=hwnd,
@@ -963,3 +1058,5 @@ class MouseGestureController(QtCore.QObject):
         )
         if feedback:
             self._overlay.show_toast(feedback)
+        else:
+            self._overlay.cancel()
