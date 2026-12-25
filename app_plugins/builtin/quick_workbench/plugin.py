@@ -359,9 +359,10 @@ class QuickWorkbenchPlugin:
             return False
         if os.environ.get("QT_QPA_PLATFORM", "").lower() == "offscreen":
             return False
-        if "unittest" in sys.modules or "pytest" in sys.modules:
-            return False
-        return True
+        if getattr(sys, "frozen", False):
+            return True
+        entry = Path(sys.argv[0]).name.lower() if sys.argv and sys.argv[0] else ""
+        return entry == "main.py"
 
     def _is_ball_visible(self):
         if self._companion_mode:
@@ -476,15 +477,30 @@ class QuickWorkbenchPlugin:
             cmd.extend(["--anchor", f"{anchor[0]},{anchor[1]}"])
         if locate:
             cmd.append("--locate")
-        kwargs = {"cwd": str(APP_ROOT), "close_fds": True}
+        base_kwargs = {
+            "cwd": str(APP_ROOT),
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "close_fds": True,
+        }
         if os.name == "nt":
-            kwargs["creationflags"] = 0x00000200 | 0x00000008  # CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS
+            detached = 0x00000200 | 0x00000008  # CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS
+            breakaway = detached | 0x01000000   # CREATE_BREAKAWAY_FROM_JOB
+            try:
+                subprocess.Popen(cmd, creationflags=breakaway, **base_kwargs)
+                return
+            except OSError:
+                pass
+            try:
+                subprocess.Popen(cmd, creationflags=detached, **base_kwargs)
+            except Exception as error:
+                self.context.log(f"快捷工作台：启动独立悬浮球进程失败：{error}")
         else:
-            kwargs["start_new_session"] = True
-        try:
-            subprocess.Popen(cmd, **kwargs)
-        except Exception as error:
-            self.context.log(f"快捷工作台：启动独立悬浮球进程失败：{error}")
+            try:
+                subprocess.Popen(cmd, start_new_session=True, **base_kwargs)
+            except Exception as error:
+                self.context.log(f"快捷工作台：启动独立悬浮球进程失败：{error}")
 
     def _setup_progress_sync(self):
         bg = getattr(self.context, "background_tasks", None)

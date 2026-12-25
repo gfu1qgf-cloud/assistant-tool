@@ -97,14 +97,23 @@ def _is_pid_alive(pid):
 
 
 def _spawn_detached(cmd, cwd):
-    kwargs = {"cwd": str(cwd), "close_fds": True}
+    base_kwargs = {
+        "cwd": str(cwd),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
     if os.name == "nt":
         CREATE_NEW_PROCESS_GROUP = 0x00000200
         DETACHED_PROCESS = 0x00000008
-        kwargs["creationflags"] = CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS
-    else:
-        kwargs["start_new_session"] = True
-    return subprocess.Popen(cmd, **kwargs)
+        CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+        detached = CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS
+        try:
+            return subprocess.Popen(cmd, creationflags=detached | CREATE_BREAKAWAY_FROM_JOB, **base_kwargs)
+        except OSError:
+            return subprocess.Popen(cmd, creationflags=detached, **base_kwargs)
+    return subprocess.Popen(cmd, start_new_session=True, **base_kwargs)
 
 
 def _force_kill_pid(pid):
