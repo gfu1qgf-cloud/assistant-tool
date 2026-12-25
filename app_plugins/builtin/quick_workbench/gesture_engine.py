@@ -1446,15 +1446,13 @@ class GestureOverlay(QtWidgets.QWidget):
         if self._glow_canvas is None or self._core_canvas is None:
             return
         _, _, _, _, glow_op, core_op = self._trail_style(matched=matched, is_text=is_text)
-        dpr = self._canvas_dpr
-        src = QtCore.QRectF(clip.x() * dpr, clip.y() * dpr, clip.width() * dpr, clip.height() * dpr)
-        dst = QtCore.QRectF(clip)
-        painter.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform, True)
+        painter.save()
+        painter.setClipRect(clip)
         painter.setOpacity(glow_op)
-        painter.drawPixmap(dst, self._glow_canvas, src)
+        painter.drawPixmap(0, 0, self._glow_canvas)
         painter.setOpacity(core_op)
-        painter.drawPixmap(dst, self._core_canvas, src)
-        painter.setOpacity(1.0)
+        painter.drawPixmap(0, 0, self._core_canvas)
+        painter.restore()
 
     def _draw_hud_pill(self, painter, primary, secondary="", *, accent=True):
         cx = self.width() / 2.0
