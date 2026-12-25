@@ -37,9 +37,11 @@ class AllTasksPanel(QtWidgets.QWidget):
         self.unfinished.setToolTip('批量修改当前筛选范围的导出勾选；运行中的项目会跳过。')
         self.bulk_menu = QtWidgets.QMenu(self.unfinished)
         self.bulk_actions = {}
-        for text,mode in (('仅勾选已完成','completed'),('仅勾选未完成','unfinished'),('勾选当前筛选结果','visible'),('取消当前筛选勾选','clear')):
+        for text,mode in (('勾选所选任务','selected'),('仅勾选所选任务','only_selected'),('仅勾选已完成','completed'),('仅勾选未完成','unfinished'),('勾选当前筛选结果','visible'),('取消当前筛选勾选','clear')):
             self.bulk_actions[mode]=self.bulk_menu.addAction(text,lambda _=False,m=mode:self.bulk(m))
         self.unfinished.setMenu(self.bulk_menu)
+        self.check_selected = QtWidgets.QPushButton('勾选所选');self.check_selected.clicked.connect(lambda:self.bulk('selected'))
+        self.check_selected.setToolTip('勾选当前选中的任务（含已完成任务，可直接重新渲染）；不影响其他行的勾选状态。')
         self.uncheck = QtWidgets.QPushButton('取消所选勾选');self.uncheck.clicked.connect(lambda:self.bulk('none'))
         self.check_all=QtWidgets.QPushButton('全部勾选');self.check_all.clicked.connect(lambda:self.bulk('visible'))
         self.clear_all=QtWidgets.QPushButton('全部取消');self.clear_all.clicked.connect(lambda:self.bulk('clear'))
@@ -52,8 +54,8 @@ class AllTasksPanel(QtWidgets.QWidget):
         self.delete.setToolTip('删除选中任务的队列记录；保留原素材和已导出视频。快捷键：Delete')
         row.addWidget(self.retry);row.addWidget(self.stop);row.addWidget(self.jump);row.addStretch();layout.addLayout(row)
         row = QtWidgets.QHBoxLayout()
-        for button in (self.check_all,self.clear_all,self.unfinished,self.uncheck,self.delete):row.addWidget(button)
-        for button in (panel.start_button,self.uncheck,self.stop,self.delete,self.jump,self.retry,self.check_all,self.clear_all):button.setAutoDefault(False)
+        for button in (self.check_selected,self.uncheck,self.check_all,self.clear_all,self.unfinished,self.delete):row.addWidget(button)
+        for button in (panel.start_button,self.check_selected,self.uncheck,self.stop,self.delete,self.jump,self.retry,self.check_all,self.clear_all):button.setAutoDefault(False)
         row.addStretch();layout.addLayout(row)
         self.summary = WrappedHint()
         self.summary.setProperty('workspaceLabel', 'strong')
@@ -258,7 +260,11 @@ class AllTasksPanel(QtWidgets.QWidget):
         self.unfinished.setEnabled(any(not self.locked(k[0]) for k in self.visible) and not self.local_busy())
         self.check_all.setEnabled(self.unfinished.isEnabled())
         self.clear_all.setEnabled(self.unfinished.isEnabled())
-        self.uncheck.setEnabled(any(not self.locked(k[0]) for k in self.selected_keys()) and not self.local_busy())
+        has_selected = any(not self.locked(k[0]) for k in self.selected_keys()) and not self.local_busy()
+        self.check_selected.setEnabled(has_selected)
+        self.uncheck.setEnabled(has_selected)
+        self.bulk_actions['selected'].setEnabled(has_selected)
+        self.bulk_actions['only_selected'].setEnabled(has_selected)
         deletable = bool(self.selected_keys()) and all(not self.locked(k[0]) for k in self.selected_keys())
         self.delete.setEnabled(deletable);self.delete_action.setEnabled(deletable)
         self.retry.setEnabled(any(not self.locked(k[0]) and self.entries[k]['job'].get('status')=='需处理' for k in self.visible))
@@ -306,13 +312,14 @@ class AllTasksPanel(QtWidgets.QWidget):
             owner.status.setText('总列表未更改：'+str(error));self.panel.refresh();return False
 
     def bulk(self,mode):
-        if mode not in {'none','unfinished','completed','visible','clear'}:raise ValueError('批量勾选方式无效。')
-        keys=self.selected_keys() if mode=='none' else [k for k in self.rows if not self.table.isRowHidden(self.rows[k])]
+        if mode not in {'selected','only_selected','none','unfinished','completed','visible','clear'}:raise ValueError('批量勾选方式无效。')
+        selected=set(self.selected_keys())
+        keys=self.selected_keys() if mode in {'selected','none'} else [k for k in self.rows if not self.table.isRowHidden(self.rows[k])]
         changes={}
         for key in keys:
             if not self.locked(key[0]):
                 done=self.entries[key]['job'].get('status')=='已完成'
-                value={'none':False,'clear':False,'visible':True,'completed':done,'unfinished':not done}[mode]
+                value={'selected':True,'only_selected':key in selected,'none':False,'clear':False,'visible':True,'completed':done,'unfinished':not done}[mode]
                 changes.setdefault(key[0],{})[key[1]]=value
         if changes:self.commit(changes)
 
@@ -437,7 +444,10 @@ class AllTasksPanel(QtWidgets.QWidget):
         edit=menu.addAction('编辑此任务',self.edit_current)
         key=self.current_key()
         edit.setEnabled(key is not None and not self.locked(key[0]))
-        menu.addAction('取消所选勾选',lambda:self.bulk('none'))
+        has_selected=any(not self.locked(k[0]) for k in self.selected_keys()) and not self.local_busy()
+        check_sel=menu.addAction('勾选所选任务',lambda:self.bulk('selected'));check_sel.setEnabled(has_selected)
+        only_sel=menu.addAction('仅勾选所选任务',lambda:self.bulk('only_selected'));only_sel.setEnabled(has_selected)
+        uncheck_sel=menu.addAction('取消所选勾选',lambda:self.bulk('none'));uncheck_sel.setEnabled(has_selected)
         retry=menu.addAction('重试失败',self.retry_failed);retry.setEnabled(self.retry.isEnabled())
         menu.addSeparator()
         action=menu.addAction('删除所选',self.delete_selected);action.setEnabled(self.delete.isEnabled())
