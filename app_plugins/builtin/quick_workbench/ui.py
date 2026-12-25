@@ -524,7 +524,8 @@ class WorkbenchWindow(QtWidgets.QWidget):
 
     def _advance_hud_phase(self):
         active = self.dragging or self._clip_hover is not None or self._dashboard_open or self._task_progress.running
-        self._hud_phase = (self._hud_phase + (0.022 if active else 0.0055)) % 1.0
+        # Keep phase monotonic so layers with different angular speeds never snap or flash on wrap.
+        self._hud_phase += 0.022 if active else 0.0055
         if self.dragging or self._clip_hover is not None or self._dashboard_open:
             self.update()
         else:
@@ -873,16 +874,16 @@ class WorkbenchWindow(QtWidgets.QWidget):
         painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
         outer_ring = rect.adjusted(3.6, 3.6, -3.6, -3.6)
         inner_ring = rect.adjusted(6.8, 6.8, -6.8, -6.8)
-        rot_cw = int(self._hud_phase * 360.0)
-        rot_ccw = int(-self._hud_phase * 480.0)
+        rot_cw = (self._hud_phase * 360.0) % 360.0
+        rot_ccw = (-self._hud_phase * 480.0) % 360.0
         self._ink(painter, "#D653F5D7", 1.55)
-        painter.drawArc(outer_ring, (18 - rot_cw) * 16, 98 * 16)
-        painter.drawArc(outer_ring, (198 - rot_cw) * 16, 62 * 16)
+        painter.drawArc(outer_ring, round((18.0 - rot_cw) * 16.0), 98 * 16)
+        painter.drawArc(outer_ring, round((198.0 - rot_cw) * 16.0), 62 * 16)
         self._ink(painter, "#CE8796FF", 1.2)
-        painter.drawArc(inner_ring, (210 - rot_ccw) * 16, 84 * 16)
-        painter.drawArc(inner_ring, (42 - rot_ccw) * 16, 42 * 16)
+        painter.drawArc(inner_ring, round((210.0 - rot_ccw) * 16.0), 84 * 16)
+        painter.drawArc(inner_ring, round((42.0 - rot_ccw) * 16.0), 42 * 16)
         # Micro orbital energy node riding the outer cyan arc
-        node_rad = math.radians(-(18 - rot_cw))
+        node_rad = math.radians(-(18.0 - rot_cw))
         node_pt = QtCore.QPointF(center.x() + (r - 3.6) * math.cos(node_rad),
                                  center.y() + (r - 3.6) * math.sin(node_rad))
         painter.setPen(QtCore.Qt.PenStyle.NoPen)
