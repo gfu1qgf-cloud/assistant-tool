@@ -343,12 +343,14 @@ def add_plane(args, filters, layer, input_index, background, label, width, heigh
             if alpha_box or is_full(layer): effect += ['unpremultiply=inplace=1', 'format=rgba']
     effect += [f"trim=duration={local_duration:.9f}", "setsar=1"]
     filters.append(f"[{input_label}]" + ",".join(effect) + f"[{label}_source]")
+    hold_end = bool(layer["media_loop"] or not is_animated(path))
+    eof_opt = "eof_action=repeat:repeatlast=1" if hold_end else "eof_action=pass:repeatlast=0"
     if timing:
         from .overlay_timing import add_timed_plane
         plane = add_timed_plane(filters, label+'_source', label + "_timed", width, height, duration, fps, timing,
                                 center=(width*layer['x']/100, height*layer['y']/100),
                                 raw_object=True, vertical_movement=f'{box_h}*({movement})', raw_anchor=raw_anchor,
-                                follow=follow)
+                                follow=follow, hold_end=hold_end)
     else:
         filters.append(f"color=c=black@0:s={width}x{height}:r={float(fps):.9f}:d={local_duration:.9f},format=rgba[{label}_canvas]")
         xx = f"{width*layer['x']/100:.4f}-overlay_w/2" if face is None else f"{width*layer['x']/100:.9f}-{raw_anchor[0]:.9f}*overlay_w"
@@ -357,10 +359,13 @@ def add_plane(args, filters, layer, input_index, background, label, width, heigh
             yy += f'+({follow})'
         filters.append(f"[{label}_canvas][{label}_source]overlay=x='{xx}':"
             f"y='{yy}+{box_h}*({movement})':eval=frame:"
-            f"format=auto:eof_action=pass:repeatlast=0[{label}_plane]")
+            f"format=auto:{eof_opt}[{label}_plane]")
         plane = label + "_plane"
     if layer["blend_mode"] == "normal":
-        filters.append(f"[{background}][{plane}]overlay=0:0:format=auto:eof_action=pass[{label}]")
+        plane_eof = ("eof_action=repeat:repeatlast=1"
+                     if hold_end and (not timing or timing.end >= duration - 1e-6)
+                     else "eof_action=pass")
+        filters.append(f"[{background}][{plane}]overlay=0:0:format=auto:{plane_eof}[{label}]")
     else:
         mode = "addition" if layer["blend_mode"] == "add" else "screen"
         filters += [f"[{background}]split=2[{label}_base][{label}_original]",
