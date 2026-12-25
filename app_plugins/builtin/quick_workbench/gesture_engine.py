@@ -993,7 +993,9 @@ class GestureOverlay(QtWidgets.QWidget):
         self._show_trail = True
         self._show_label = True
         self._screen_geo = QtCore.QRect()
-        self._trail_canvas = None
+        self._canvas_dpr = 1.0
+        self._glow_canvas = None
+        self._core_canvas = None
 
         self._toast_timer = QtCore.QTimer(self)
         self._toast_timer.setSingleShot(True)
@@ -1049,35 +1051,66 @@ class GestureOverlay(QtWidgets.QWidget):
 
     # ---- Directional stroke methods ----
 
+    def _current_dpr(self):
+        screen = QtGui.QGuiApplication.screenAt(self._screen_geo.center()) or QtGui.QGuiApplication.primaryScreen()
+        dpr = float(screen.devicePixelRatio()) if screen is not None else float(self.devicePixelRatioF() or 1.0)
+        return max(1.0, dpr)
+
     def _reset_trail_canvas(self):
         size = self._screen_geo.size()
         if size.width() <= 0 or size.height() <= 0:
-            self._trail_canvas = None
+            self._glow_canvas = None
+            self._core_canvas = None
             return
-        if self._trail_canvas is None or self._trail_canvas.size() != size:
-            self._trail_canvas = QtGui.QPixmap(size)
-        self._trail_canvas.fill(QtCore.Qt.GlobalColor.transparent)
+        dpr = self._current_dpr()
+        phys_size = QtCore.QSize(max(1, int(round(size.width() * dpr))), max(1, int(round(size.height() * dpr))))
+        if (self._glow_canvas is None or self._core_canvas is None
+                or self._glow_canvas.size() != phys_size or abs(self._canvas_dpr - dpr) > 1e-3):
+            self._canvas_dpr = dpr
+            self._glow_canvas = QtGui.QPixmap(phys_size)
+            self._glow_canvas.setDevicePixelRatio(dpr)
+            self._core_canvas = QtGui.QPixmap(phys_size)
+            self._core_canvas.setDevicePixelRatio(dpr)
+        self._glow_canvas.fill(QtCore.Qt.GlobalColor.transparent)
+        self._core_canvas.fill(QtCore.Qt.GlobalColor.transparent)
 
-    def _paint_segment_on_canvas(self, p1, p2, *, matched=True, is_text=False):
-        if self._trail_canvas is None:
-            self._reset_trail_canvas()
-        if self._trail_canvas is None:
-            return QtCore.QRect()
+    @staticmethod
+    def _trail_style(*, matched=True, is_text=False):
+        # Opaque layer colors; opacity is applied uniformly once per layer in paintEvent
+        # so overlapping round caps never produce bright beads or seam artifacts.
         if is_text:
-            glow = QtGui.QColor(56, 189, 248, 72)
-            core = QtGui.QColor(186, 230, 253, 240)
-            glow_w, core_w = 9.5, 3.2
-        elif matched:
-            glow = QtGui.QColor(56, 189, 248, 70)
-            core = QtGui.QColor(125, 211, 252, 235)
-            glow_w, core_w = 10.5, 3.4
-        else:
-            glow = QtGui.QColor(148, 163, 184, 55)
-            core = QtGui.QColor(226, 232, 240, 210)
-            glow_w, core_w = 10.5, 3.4
-        painter = QtGui.QPainter(self._trail_canvas)
-        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-        for width, color in ((glow_w, glow), (core_w, core)):
+            return QtGui.QColor(56, 189, 248, 255), QtGui.QColor(186, 230, 253, 255), 9.5, 3.2, 0.28, 0.95
+        if matched:
+            return QtGui.QColor(56, 189, 248, 255), QtGui.QColor(125, 211, 252, 255), 10.0, 3.4, 0.27, 0.94
+        return QtGui.QColor(148, 163, 184, 255), QtGui.QColor(226, 232, 240, 255), 10.0, 3.4, 0.22, 0.85
+
+    @staticmethod
+    def _build_smooth_path(pts):
+        path = QtGui.QPainterPath()
+        if len(pts) < 2:
+            return path
+        p0 = QtCore.QPointF(pts[0])
+        path.moveTo(p0)
+        if len(pts) == 2:
+            path.lineTo(QtCore.QPointF(pts[1]))
+            return path
+        for i in range(1, len(pts) - 1):
+            curr = QtCore.QPointF(pts[i])
+            nxt = QtCore.QPointF(pts[i + 1])
+            mid = QtCore.QPointF((curr.x() + nxt.x()) * 0.5, (curr.y() + nxt.y()) * 0.5)
+            path.quadTo(curr, mid)
+        path.lineTo(QtCore.QPointF(pts[-1]))
+        return path
+
+    def _paint_path_on_layers(self, path, *, matched=True, is_text=False):
+        if self._glow_canvas is None or self._core_canvas is None:
+            self._reset_trail_canvas()
+        if self._glow_canvas is None or self._core_canvas is None:
+            return
+        glow_col, core_col, glow_w, core_w, _, _ = self._trail_style(matched=matched, is_text=is_text)
+        for canvas, width, color in ((self._glow_canvas, glow_w, glow_col), (self._core_canvas, core_w, core_col)):
+            painter = QtGui.QPainter(canvas)
+            painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
             pen = QtGui.QPen(
                 color, width,
                 QtCore.Qt.PenStyle.SolidLine,
@@ -1085,24 +1118,48 @@ class GestureOverlay(QtWidgets.QWidget):
                 QtCore.Qt.PenJoinStyle.RoundJoin,
             )
             painter.setPen(pen)
-            painter.drawLine(QtCore.QPointF(p1), QtCore.QPointF(p2))
-        painter.end()
-        left = min(p1.x(), p2.x()) - 14
-        top = min(p1.y(), p2.y()) - 14
-        right = max(p1.x(), p2.x()) + 14
-        bottom = max(p1.y(), p2.y()) + 14
-        return QtCore.QRect(int(left), int(top), int(right - left + 1), int(bottom - top + 1))
+            painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+            painter.drawPath(path)
+            painter.end()
+
+    def _paint_incremental_curve(self, pts, *, matched=True, is_text=False):
+        """Paint only the newest smooth quadratic curve piece onto the two opaque DPR layers."""
+        n = len(pts)
+        if n < 2:
+            return QtCore.QRect()
+        path = QtGui.QPainterPath()
+        if n == 2:
+            a = QtCore.QPointF(pts[0])
+            b = QtCore.QPointF(pts[1])
+            mid = QtCore.QPointF((a.x() + b.x()) * 0.5, (a.y() + b.y()) * 0.5)
+            path.moveTo(a)
+            path.lineTo(mid)
+            xs = (a.x(), mid.x())
+            ys = (a.y(), mid.y())
+        else:
+            p0 = QtCore.QPointF(pts[-3])
+            p1 = QtCore.QPointF(pts[-2])
+            p2 = QtCore.QPointF(pts[-1])
+            m1 = QtCore.QPointF((p0.x() + p1.x()) * 0.5, (p0.y() + p1.y()) * 0.5)
+            m2 = QtCore.QPointF((p1.x() + p2.x()) * 0.5, (p1.y() + p2.y()) * 0.5)
+            path.moveTo(m1)
+            path.quadTo(p1, m2)
+            xs = (m1.x(), p1.x(), m2.x())
+            ys = (m1.y(), p1.y(), m2.y())
+        self._paint_path_on_layers(path, matched=matched, is_text=is_text)
+        pad = 16
+        left = min(xs) - pad
+        top = min(ys) - pad
+        right = max(xs) + pad
+        bottom = max(ys) + pad
+        return QtCore.QRect(int(math.floor(left)), int(math.floor(top)), int(math.ceil(right - left)) + 1, int(math.ceil(bottom - top)) + 1)
 
     def _rebuild_directional_canvas(self):
         self._reset_trail_canvas()
-        if self._trail_canvas is None or len(self._points) < 2:
+        if self._glow_canvas is None or len(self._points) < 2:
             return
-        glow = QtGui.QColor(56, 189, 248, 70) if self._matched else QtGui.QColor(148, 163, 184, 55)
-        core = QtGui.QColor(125, 211, 252, 235) if self._matched else QtGui.QColor(226, 232, 240, 210)
-        painter = QtGui.QPainter(self._trail_canvas)
-        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-        self._draw_stroke_path(painter, self._points, glow, core, glow_w=10.5, core_w=3.4)
-        painter.end()
+        path = self._build_smooth_path(self._points)
+        self._paint_path_on_layers(path, matched=self._matched, is_text=False)
 
     def _hud_pill_dirty_rect(self):
         w = min(self.width(), 520)
@@ -1145,15 +1202,14 @@ class GestureOverlay(QtWidgets.QWidget):
         self._matched = matched_bool
 
         dirty = QtCore.QRect()
-        if not self._points or (pos - self._points[-1]).manhattanLength() >= 6:
-            prev = self._points[-1] if self._points else None
+        if not self._points or (pos - self._points[-1]).manhattanLength() >= 4:
             self._points.append(pos)
             if len(self._points) > 600:
                 self._points = self._points[::2]
                 if self._points[-1] != pos:
                     self._points.append(pos)
-            if self._show_trail and prev is not None and not matched_changed:
-                dirty = self._paint_segment_on_canvas(prev, pos, matched=self._matched, is_text=False)
+            if self._show_trail and len(self._points) >= 2 and not matched_changed:
+                dirty = self._paint_incremental_curve(self._points, matched=self._matched, is_text=False)
 
         if matched_changed:
             if self._show_trail:
@@ -1181,7 +1237,7 @@ class GestureOverlay(QtWidgets.QWidget):
         if reset_session:
             self._text_strokes = []
             self._reset_trail_canvas()
-        elif self._trail_canvas is None:
+        elif self._glow_canvas is None:
             self._reset_trail_canvas()
         self._current_text_stroke = [pos - self._screen_geo.topLeft()]
         self._text_hint_title = f"文字手势 · 第 {stroke_count} 笔"
@@ -1195,25 +1251,38 @@ class GestureOverlay(QtWidgets.QWidget):
         if not self.isVisible():
             return
         pos = QtGui.QCursor.pos() - self._screen_geo.topLeft()
-        if not self._current_text_stroke or (pos - self._current_text_stroke[-1]).manhattanLength() >= 4:
-            prev = self._current_text_stroke[-1] if self._current_text_stroke else None
+        if not self._current_text_stroke or (pos - self._current_text_stroke[-1]).manhattanLength() >= 3:
             self._current_text_stroke.append(pos)
             if len(self._current_text_stroke) > 400:
                 self._current_text_stroke = self._current_text_stroke[::2]
                 if self._current_text_stroke[-1] != pos:
                     self._current_text_stroke.append(pos)
-            if prev is not None:
-                dirty = self._paint_segment_on_canvas(prev, pos, is_text=True)
+            if len(self._current_text_stroke) >= 2:
+                dirty = self._paint_incremental_curve(self._current_text_stroke, is_text=True)
                 if not dirty.isEmpty():
                     self.update(dirty)
 
     def finish_text_stroke(self, stroke_count, timeout_ms):
+        dirty = self._hud_pill_dirty_rect()
         if len(self._current_text_stroke) >= 2:
+            # Cap the final tail segment from last midpoint to actual pen-up point
+            p_prev = QtCore.QPointF(self._current_text_stroke[-2])
+            p_end = QtCore.QPointF(self._current_text_stroke[-1])
+            mid = QtCore.QPointF((p_prev.x() + p_end.x()) * 0.5, (p_prev.y() + p_end.y()) * 0.5)
+            tail = QtGui.QPainterPath()
+            tail.moveTo(mid)
+            tail.lineTo(p_end)
+            self._paint_path_on_layers(tail, is_text=True)
+            tail_rect = QtCore.QRect(
+                int(min(mid.x(), p_end.x()) - 16), int(min(mid.y(), p_end.y()) - 16),
+                int(abs(p_end.x() - mid.x()) + 33), int(abs(p_end.y() - mid.y()) + 33),
+            )
+            dirty = dirty.united(tail_rect)
             self._text_strokes.append(list(self._current_text_stroke))
         self._current_text_stroke = []
         self._text_hint_title = f"文字手势 · 已画 {stroke_count} 笔"
         self._text_hint_sub = f"右键可继续下一笔（{timeout_ms / 1000.0:.2f}s 后识别 · Esc 取消）"
-        self.update(self._hud_pill_dirty_rect())
+        self.update(dirty)
 
     def play_fly_to_ball(self, target_global_pt, *, char_text="", action_label="", on_arrived=None):
         """Shrink all drawn text strokes and fly them smoothly to the floating ball."""
@@ -1361,10 +1430,7 @@ class GestureOverlay(QtWidgets.QWidget):
     def _draw_stroke_path(self, painter, pts, glow_color, core_color, glow_w=10.0, core_w=3.2):
         if len(pts) < 2:
             return
-        path = QtGui.QPainterPath()
-        path.moveTo(QtCore.QPointF(pts[0]))
-        for pt in pts[1:]:
-            path.lineTo(QtCore.QPointF(pt))
+        path = self._build_smooth_path(pts)
         for width, color in ((glow_w, glow_color), (core_w, core_color)):
             pen = QtGui.QPen(
                 color, width,
@@ -1375,6 +1441,20 @@ class GestureOverlay(QtWidgets.QWidget):
             painter.setPen(pen)
             painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
             painter.drawPath(path)
+
+    def _blit_trail_layers(self, painter, clip, *, matched=True, is_text=False):
+        if self._glow_canvas is None or self._core_canvas is None:
+            return
+        _, _, _, _, glow_op, core_op = self._trail_style(matched=matched, is_text=is_text)
+        dpr = self._canvas_dpr
+        src = QtCore.QRectF(clip.x() * dpr, clip.y() * dpr, clip.width() * dpr, clip.height() * dpr)
+        dst = QtCore.QRectF(clip)
+        painter.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform, True)
+        painter.setOpacity(glow_op)
+        painter.drawPixmap(dst, self._glow_canvas, src)
+        painter.setOpacity(core_op)
+        painter.drawPixmap(dst, self._core_canvas, src)
+        painter.setOpacity(1.0)
 
     def _draw_hud_pill(self, painter, primary, secondary="", *, accent=True):
         cx = self.width() / 2.0
@@ -1523,19 +1603,16 @@ class GestureOverlay(QtWidgets.QWidget):
                 painter.drawText(lrect, QtCore.Qt.AlignmentFlag.AlignCenter, self._burn_label)
             return
 
-        # 3. Live multi-stroke text gesture canvas (O(1) incremental pixmap blit)
+        # 3. Live multi-stroke text gesture canvas (O(1) HiDPI dual-layer blit)
         if self._text_strokes or self._current_text_stroke:
-            if self._trail_canvas is not None:
-                clip = _event.rect()
-                painter.drawPixmap(clip, self._trail_canvas, clip)
+            self._blit_trail_layers(painter, _event.rect(), is_text=True)
             if self._show_label and self._text_hint_title:
                 self._draw_hud_pill(painter, self._text_hint_title, self._text_hint_sub, accent=True)
             return
 
-        # 4. Directional gesture trail (O(1) incremental pixmap blit) & HUD pill
-        if self._show_trail and self._trail_canvas is not None and len(self._points) >= 2:
-            clip = _event.rect()
-            painter.drawPixmap(clip, self._trail_canvas, clip)
+        # 4. Directional gesture trail (O(1) HiDPI dual-layer blit) & HUD pill
+        if self._show_trail and len(self._points) >= 2:
+            self._blit_trail_layers(painter, _event.rect(), matched=self._matched, is_text=False)
 
         if self._show_label and (self._arrows_text or self._toast_text):
             if self._toast_text:
