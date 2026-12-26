@@ -279,10 +279,21 @@ class CompanionPluginProxy(QtCore.QObject):
 
     # ---- IPC inbound handlers ----
 
+    def _stop_op_ack_timer(self):
+        timer = getattr(self, "_op_ack_timer", None)
+        if timer is not None:
+            timer.stop()
+
+    def _on_op_ack_timeout(self):
+        if self.window is not None:
+            self.window.set_busy(False)
+            self.window.set_status("主程序未确认接单，请重试或检查主程序状态。", brief="未确认接单")
+
     def _on_host_state_changed(self, state, detail):
         if self.window is not None:
             self.window.set_host_state(state, detail)
             if state != "connected":
+                self._stop_op_ack_timer()
                 self.window.set_busy(False)
                 self.window.set_task_indicator(TaskIndicator())
 
@@ -305,12 +316,15 @@ class CompanionPluginProxy(QtCore.QObject):
         elif msg_type == "locate_ball":
             self.locate_ball()
         elif msg_type == "busy":
+            self._stop_op_ack_timer()
             if self.window is not None:
                 self.window.set_busy(bool(msg.get("busy")))
         elif msg_type == "status":
+            self._stop_op_ack_timer()
             if self.window is not None:
                 self.window.set_status(str(msg.get("message", "")), brief=msg.get("brief"))
         elif msg_type == "operation_result":
+            self._stop_op_ack_timer()
             result = msg.get("result") or {}
             if result.get("totp_uri"):
                 self.show_totp_popover(secret_text=result["totp_uri"], auto_paste=False)
@@ -466,7 +480,14 @@ class CompanionPluginProxy(QtCore.QObject):
         })
         if sent and self.window is not None:
             self.window.set_busy(True)
-            self.window.set_status(f"已交给主程序后台处理 {len(files)} 个文件…", brief="正在处理…")
+            self.window.set_status(f"正在等待主程序确认接单（{len(files)} 个文件）…", brief="正在接单…")
+            timer = getattr(self, "_op_ack_timer", None)
+            if timer is None:
+                timer = QtCore.QTimer(self)
+                timer.setSingleShot(True)
+                timer.timeout.connect(self._on_op_ack_timeout)
+                self._op_ack_timer = timer
+            timer.start(5000)
         return sent
 
     def copy_uuid(self):

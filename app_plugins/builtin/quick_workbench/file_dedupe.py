@@ -1,8 +1,10 @@
-"""Deduplicate dropped local files by size plus head/tail hash, keeping the first in order."""
+"""Deduplicate dropped local files by size + head/tail pre-filter + full-content verification, moving duplicates to Recycle Bin."""
 from collections import defaultdict
 import hashlib
 import os
 from pathlib import Path
+
+from qt_compat import QtCore
 
 from model.AppDataStorage import data_file
 from model.BackgroundTasks import BackgroundTaskResultError
@@ -12,6 +14,7 @@ from model.TaskFileDrop import local_file_stamp
 
 
 EDGE_BYTES = 64 * 1024
+VERIFY_CHUNK_BYTES = 1024 * 1024
 
 
 def _normalized_unique_paths(raw_files):
@@ -28,7 +31,7 @@ def _normalized_unique_paths(raw_files):
 
 
 def head_tail_hash(path, expected_stamp, check=lambda: None, *, edge_bytes=EDGE_BYTES):
-    """Return a SHA-256 fingerprint of file size plus its head and tail bytes."""
+    """Return a SHA-256 pre-filter fingerprint of file size plus head/tail bytes (never sole basis for deletion)."""
     check()
     source = no_reparse(Path(path), Path(path).anchor)
     size = expected_stamp[2]
@@ -56,6 +59,74 @@ def head_tail_hash(path, expected_stamp, check=lambda: None, *, edge_bytes=EDGE_
     return digest.hexdigest()
 
 
+def _files_identical(keeper, keeper_stamp, source, source_stamp, check=lambda: None, *, chunk_bytes=VERIFY_CHUNK_BYTES):
+    """Verify full byte-for-byte equality between keeper and source before moving to trash."""
+    check()
+    keeper = no_reparse(Path(keeper), Path(keeper).anchor)
+    source = no_reparse(Path(source), Path(source).anchor)
+    if local_file_stamp(keeper) != keeper_stamp:
+        raise ValueError("保留的原文件已变化，已跳过删除。")
+    if local_file_stamp(source) != source_stamp:
+        raise ValueError("文件在比对前已变化，已跳过删除。")
+    if keeper_stamp[2] != source_stamp[2]:
+        return False
+    expected_size = source_stamp[2]
+    total_read = 0
+    with data_file(keeper).open("rb") as left, data_file(source).open("rb") as right:
+        while True:
+            check()
+            chunk_a = left.read(chunk_bytes)
+            chunk_b = right.read(chunk_bytes)
+            if chunk_a != chunk_b:
+                return False
+            if not chunk_a:
+                break
+            total_read += len(chunk_a)
+    if total_read != expected_size:
+        raise ValueError("文件在比对期间已变化，已跳过删除。")
+    if local_file_stamp(keeper) != keeper_stamp:
+        raise ValueError("保留的原文件在比对期间已变化，已跳过删除。")
+    if local_file_stamp(source) != source_stamp:
+        raise ValueError("文件在比对期间已变化，已跳过删除。")
+    return True
+
+
+def _move_to_trash(path):
+    """Move a verified duplicate file to the OS Recycle Bin instead of permanently unlinking it."""
+    target = Path(path)
+    if QtCore.QFile.moveToTrash(str(target)):
+        return
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        class _SHFILEOPSTRUCTW(ctypes.Structure):
+            _fields_ = [
+                ("hwnd", wintypes.HWND),
+                ("wFunc", wintypes.UINT),
+                ("pFrom", wintypes.LPCWSTR),
+                ("pTo", wintypes.LPCWSTR),
+                ("fFlags", ctypes.c_uint16),
+                ("fAnyOperationsAborted", wintypes.BOOL),
+                ("hNameMappings", ctypes.c_void_p),
+                ("lpszProgressTitle", wintypes.LPCWSTR),
+            ]
+
+        FO_DELETE = 3
+        FOF_SILENT = 0x0004
+        FOF_NOCONFIRMATION = 0x0010
+        FOF_ALLOWUNDO = 0x0040
+        FOF_NOERRORUI = 0x0400
+        op = _SHFILEOPSTRUCTW()
+        op.wFunc = FO_DELETE
+        op.pFrom = str(target) + "\0\0"
+        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT
+        rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+        if rc == 0 and not op.fAnyOperationsAborted and not target.exists():
+            return
+    raise OSError("无法将重复文件移入回收站，已跳过删除。")
+
+
 def _delete_duplicate(source, stamp, keeper, keeper_stamp, check=lambda: None):
     check()
     keeper = no_reparse(keeper, keeper.anchor)
@@ -64,7 +135,7 @@ def _delete_duplicate(source, stamp, keeper, keeper_stamp, check=lambda: None):
     source = no_reparse(source, source.anchor)
     if local_file_stamp(source) != stamp:
         raise ValueError("文件在删除前已变化，已跳过删除。")
-    data_file(source).unlink()
+    _move_to_trash(source)
 
 
 def run_file_dedupe(payload, context):
@@ -88,7 +159,7 @@ def run_file_dedupe(payload, context):
     by_size = defaultdict(list)
     for index, path in enumerate(files, 1):
         context.check_canceled()
-        context.report(f"检查文件大小 {index}/{total} · {path.name}", (index - 1) * 40 // total)
+        context.report(f"检查文件大小 {index}/{total} · {path.name}", (index - 1) * 30 // total)
         try:
             if not path.is_absolute():
                 raise ValueError("只接收本地文件。")
@@ -107,7 +178,7 @@ def run_file_dedupe(payload, context):
 
     candidates = [entry for entry in entries if len(by_size[entry[1][2]]) >= 2]
     kept = []
-    seen_hashes = {}
+    seen_buckets = defaultdict(list)
     candidate_total = len(candidates) or 1
     hashed_index = 0
 
@@ -119,8 +190,8 @@ def run_file_dedupe(payload, context):
             continue
         hashed_index += 1
         context.report(
-            f"比对首尾哈希 {hashed_index}/{candidate_total} · {safe_path.name}",
-            40 + (hashed_index - 1) * 60 // candidate_total,
+            f"核对文件内容 {hashed_index}/{candidate_total} · {safe_path.name}",
+            30 + (hashed_index - 1) * 70 // candidate_total,
         )
         try:
             fingerprint = head_tail_hash(safe_path, stamp, context.check_canceled)
@@ -134,12 +205,38 @@ def run_file_dedupe(payload, context):
             continue
 
         bucket_key = (size, fingerprint)
-        if bucket_key not in seen_hashes:
-            seen_hashes[bucket_key] = (safe_path, stamp)
+        keepers = seen_buckets[bucket_key]
+        if not keepers:
+            keepers.append((safe_path, stamp))
             kept.append(safe_path)
             continue
 
-        keeper, keeper_stamp = seen_hashes[bucket_key]
+        matched_keeper = None
+        verify_failed = False
+        for keeper, keeper_stamp in keepers:
+            try:
+                if _files_identical(keeper, keeper_stamp, safe_path, stamp, context.check_canceled):
+                    matched_keeper = (keeper, keeper_stamp)
+                    break
+            except StorageUnavailable:
+                raise
+            except (OSError, ValueError) as error:
+                message = f"{safe_path.name}：{error}"
+                result["failures"].append(message)
+                context.log(message)
+                verify_failed = True
+                break
+
+        if verify_failed:
+            kept.append(safe_path)
+            continue
+
+        if matched_keeper is None:
+            keepers.append((safe_path, stamp))
+            kept.append(safe_path)
+            continue
+
+        keeper, keeper_stamp = matched_keeper
         try:
             _delete_duplicate(safe_path, stamp, keeper, keeper_stamp, context.check_canceled)
         except StorageUnavailable:
@@ -153,12 +250,12 @@ def run_file_dedupe(payload, context):
 
         result["deleted"].append(str(safe_path))
         result["completed"] += 1
-        context.log(f"已删除重复文件：{safe_path.name}（保留：{keeper.name}）")
+        context.log(f"已移入回收站：{safe_path.name}（完整比对一致，保留：{keeper.name}）")
 
     result["paths"] = [str(path) for path in kept]
     if result["completed"]:
-        result["brief"] = f"已删 {result['completed']} 个重复"
-        result["summary"] = f"已删除 {result['completed']} 个重复文件，保留 {len(kept)} 个文件。"
+        result["brief"] = f"已移入回收站 {result['completed']} 个重复"
+        result["summary"] = f"已将 {result['completed']} 个重复文件移入回收站，保留 {len(kept)} 个文件。"
     else:
         result["brief"] = "无重复文件"
         result["summary"] = f"检查了 {len(entries)} 个文件，未发现重复文件。"

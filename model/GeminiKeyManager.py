@@ -76,8 +76,9 @@ class GeminiKeyManager(QtCore.QObject):
 
     def apply_config(self, config, merge_local=True):
         with self._lock:
-            raw_keys = config.get(KEYS_CONFIG_KEY)
-            if not raw_keys:
+            if KEYS_CONFIG_KEY in config and config.get(KEYS_CONFIG_KEY) is not None:
+                raw_keys = config.get(KEYS_CONFIG_KEY)
+            else:
                 raw_keys = config.get("gemini_api_key", [])
             self._keys = normalize_keys(raw_keys)
             register_sensitive_values(self._keys)

@@ -116,14 +116,55 @@ class SmartEditSession:
             self.close()
             raise RuntimeError(f"无法向 Resolve 长驻工作进程发送指令：{error}{_format_stderr_tail(self._stderr_tail)}") from error
 
+        import queue
+
+        read_timeout = 180.0 if writes else 50.0
+        line_queue = queue.Queue()
+        worker = self._worker
+
+        def _pump_stdout():
+            try:
+                for raw_line in worker.stdout:
+                    line_queue.put(raw_line)
+                    if raw_line.startswith(result_prefix):
+                        break
+            except Exception:
+                pass
+            finally:
+                line_queue.put(None)
+
+        reader = threading.Thread(target=_pump_stdout, daemon=True)
+        reader.start()
+
         receipt = b""
-        for raw in self._worker.stdout:
+        timed_out = False
+        while True:
+            try:
+                raw = line_queue.get(timeout=read_timeout)
+            except queue.Empty:
+                timed_out = True
+                break
+            if raw is None:
+                break
             if raw.startswith(timing_prefix):
                 message = raw[len(timing_prefix):].decode("utf-8", errors="replace").rstrip()
                 emit_timing(self._timing_log, message)
             elif raw.startswith(result_prefix):
                 receipt = raw
                 break
+
+        if timed_out:
+            detail = _format_stderr_tail(self._stderr_tail)
+            if writes:
+                # Never terminate a writer on timeout or auto-retry: let Resolve finish/rollback
+                # in place and ask the user to verify before retrying to avoid duplicate clips.
+                self._worker = None
+                self._drainer = None
+                raise RuntimeError(
+                    f"等待 Resolve 回执超时。写入状态未确认，请先在 Resolve 核对原占位和临时轨，不要直接重复导入。{detail}"
+                )
+            self.close()
+            raise RuntimeError(f"等待 Resolve 响应超时，请确认 Resolve 外部脚本连接。{detail}")
 
         try:
             if not receipt:

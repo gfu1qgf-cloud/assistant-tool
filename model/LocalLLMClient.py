@@ -708,11 +708,19 @@ class LocalLLMManager:
 
         cancel_flag = threading.Event()
 
+        import queue
+
         class _CancelStop(StoppingCriteria):
             def __call__(self, input_ids, scores, **kwargs):
-                return cancel_flag.is_set()
+                if cancel_flag.is_set():
+                    return True
+                is_canceled = getattr(context, "is_canceled", None)
+                if callable(is_canceled) and is_canceled():
+                    cancel_flag.set()
+                    return True
+                return False
 
-        streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
+        streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True, timeout=0.3)
         temp = options.get("temperature")
         top_p = options.get("top_p")
         do_sample = (temp is None or float(temp) > 0.0)
@@ -748,8 +756,18 @@ class LocalLLMManager:
         worker.start()
 
         parts = []
+        stream_iter = iter(streamer)
         try:
-            for chunk in streamer:
+            while True:
+                context.check_canceled()
+                try:
+                    chunk = next(stream_iter)
+                except queue.Empty:
+                    if not worker.is_alive():
+                        break
+                    continue
+                except StopIteration:
+                    break
                 context.check_canceled()
                 if chunk:
                     parts.append(chunk)

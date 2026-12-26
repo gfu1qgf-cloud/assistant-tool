@@ -50,6 +50,12 @@ def _migrate_history_v1(conn):
     )
 
 
+def _migrate_history_v2(conn):
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS background_tasks_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    )
+
+
 def _is_sqlite_path(path):
     return path is not None and Path(path).suffix.lower() in {".sqlite3", ".sqlite", ".db"}
 
@@ -278,7 +284,10 @@ class BackgroundTaskManager(QtCore.QObject):
             from model.SqliteStore import Migration, SqliteStore
             self._sqlite_store = SqliteStore(
                 self._history_path,
-                migrations=(Migration(1, "create_background_tasks", _migrate_history_v1),),
+                migrations=(
+                    Migration(1, "create_background_tasks", _migrate_history_v1),
+                    Migration(2, "create_background_tasks_meta", _migrate_history_v2),
+                ),
             )
         self._records = {}
         self._specs = {}
@@ -292,10 +301,14 @@ class BackgroundTaskManager(QtCore.QObject):
         self._canceling_all = False
         self._temporary = data_io.TemporaryDirectory(prefix="lzx_background_")
         self.work_root = Path(self._temporary.name)
+        self._persist_lock = threading.Lock()
+        self._persist_write_lock = threading.Lock()
+        self._pending_persist_rows = None
+        self._persist_thread = None
         self._persist_timer = QtCore.QTimer(self)
         self._persist_timer.setSingleShot(True)
         self._persist_timer.setInterval(500)
-        self._persist_timer.timeout.connect(self.flush_history)
+        self._persist_timer.timeout.connect(self._flush_history_async)
         self._load_history()
 
     def _assert_main_thread(self):
@@ -777,6 +790,15 @@ class BackgroundTaskManager(QtCore.QObject):
             normalized["paths"] = [str(path) for path in normalized["paths"]]
             self._records[normalized["id"]] = normalized
 
+    def _mark_legacy_imported(self):
+        try:
+            with self._sqlite_store.transaction() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO background_tasks_meta (key, value) VALUES ('legacy_json_imported', '1')"
+                )
+        except Exception:
+            logging.getLogger("assistant_tool").exception("记录后台任务历史迁移标记失败")
+
     def _load_history_from_sqlite(self):
         try:
             self._sqlite_store.ensure_migrated()
@@ -785,8 +807,12 @@ class BackgroundTaskManager(QtCore.QObject):
                 db_rows = conn.execute(
                     "SELECT * FROM background_tasks ORDER BY created_at ASC"
                 ).fetchall()
+                meta_row = conn.execute(
+                    "SELECT value FROM background_tasks_meta WHERE key = 'legacy_json_imported'"
+                ).fetchone()
             finally:
                 conn.close()
+            legacy_imported = bool(meta_row and meta_row["value"] == "1")
             if db_rows:
                 loaded = []
                 for db_row in db_rows:
@@ -801,6 +827,10 @@ class BackgroundTaskManager(QtCore.QObject):
                         "error": db_row["error"], "traceback": db_row["traceback"],
                     })
                 self._normalize_loaded_rows(loaded)
+                if not legacy_imported:
+                    self._mark_legacy_imported()
+                return
+            if legacy_imported:
                 return
             legacy = self._legacy_json_path or self._history_path.with_suffix(".json")
             if legacy and legacy.is_file():
@@ -809,6 +839,8 @@ class BackgroundTaskManager(QtCore.QObject):
                     self._normalize_loaded_rows(rows)
                     if self._records:
                         self.flush_history()
+                        return
+            self._mark_legacy_imported()
         except Exception:
             logging.getLogger("assistant_tool").exception("后台任务 SQLite 历史读取失败")
 
@@ -833,10 +865,7 @@ class BackgroundTaskManager(QtCore.QObject):
                 self._history_path = None
                 logging.getLogger("assistant_tool").exception("无法备份损坏任务记录；本次禁用历史写入")
 
-    @QtCore.pyqtSlot()
-    def flush_history(self):
-        if not self._history_path:
-            return True
+    def _snapshot_safe_rows(self):
         cutoff = time.time() - 7 * 86400
         rows = [row for row in self._records.values() if not row.get("discarded") and (row["status"] in ACTIVE
                 or float(row.get("finished_at") or row["created_at"]) >= cutoff)]
@@ -849,42 +878,79 @@ class BackgroundTaskManager(QtCore.QObject):
             safe["paths"] = [redact_sensitive_text(str(path)) for path in row.get("paths", [])]
             safe["traceback"] = safe.get("traceback", "")[:20000]
             safe_rows.append(safe)
-        if self._sqlite_store is not None:
-            try:
-                with self._sqlite_store.transaction() as conn:
-                    conn.execute("DELETE FROM background_tasks")
-                    for safe in safe_rows:
-                        ckpt = safe.get("checkpoint")
-                        ckpt_json = json.dumps(ckpt, ensure_ascii=False) if ckpt is not None else None
+        return safe_rows
+
+    def _write_history_snapshot(self, safe_rows):
+        with self._persist_write_lock:
+            if self._sqlite_store is not None:
+                try:
+                    with self._sqlite_store.transaction() as conn:
+                        conn.execute("DELETE FROM background_tasks")
+                        for safe in safe_rows:
+                            ckpt = safe.get("checkpoint")
+                            ckpt_json = json.dumps(ckpt, ensure_ascii=False) if ckpt is not None else None
+                            conn.execute(
+                                """
+                                INSERT OR REPLACE INTO background_tasks (
+                                    id, owner, title, kind, execution, status, stage, percent,
+                                    created_at, started_at, finished_at, paths_json, checkpoint_json,
+                                    error, traceback
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                (
+                                    safe["id"], safe["owner"], safe["title"], safe["kind"], safe["execution"],
+                                    safe["status"], safe["stage"], safe.get("percent"),
+                                    float(safe["created_at"]), safe.get("started_at"), safe.get("finished_at"),
+                                    json.dumps(safe.get("paths", []), ensure_ascii=False), ckpt_json,
+                                    safe.get("error", ""), safe.get("traceback", ""),
+                                ),
+                            )
                         conn.execute(
-                            """
-                            INSERT OR REPLACE INTO background_tasks (
-                                id, owner, title, kind, execution, status, stage, percent,
-                                created_at, started_at, finished_at, paths_json, checkpoint_json,
-                                error, traceback
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                safe["id"], safe["owner"], safe["title"], safe["kind"], safe["execution"],
-                                safe["status"], safe["stage"], safe.get("percent"),
-                                float(safe["created_at"]), safe.get("started_at"), safe.get("finished_at"),
-                                json.dumps(safe.get("paths", []), ensure_ascii=False), ckpt_json,
-                                safe.get("error", ""), safe.get("traceback", ""),
-                            ),
+                            "INSERT OR REPLACE INTO background_tasks_meta (key, value) VALUES ('legacy_json_imported', '1')"
                         )
+                    return True
+                except Exception:
+                    logging.getLogger("assistant_tool").exception("后台任务 SQLite 历史保存失败")
+                    return False
+            temporary = self._history_path.with_name(self._history_path.name + ".tmp")
+            try:
+                data_directory(self._history_path.parent).ensure(parents=True, exist_ok=True)
+                data_file(temporary).write_text_direct(json.dumps(safe_rows, ensure_ascii=False, indent=2), encoding="utf-8")
+                data_io.replace(temporary, self._history_path)
                 return True
-            except Exception:
-                logging.getLogger("assistant_tool").exception("后台任务 SQLite 历史保存失败")
+            except (OSError, TypeError):
+                logging.getLogger("assistant_tool").exception("后台任务历史保存失败")
                 return False
-        temporary = self._history_path.with_name(self._history_path.name + ".tmp")
-        try:
-            data_directory(self._history_path.parent).ensure(parents=True, exist_ok=True)
-            data_file(temporary).write_text_direct(json.dumps(safe_rows, ensure_ascii=False, indent=2), encoding="utf-8")
-            data_io.replace(temporary, self._history_path)
+
+    def _drain_persist_queue(self):
+        while True:
+            with self._persist_lock:
+                rows = self._pending_persist_rows
+                self._pending_persist_rows = None
+                if rows is None:
+                    self._persist_thread = None
+                    return
+            self._write_history_snapshot(rows)
+
+    @QtCore.pyqtSlot()
+    def _flush_history_async(self):
+        if not self._history_path:
+            return
+        safe_rows = self._snapshot_safe_rows()
+        with self._persist_lock:
+            self._pending_persist_rows = safe_rows
+            if self._persist_thread is None or not self._persist_thread.is_alive():
+                self._persist_thread = threading.Thread(target=self._drain_persist_queue, daemon=True)
+                self._persist_thread.start()
+
+    @QtCore.pyqtSlot()
+    def flush_history(self):
+        if not self._history_path:
             return True
-        except (OSError, TypeError):
-            logging.getLogger("assistant_tool").exception("后台任务历史保存失败")
-            return False
+        safe_rows = self._snapshot_safe_rows()
+        with self._persist_lock:
+            self._pending_persist_rows = None
+        return self._write_history_snapshot(safe_rows)
 
     def shutdown(self):
         self._assert_main_thread()
@@ -893,6 +959,10 @@ class BackgroundTaskManager(QtCore.QObject):
             self.cancel_all()
             return False
         self._persist_timer.stop()
+        with self._persist_lock:
+            thread = self._persist_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
         self.flush_history()
         self._temporary.cleanup()
         return True

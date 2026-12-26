@@ -764,7 +764,7 @@ class QuickWorkbenchGestureSettings:
 class QuickWorkbenchPlugin:
     plugin_id = "quick_workbench"
     display_name = "快捷工作台"
-    version = "1.1"
+    version = "1.2"
     required_api_version = 1
 
     def __init__(self):
@@ -1361,12 +1361,22 @@ class QuickWorkbenchPlugin:
             self.context.notify("快捷工作台", "加密记录未能更新。请检查数据目录是否可写。", critical=True)
         return changed
 
+    def _notify_ipc_rejected(self, message, brief="未开始"):
+        if self._ipc_server is not None and self._ipc_server.has_client():
+            self._ipc_server.send({"type": "status", "message": message, "brief": brief})
+            self._ipc_server.send({"type": "busy", "busy": self.handle is not None})
+
     def start_operation(self, key, files, choice):
-        if self.handle is not None or key not in self.operations:
+        if self.handle is not None:
+            self._notify_ipc_rejected("当前已有快捷工作台任务正在处理中，请稍候。", brief="正在处理中")
+            return False
+        if key not in self.operations:
+            self._notify_ipc_rejected("未找到对应的操作项，请刷新快捷工作台。", brief="操作无效")
             return False
         operation = self.operations[key]
         paths = [path for path in files if operation.matches(path)]
         if len(paths) < operation.min_files:
+            self._notify_ipc_rejected(f"符合条件的文件不足 {operation.min_files} 个，未开始。", brief="文件不足")
             return False
         selected = operation.choices[choice][1] if operation.choices else {}
         try:

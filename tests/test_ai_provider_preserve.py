@@ -95,8 +95,6 @@ class ProviderPreservationTests(unittest.TestCase):
         page.update_config(projected)
         self.assertEqual(projected['gemini_api_keys'], ['synthetic-gemini-1', 'synthetic-gemini-2'])
         self.assertEqual(projected[KEYS_CONFIG_KEY], config[KEYS_CONFIG_KEY])
-            self.assertEqual(merged['unrelated'], disk['unrelated'])
-            disk = merged
 
     def test_external_other_provider_change_is_preserved_by_main_settings_merge(self):
         disk = self.fixture(); page = self.page(disk); baseline = {}; page.update_config(baseline)
