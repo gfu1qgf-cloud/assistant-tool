@@ -28,14 +28,7 @@ REQUIRED_FILES = {
     "_internal/runtime/ffmpeg/readme.txt",
     "_internal/runtime/ffmpeg/build_info.txt",
 }
-REQUIRED_FLOW_BRIDGE_FILES = {
-    "background.js", "content-isolated.js", "lzx-background.js", "lzx-content.js",
-    "lzx-options.js", "lzx-page.js", "lzx-reference.js", "manifest.json",
-    "options.html", "source.json", "upstream_license", "upstream_license.list", "gpl-3.0.txt",
-    "injects/flow-proxy.js", "injects/ui.css", "injects/ui.js",
-}
-REQUIRED_FILES.update("browser_extensions/flow_bridge/" + name
-                      for name in REQUIRED_FLOW_BRIDGE_FILES)
+RETIRED_COMPONENT_DIRECTORIES = {"flow_bridge", "flow_adapter", "flow_assistant", "flowcue"}
 PRIVATE_FILES = {
     "googleaccounts.json",
     "config2.json",
@@ -91,7 +84,6 @@ PUBLIC_RELEASE_HOLDS = (
     "尚未确认 Qt/PySide6/Qt Multimedia 对应源码、许可文本和 DLL 替换验证。",
     "独立 FFmpeg CLI 的完整对应源码（含外部编码库及构建材料）未齐。",
     "尚未核实 OpenCV 内置 FFmpeg 二进制的对应源码与再分发材料。",
-    "尚未核对 FlowCue 固定快照的可修改源码与再分发授权，以及其与闭源主程序的分发边界。",
 )
 GPL_QT_DLL_PREFIXES = (
     "qt6canvaspainter", "qt6charts", "qt6datavisualization", "qt6graphs",
@@ -142,7 +134,7 @@ def validate_release_archive(path: str | Path, *, public=False) -> int:
                     violations.append(name)
                     continue
                 if (
-                    any(part in PRIVATE_DIRECTORIES for part in parts)
+                    any(part in PRIVATE_DIRECTORIES or part in RETIRED_COMPONENT_DIRECTORIES for part in parts)
                     or any(part in {'pyqt5', 'pyqt6'} or part.startswith(('pyqt5-', 'pyqt6-')) for part in parts)
                     or (parts and parts[-1] in PRIVATE_FILES)
                     or (len(parts) == 1 and parts[0] == "config.json")

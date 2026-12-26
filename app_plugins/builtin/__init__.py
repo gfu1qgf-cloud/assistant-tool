@@ -13,7 +13,6 @@ except ModuleNotFoundError as exc:
                         'app_plugins.builtin.antigravity_account_switcher.plugin'}:
         raise
     AntigravityAccountSwitcherPlugin = None
-from .flow_assistant import FlowAssistantPlugin
 from .cooking_assistant import CookingAssistantPlugin
 from .daily_tasks import DailyTasksPlugin
 try:
@@ -57,7 +56,6 @@ __all__ = [
     "ChromeLauncherPlugin",
     "CodexAccountSwitcherPlugin",
     "AntigravityAccountSwitcherPlugin",
-    "FlowAssistantPlugin",
     "DailyTasksPlugin",
     "FacebookContactSheetPlugin",
     "DaVinciRemotePlugin",

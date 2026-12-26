@@ -10,8 +10,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from qt_compat import QtGui, QtWidgets, delete_qobject
 from PYUI.wrapped_hint import WrappedHint
 from app_plugins.builtin.ai_agent_assistant.reference_ui import ReferenceUploadDialog
-from app_plugins.builtin.flow_assistant.status_ui import status_area
-from app_plugins.builtin.flow_assistant.timing_ui import TimingSettings
 from app_plugins.builtin.google_drive_browser.sheet_range_editor import SheetRangeEditor
 
 
@@ -52,20 +50,6 @@ class PluginWrappedHintsTests(unittest.TestCase):
         hint.setText("完成。")
         self.events()
         self.assertEqual(hint.minimumHeight(), 42)
-
-    def test_flow_help_wraps_but_compact_status_keeps_its_height(self):
-        settings = TimingSettings()
-        self.show(settings)
-        settings.status.setText("时间设置已经修改，其他页面仍可继续使用。" * 4)
-        self.events()
-        self.check(settings.status)
-        compact = status_area(QtWidgets.QLabel(settings), 2)
-        height = compact.minimumHeight()
-        compact.setText("固定高度的状态摘要，悬停可看全文。" * 5)
-        self.events()
-        self.assertNotIsInstance(compact, WrappedHint)
-        self.assertFalse(compact.wordWrap())
-        self.assertEqual(compact.maximumHeight(), height)
 
     def test_bounded_preview_preserves_cap_and_exposes_full_plain_text(self):
         pane = QtWidgets.QWidget()

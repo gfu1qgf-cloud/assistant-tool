@@ -29,8 +29,7 @@ REQUIRED = (
     "_internal/runtime/ffmpeg/LICENSE",
     "_internal/runtime/ffmpeg/README.txt",
     "_internal/runtime/ffmpeg/BUILD_INFO.txt",
-) + tuple("browser_extensions/flow_bridge/" + name
-          for name in sorted(release_guard["REQUIRED_FLOW_BRIDGE_FILES"]))
+)
 
 
 class ReleaseArtifactTests(unittest.TestCase):
@@ -46,6 +45,11 @@ class ReleaseArtifactTests(unittest.TestCase):
     def test_clean_package_passes(self):
         archive = self.make_archive(REQUIRED)
         self.assertEqual(validate_release_archive(archive), len(REQUIRED))
+
+    def test_retired_flow_extension_cannot_leak_into_release(self):
+        archive = self.make_archive((*REQUIRED, "browser_extensions/flow_bridge/manifest.json"))
+        with self.assertRaisesRegex(ValueError, "flow_bridge"):
+            validate_release_archive(archive)
 
     def test_pyqt_cannot_leak_into_pyside_bundle(self):
         archive = self.make_archive((*REQUIRED, '_internal/PyQt6/QtCore.pyd'))

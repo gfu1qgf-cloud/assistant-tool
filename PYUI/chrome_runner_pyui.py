@@ -3,6 +3,7 @@ import copy
 import json
 import os
 import random
+import sqlite3
 import subprocess
 import time
 import uuid
@@ -13,6 +14,7 @@ from qt_compat import Qt
 from qt_compat import QListWidgetItem, QMessageBox, QInputDialog
 
 from QTUI.chrome_runner_ui import Ui_ChromeRunnerDialog
+from model.ChromeProfileAvailability import ChromeProfileAvailability
 
 class ChromeRunnerDialog(QtWidgets.QDialog,Ui_ChromeRunnerDialog):
     catalog_changed = QtCore.pyqtSignal()
@@ -26,6 +28,9 @@ class ChromeRunnerDialog(QtWidgets.QDialog,Ui_ChromeRunnerDialog):
         self.setupUi(self)
 
         self.profiles = []
+        self.profile_availability = (ChromeProfileAvailability(language_storage)
+                                     if getattr(language_storage, "storage", None) is not None else None)
+        self.disabled_profiles = set()
         self.config_path = os.path.abspath(config_path)
         self.next_profile_index = 0
         self.iterator_profile_directories = []
@@ -51,6 +56,16 @@ class ChromeRunnerDialog(QtWidgets.QDialog,Ui_ChromeRunnerDialog):
         self.next_iterator_btn.setToolTip('继续已保存的队列，不以当前选中项重建队列。')
         self.next_iterator_btn.clicked.connect(self.launch_next_profile)
         self.horizontalLayout.insertWidget(2, self.next_iterator_btn)
+        if self.profile_availability is not None:
+            actions = QtWidgets.QToolButton(self)
+            actions.setText("浏览器启停")
+            actions.setToolTip("停用后上一项、下一项和分组迭代均跳过；手动启动选中项仍可打开。")
+            actions.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
+            menu = QtWidgets.QMenu(actions)
+            menu.addAction("停用所选（迭代跳过）", lambda: self._set_selected_profiles_enabled(False))
+            menu.addAction("恢复所选", lambda: self._set_selected_profiles_enabled(True))
+            actions.setMenu(menu)
+            self.horizontalLayout.insertWidget(3, actions)
         self.reset_iterator_btn.clicked.connect(self.reset_iterator)
         self.add_web_btn.clicked.connect(self.add_website)
         self.edit_web_btn.clicked.connect(self.edit_website)
@@ -206,6 +221,7 @@ class ChromeRunnerDialog(QtWidgets.QDialog,Ui_ChromeRunnerDialog):
                 self.populate_profile_group_combo()
                 self.restore_iterator_position()
                 self.update_iterator_status(f'已加载 {len(self.profiles)} 个 profiles')
+                self._refresh_profile_availability()
                 self.catalog_changed.emit()
 
             except Exception as e:
@@ -239,7 +255,39 @@ class ChromeRunnerDialog(QtWidgets.QDialog,Ui_ChromeRunnerDialog):
         self.populate_profile_group_combo()
         self.restore_iterator_position()
         self.update_iterator_status(f'已扫描 {len(self.profiles)} 个 profiles')
+        self._refresh_profile_availability()
         self.catalog_changed.emit()
+
+    def _refresh_profile_availability(self):
+        if self.profile_availability is None:
+            return True
+        try:
+            self.disabled_profiles = self.profile_availability.disabled()
+        except (OSError, ValueError, sqlite3.Error):
+            self.update_iterator_status("浏览器启停记录暂不可读取，已暂停迭代启动；刷新后重试。")
+            return False
+        suffix = "  [已停用]"
+        for row in range(self.chrome_list_widget.count()):
+            item = self.chrome_list_widget.item(row)
+            title = item.text().removesuffix(suffix)
+            if item.data(Qt.UserRole) in self.disabled_profiles:
+                title += suffix
+            if item.text() != title:
+                item.setText(title)
+        return True
+
+    def _set_selected_profiles_enabled(self, enabled):
+        directories = self.get_selected_profile_directories()
+        if not directories:
+            self.update_iterator_status("请先选择浏览器配置。")
+            return
+        try:
+            self.profile_availability.set_enabled(directories, enabled)
+        except (OSError, ValueError, sqlite3.Error):
+            self.update_iterator_status("无法保存浏览器启停状态，原记录未更改。")
+            return
+        if self._refresh_profile_availability():
+            self.update_iterator_status(f"{'已恢复' if enabled else '已停用'} {len(directories)} 个浏览器配置。")
 
     def read_config(self):
         if not os.path.exists(self.config_path):
@@ -1231,20 +1279,18 @@ class ChromeRunnerDialog(QtWidgets.QDialog,Ui_ChromeRunnerDialog):
             targets = self.get_web_list() if urls is None else [str(url).strip() for url in urls if str(url).strip()]
             if urls is not None and not targets:
                 return False, '没有可打开的网址，未启动空白标签页。'
-            from model.ChromeFlowRuntime import background_flags
             cmd = [
                 self.chrome_path,
                 f"--profile-directory={profile['directory']}",
                 *(['--new-window'] if new_window else []),
                 '--start-maximized' if activate else '--start-minimized',
-                *background_flags(targets),
                 *targets,
             ]
             startup = {}
             if not activate and hasattr(subprocess, 'STARTUPINFO'):
                 info = subprocess.STARTUPINFO()
                 info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-                info.wShowWindow = 7  # SW_SHOWMINNOACTIVE; only Flow opts into this path.
+                info.wShowWindow = 7  # SW_SHOWMINNOACTIVE
                 startup['startupinfo'] = info
             subprocess.Popen(cmd, **startup)
             return True, None
@@ -1283,6 +1329,8 @@ class ChromeRunnerDialog(QtWidgets.QDialog,Ui_ChromeRunnerDialog):
         return self._launch_iterator_profile(-1)
 
     def _launch_iterator_profile(self, direction):
+        if not self._refresh_profile_availability():
+            return None
         iterator_profiles = self.get_iterator_profiles()
         if not iterator_profiles:
             QMessageBox.warning(
@@ -1305,26 +1353,16 @@ class ChromeRunnerDialog(QtWidgets.QDialog,Ui_ChromeRunnerDialog):
             start = (original_index if last is None else last) - 1
             if last is not None and count > 1:
                 scan_count -= 1  # Do not reopen the current Profile when no other candidate is available.
-        predicate = getattr(self, 'profile_skip_reason', None)
         skipped = []
-        try:
-            factory = getattr(self, 'profile_skip_factory', None)
-            if callable(factory): predicate = factory()
-            for offset in range(scan_count):
-                current_index = (start + direction * offset) % count
-                candidate = iterator_profiles[current_index]
-                reason = predicate(candidate) if callable(predicate) else ''
-                if not reason: break
-                skipped.append((candidate, reason))
-            else:
-                self.update_iterator_status(
-                    f'没有可回退的账号，已跳过 {len(skipped)} 个，未启动浏览器；具体原因见提示'
-                    if backwards else
-                    f'本轮{len(skipped)}个账号均因Flow账号不可用或积分不足跳过，未启动浏览器；具体原因见提示')
-                self.status_label.setToolTip('\n'.join(f'{p["name"]}（{p["directory"]}）：{reason}' for p,reason in skipped))
-                return None
-        except Exception as error:
-            self.update_iterator_status('Flow账号状态／积分记录读取失败，未启动、未推进迭代位置：' + str(error))
+        for offset in range(scan_count):
+            current_index = (start + direction * offset) % count
+            candidate = iterator_profiles[current_index]
+            if candidate['directory'] not in self.disabled_profiles:
+                break
+            skipped.append(candidate)
+        else:
+            self.update_iterator_status('没有可用的浏览器配置，未启动、未推进迭代位置。')
+            self.status_label.setToolTip('已停用：' + '、'.join(p['name'] for p in skipped))
             return None
         profile = iterator_profiles[current_index]
         success, error = self.launch_profile(profile)
@@ -1342,8 +1380,8 @@ class ChromeRunnerDialog(QtWidgets.QDialog,Ui_ChromeRunnerDialog):
         self.save_iterator_state()
         message = f"{'已回退并启动' if backwards else '已启动'}：{profile['name']}"
         if skipped:
-            message += f'；已跳过{len(skipped)}个Flow不可用／积分不足账号'
-        self.status_label.setToolTip('\n'.join(f'{p["name"]}（{p["directory"]}）：{reason}' for p,reason in skipped))
+            message += f'；已跳过 {len(skipped)} 个已停用配置'
+        self.status_label.setToolTip('已停用：' + '、'.join(p['name'] for p in skipped) if skipped else '')
         if wrapped:
             message += '；已到列表末尾，将从头继续'
         self.update_iterator_status(message)

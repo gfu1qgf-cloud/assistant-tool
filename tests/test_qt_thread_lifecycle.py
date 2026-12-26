@@ -282,12 +282,9 @@ class ThreadLifecycleTests(unittest.TestCase):
             # QVariantAnimation lives under the flashing widget, no worker thread.
             'app_plugins/builtin/batch_text_video/caption_parameter_window.py': {'self.animation.finished.connect'},
             # QDialog.finished only stops its GUI-owned countdown timer.
-            'app_plugins/builtin/flow_assistant/high_credit_ui.py': {'self.finished.connect'},
             # The bound deleteLater receiver is the exact old worker QObject;
             # the QThread wrapper itself uses identity-qualified lifecycle cleanup.
             # box/picker below are GUI-owned nonmodal dialogs, not threads.
-            'app_plugins/builtin/flow_assistant/plugin.py': {'self.thread.finished.connect','box.finished.connect'},
-            'app_plugins/builtin/flow_assistant/queue_ui.py': {'picker.finished.connect'},
             'app_plugins/builtin/script_segmenter/duration_warning.py': {'box.finished.connect'},
             # QDialog completion exits its own local GUI decision loop.
             'app_plugins/builtin/smart_video_editor/postprocess_ui.py': {'dialog.finished.connect'},

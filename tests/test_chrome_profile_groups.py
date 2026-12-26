@@ -108,23 +108,20 @@ class ChromeProfileGroupTests(unittest.TestCase):
             dialog.iterator_profile_directories = ["Profile 1", "Profile 2", "Profile 3"]
             dialog.next_profile_index = 0
             dialog._last_iterator_directory = "Profile 3"
-            calls = []
-            def predicate(profile):
-                calls.append(profile["directory"])
-                return "Flow unavailable" if profile["directory"] == "Profile 2" else ""
-            dialog.profile_skip_factory = MagicMock(return_value=predicate)
+            dialog.profile_availability = MagicMock()
+            dialog.profile_availability.disabled.return_value = {"Profile 2"}
             dialog.launch_profile = MagicMock(return_value=(False, "test failure"))
             with patch("PYUI.chrome_runner_pyui.QMessageBox.critical"):
                 self.assertIsNone(dialog.launch_previous_profile())
-            self.assertEqual(calls, ["Profile 2", "Profile 1"])
-            dialog.profile_skip_factory.assert_called_once_with()
+            self.assertEqual(dialog.launch_profile.call_args.args[0]["directory"], "Profile 1")
+            dialog.profile_availability.disabled.assert_called_once_with()
             self.assertEqual(dialog.next_profile_index, 0)
             self.assertEqual(dialog._last_iterator_directory, "Profile 3")
             dialog.launch_profile.return_value = (True, None)
             self.assertEqual(dialog.launch_previous_profile()["directory"], "Profile 1")
             self.assertEqual(dialog.launch_next_profile()["directory"], "Profile 3")
             dialog.launch_profile.reset_mock()
-            dialog.profile_skip_factory.return_value = lambda p: "" if p["directory"] == "Profile 3" else "blocked"
+            dialog.profile_availability.disabled.return_value = {"Profile 1", "Profile 2"}
             self.assertIsNone(dialog.launch_previous_profile())
             dialog.launch_profile.assert_not_called()
 

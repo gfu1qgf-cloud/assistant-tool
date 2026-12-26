@@ -51,11 +51,11 @@ class FirstUseModelTests(unittest.TestCase):
         self.assertEqual(first_use_state(self.root), 'fresh')
         self.assertFalse((self.root / 'config.json').exists())
 
-    def test_requested_optional_plugins_default_off_but_flow_is_unchanged(self):
+    def test_requested_optional_plugins_default_off(self):
         value = initial_settings(self.root)
         self.assertEqual(value['smart_video_editor']['whisper_model_size'], 'large-v3')
         self.assertTrue(all(value['plugin_enabled'][key] is False for key in DEFAULT_DISABLED_PLUGINS))
-        self.assertTrue(value['plugin_enabled'].get('flow_assistant', True))
+        self.assertNotIn('flow_assistant', value['plugin_enabled'])
         self.assertTrue(value['plugin_enabled'].get('batch_text_video', True))
 
     def test_existing_plugin_choices_are_not_rewritten(self):

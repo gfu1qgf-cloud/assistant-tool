@@ -53,14 +53,7 @@ class ChromeLauncherQuickActions(QtWidgets.QWidget):
         self.bookmarks_button.clicked.connect(
             lambda _checked=False: plugin.open_bookmarks()
         )
-        if getattr(plugin, 'flow_controller', None) is not None:
-            self.open_button.setText('浏览器配置／分组')
-            self.flow_button = QtWidgets.QPushButton('Flow 视频生成', self)
-            layout.addWidget(self.bookmarks_button, 2, 0)
-            layout.addWidget(self.flow_button, 2, 1)
-            self.flow_button.clicked.connect(lambda _checked=False: plugin.flow_controller.open_flow_queue())
-        else:
-            layout.addWidget(self.bookmarks_button, 2, 0, 1, 2)
+        layout.addWidget(self.bookmarks_button, 2, 0, 1, 2)
 
 
 class ChromeLauncherSettingsPage:
@@ -134,8 +127,6 @@ class ChromeLauncherPlugin:
         self.hotkey_manager = None
         self.global_hotkey = DEFAULT_CHROME_NEXT_HOTKEY
         self.quick_actions = None
-        self.flow_controller = None
-        self.profile_skip_factory = None
 
     def register(self, context):
         self.context = context
@@ -197,7 +188,6 @@ class ChromeLauncherPlugin:
             language_storage=self.context.storage,
             bookmark_context=self.context,
         )
-        self.dialog.profile_skip_factory = self.profile_skip_factory
         self.hotkey_manager = GlobalHotkeyManager(
             self.context.parent_widget,
             hotkey_id=CHROME_NEXT_HOTKEY_ID,
@@ -245,8 +235,7 @@ class ChromeLauncherPlugin:
         )
         if open_button is not None:
             open_button.setToolTip(
-                "打开统一浏览器配置、分组、外语环境及书签管理。" if self.flow_controller is not None
-                else "打开 Chrome 启动器；配置由 Chrome 插件管理。"
+                "打开统一浏览器配置、分组、外语环境及书签管理。"
             )
         next_button = (
             self.quick_actions.next_button if self.quick_actions is not None
@@ -255,20 +244,18 @@ class ChromeLauncherPlugin:
         if next_button is not None:
             next_button.setToolTip(
                 "启动已保存迭代队列中的下一个 Chrome Profile。"
-                + ("自动跳过 Flow 已确认积分不足且仍在冷却的账号。" if self.flow_controller is not None else "") +
+                "已停用的浏览器配置会自动跳过。"
                 f"系统全局快捷键：{self.global_hotkey}"
             )
         if self.quick_actions is not None:
             self.quick_actions.previous_button.setToolTip(
                 "从最近成功启动的 Chrome 配置往回走一项。"
-                + ("沿用迭代的 Flow 账号可用性和积分规则。" if self.flow_controller is not None else "")
+                "已停用的浏览器配置会自动跳过。"
             )
 
     def open_launcher(self):
         if self.dialog is None:
             raise RuntimeError("Chrome 启动器尚未初始化")
-        if self.flow_controller is not None:
-            return self.flow_controller.open_browser_manager()
         return self.dialog.exec()
 
     def open_bookmarks(self):
