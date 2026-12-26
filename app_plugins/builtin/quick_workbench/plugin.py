@@ -764,7 +764,7 @@ class QuickWorkbenchGestureSettings:
 class QuickWorkbenchPlugin:
     plugin_id = "quick_workbench"
     display_name = "快捷工作台"
-    version = "1.2"
+    version = "1.3"
     required_api_version = 1
 
     def __init__(self):

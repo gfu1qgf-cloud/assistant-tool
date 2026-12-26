@@ -156,10 +156,25 @@ class SmartEditSession:
         if timed_out:
             detail = _format_stderr_tail(self._stderr_tail)
             if writes:
-                # Never terminate a writer on timeout or auto-retry: let Resolve finish/rollback
-                # in place and ask the user to verify before retrying to avoid duplicate clips.
+                # Never terminate a writer on timeout or auto-retry: signal graceful close
+                # on stdin in the background so Resolve can finish/rollback safely and exit.
+                stale_worker = self._worker
                 self._worker = None
                 self._drainer = None
+
+                def _signal_graceful_exit(proc):
+                    try:
+                        if proc is not None and proc.stdin and not proc.stdin.closed:
+                            try:
+                                proc.stdin.write(b'{"action":"close"}\n')
+                                proc.stdin.flush()
+                            except OSError:
+                                pass
+                            proc.stdin.close()
+                    except Exception:
+                        pass
+
+                threading.Thread(target=_signal_graceful_exit, args=(stale_worker,), daemon=True).start()
                 raise RuntimeError(
                     f"等待 Resolve 回执超时。写入状态未确认，请先在 Resolve 核对原占位和临时轨，不要直接重复导入。{detail}"
                 )

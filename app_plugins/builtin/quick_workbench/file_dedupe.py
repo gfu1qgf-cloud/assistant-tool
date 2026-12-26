@@ -92,39 +92,11 @@ def _files_identical(keeper, keeper_stamp, source, source_stamp, check=lambda: N
 
 
 def _move_to_trash(path):
-    """Move a verified duplicate file to the OS Recycle Bin instead of permanently unlinking it."""
+    """Move a verified duplicate file to the OS Recycle Bin; never permanently delete on failure."""
     target = Path(path)
-    if QtCore.QFile.moveToTrash(str(target)):
+    if QtCore.QFile.moveToTrash(str(target)) and not target.exists():
         return
-    if os.name == "nt":
-        import ctypes
-        from ctypes import wintypes
-
-        class _SHFILEOPSTRUCTW(ctypes.Structure):
-            _fields_ = [
-                ("hwnd", wintypes.HWND),
-                ("wFunc", wintypes.UINT),
-                ("pFrom", wintypes.LPCWSTR),
-                ("pTo", wintypes.LPCWSTR),
-                ("fFlags", ctypes.c_uint16),
-                ("fAnyOperationsAborted", wintypes.BOOL),
-                ("hNameMappings", ctypes.c_void_p),
-                ("lpszProgressTitle", wintypes.LPCWSTR),
-            ]
-
-        FO_DELETE = 3
-        FOF_SILENT = 0x0004
-        FOF_NOCONFIRMATION = 0x0010
-        FOF_ALLOWUNDO = 0x0040
-        FOF_NOERRORUI = 0x0400
-        op = _SHFILEOPSTRUCTW()
-        op.wFunc = FO_DELETE
-        op.pFrom = str(target) + "\0\0"
-        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT
-        rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
-        if rc == 0 and not op.fAnyOperationsAborted and not target.exists():
-            return
-    raise OSError("无法将重复文件移入回收站，已跳过删除。")
+    raise OSError("无法将重复文件移入回收站，已保留原文件未删除。")
 
 
 def _delete_duplicate(source, stamp, keeper, keeper_stamp, check=lambda: None):

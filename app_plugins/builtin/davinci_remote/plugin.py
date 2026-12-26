@@ -10,7 +10,7 @@ from .ui import DaVinciRemotePanel
 
 class DaVinciRemotePlugin:
     plugin_id = "davinci_remote"
-    version = "1.1"
+    version = "1.2"
     required_api_version = 1
 
     def __init__(self):

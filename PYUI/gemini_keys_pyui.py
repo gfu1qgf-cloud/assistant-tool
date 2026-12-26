@@ -54,8 +54,9 @@ class GeminiKeysEditor(QtWidgets.QWidget):
     def load_config(self, config):
         self.manager.apply_config(config, merge_local=False)
         self.key_list.clear()
-        raw_keys = config.get(KEYS_CONFIG_KEY)
-        if not raw_keys:
+        if KEYS_CONFIG_KEY in config and config.get(KEYS_CONFIG_KEY) is not None:
+            raw_keys = config.get(KEYS_CONFIG_KEY)
+        else:
             raw_keys = config.get("gemini_api_key", [])
         for key in normalize_keys(raw_keys):
             self._append_key(key)

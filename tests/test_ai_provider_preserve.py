@@ -72,7 +72,6 @@ class ProviderPreservationTests(unittest.TestCase):
     def test_gemini_merged_into_ai_service_keys_preserves_legacy_configs_and_statuses(self):
         legacy = {
             **self.fixture(),
-            'gemini_api_keys': [],
             'gemini_api_key': 'synthetic-legacy-single-gemini',
             'gemini_api_key_statuses': {},
         }
@@ -85,6 +84,18 @@ class ProviderPreservationTests(unittest.TestCase):
         self.assertEqual(projected['gemini_api_keys'], ['synthetic-legacy-single-gemini'])
         self.assertIn('gemini_api_key_statuses', projected)
         self.assertEqual(projected[KEYS_CONFIG_KEY], legacy[KEYS_CONFIG_KEY])
+
+        cleared = {
+            **self.fixture(),
+            'gemini_api_keys': [],
+            'gemini_api_key': 'synthetic-legacy-single-gemini',
+            'gemini_api_key_statuses': {},
+        }
+        cleared_page = self.page(cleared)
+        self.assertEqual(cleared_page.gemini_editor.keys(), [])
+        cleared_projected = {}
+        cleared_page.update_config(cleared_projected)
+        self.assertEqual(cleared_projected['gemini_api_keys'], [])
 
     def test_editing_gemini_keys_in_ai_service_keys_does_not_disturb_other_providers(self):
         config = {**self.fixture(), 'gemini_api_keys': ['synthetic-gemini-1']}

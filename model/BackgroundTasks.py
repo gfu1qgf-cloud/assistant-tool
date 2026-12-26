@@ -664,7 +664,8 @@ class BackgroundTaskManager(QtCore.QObject):
         self.changed.emit(task_id)
         self._dispatch()
         if not self.is_busy():
-            self.flush_history()
+            self._persist_timer.stop()
+            self._flush_history_async()
             self.idle.emit()
 
     def cancel(self, task_id):
