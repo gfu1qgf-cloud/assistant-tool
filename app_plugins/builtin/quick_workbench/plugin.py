@@ -82,6 +82,7 @@ def _settings(config):
     return {"startup_mode": mode, "show_at_start": value.get("show_at_start") is True,
             "animate": value.get("animate") is not False,
             "learn_routes": value.get("learn_routes") is not False,
+            "dedupe_permanent_delete": value.get("dedupe_permanent_delete") is True,
             "ball_size": size, "clipboard_capture": value.get("clipboard_capture") is not False,
             "clipboard_persist_unlocked": value.get("clipboard_persist_unlocked", legacy_all) is True,
             HOTKEY_KEY: value.get(HOTKEY_KEY, DEFAULT_QUICK_WORKBENCH_HOTKEY),
@@ -102,6 +103,8 @@ class QuickWorkbenchSettings:
         self.animation = QtWidgets.QCheckBox("播放图片切割动画", self.widget)
         self.learn_routes = QtWidgets.QCheckBox("拖入光晕时提前展开常用路径", self.widget)
         self.learn_routes.setToolTip("按文件类型统计成功使用的功能；不记录文件或目录，不监听全屏拖动。")
+        self.dedupe_permanent_delete = QtWidgets.QCheckBox("文件去重直接永久删除（不经回收站，不可恢复）", self.widget)
+        self.dedupe_permanent_delete.setToolTip("默认将完整比对一致的重复文件移入回收站；开启后会直接永久删除，无法从回收站恢复。")
         size_layout = QtWidgets.QFormLayout()
         size_row = QtWidgets.QHBoxLayout()
         self.ball_size = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal, self.widget)
@@ -120,6 +123,7 @@ class QuickWorkbenchSettings:
         layout.addLayout(size_layout)
         layout.addWidget(self.animation)
         layout.addWidget(self.learn_routes)
+        layout.addWidget(self.dedupe_permanent_delete)
         text = WrappedHint("拖动后会记住位置。也可从「工具 → 找回悬浮球」显示并置顶。", self.widget)
         text.setWordWrap(True)
         layout.addWidget(text)
@@ -145,6 +149,7 @@ class QuickWorkbenchSettings:
         self._legacy_show = settings["show_at_start"]
         self.animation.setChecked(settings["animate"])
         self.learn_routes.setChecked(settings["learn_routes"])
+        self.dedupe_permanent_delete.setChecked(settings["dedupe_permanent_delete"])
         self.ball_size.setValue(settings["ball_size"])
         self.clipboard_capture.setChecked(settings["clipboard_capture"])
         self.clipboard_persist.setChecked(settings["clipboard_persist_unlocked"])
@@ -170,6 +175,7 @@ class QuickWorkbenchSettings:
         entry.update({"startup_mode": self.startup.currentData(), "show_at_start": self._legacy_show,
                       "animate": self.animation.isChecked(),
                       "learn_routes": self.learn_routes.isChecked(),
+                      "dedupe_permanent_delete": self.dedupe_permanent_delete.isChecked(),
                       "ball_size": self.ball_size.value(),
                       "clipboard_capture": self.clipboard_capture.isChecked(),
                       "clipboard_persist_unlocked": self.clipboard_persist.isChecked(),
@@ -764,7 +770,7 @@ class QuickWorkbenchGestureSettings:
 class QuickWorkbenchPlugin:
     plugin_id = "quick_workbench"
     display_name = "快捷工作台"
-    version = "1.3"
+    version = "1.4"
     required_api_version = 1
 
     def __init__(self):
@@ -827,7 +833,7 @@ class QuickWorkbenchPlugin:
             None, run_file_wrap, "封装到同名文件夹", kind="io",
         ))
         self.register_operation(FileOperation(
-            "dedupe_files", "文件去重", "按文件大小与首尾哈希比对，按顺序保留首个文件并直接删除重复文件。",
+            "dedupe_files", "文件去重", "按大小与首尾哈希初筛并逐字节完整比对，保留首个文件；重复文件默认移入回收站，可在设置中开启永久删除。",
             None, run_file_dedupe, "删除重复文件", glyph="dedupe", kind="io", min_files=2,
         ))
 
@@ -1379,10 +1385,13 @@ class QuickWorkbenchPlugin:
             self._notify_ipc_rejected(f"符合条件的文件不足 {operation.min_files} 个，未开始。", brief="文件不足")
             return False
         selected = operation.choices[choice][1] if operation.choices else {}
+        payload = {"files": paths, **selected}
+        if key == "dedupe_files":
+            payload["permanent_delete"] = bool(self.settings.get("dedupe_permanent_delete", False))
         try:
             self.handle = self.context.submit_background_task(
                 title=f"快捷工作台 · {operation.title} · {len(paths)} 个文件",
-                runner=operation.runner, payload={"files": paths, **selected}, kind=operation.kind,
+                runner=operation.runner, payload=payload, kind=operation.kind,
                 resources={directory_resource(parent) for parent in {Path(path).parent for path in paths}},
             )
         except (OSError, RuntimeError, ValueError) as error:

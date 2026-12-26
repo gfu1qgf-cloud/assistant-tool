@@ -1,4 +1,4 @@
-"""Deduplicate dropped local files by size + head/tail pre-filter + full-content verification, moving duplicates to Recycle Bin."""
+"""Deduplicate dropped local files by size + head/tail pre-filter + full-content verification (Recycle Bin by default, optional permanent delete)."""
 from collections import defaultdict
 import hashlib
 import os
@@ -99,7 +99,7 @@ def _move_to_trash(path):
     raise OSError("无法将重复文件移入回收站，已保留原文件未删除。")
 
 
-def _delete_duplicate(source, stamp, keeper, keeper_stamp, check=lambda: None):
+def _delete_duplicate(source, stamp, keeper, keeper_stamp, check=lambda: None, *, permanent=False):
     check()
     keeper = no_reparse(keeper, keeper.anchor)
     if local_file_stamp(keeper) != keeper_stamp:
@@ -107,11 +107,15 @@ def _delete_duplicate(source, stamp, keeper, keeper_stamp, check=lambda: None):
     source = no_reparse(source, source.anchor)
     if local_file_stamp(source) != stamp:
         raise ValueError("文件在删除前已变化，已跳过删除。")
-    _move_to_trash(source)
+    if permanent:
+        data_file(source).unlink()
+    else:
+        _move_to_trash(source)
 
 
 def run_file_dedupe(payload, context):
     files = _normalized_unique_paths(payload["files"])
+    permanent = payload.get("permanent_delete") is True
     result = {
         "paths": [],
         "deleted": [],
@@ -210,7 +214,7 @@ def run_file_dedupe(payload, context):
 
         keeper, keeper_stamp = matched_keeper
         try:
-            _delete_duplicate(safe_path, stamp, keeper, keeper_stamp, context.check_canceled)
+            _delete_duplicate(safe_path, stamp, keeper, keeper_stamp, context.check_canceled, permanent=permanent)
         except StorageUnavailable:
             raise
         except (OSError, ValueError) as error:
@@ -222,12 +226,17 @@ def run_file_dedupe(payload, context):
 
         result["deleted"].append(str(safe_path))
         result["completed"] += 1
-        context.log(f"已移入回收站：{safe_path.name}（完整比对一致，保留：{keeper.name}）")
+        action_label = "已永久删除" if permanent else "已移入回收站"
+        context.log(f"{action_label}：{safe_path.name}（完整比对一致，保留：{keeper.name}）")
 
     result["paths"] = [str(path) for path in kept]
     if result["completed"]:
-        result["brief"] = f"已移入回收站 {result['completed']} 个重复"
-        result["summary"] = f"已将 {result['completed']} 个重复文件移入回收站，保留 {len(kept)} 个文件。"
+        if permanent:
+            result["brief"] = f"已永久删除 {result['completed']} 个重复"
+            result["summary"] = f"已永久删除 {result['completed']} 个重复文件，保留 {len(kept)} 个文件。"
+        else:
+            result["brief"] = f"已移入回收站 {result['completed']} 个重复"
+            result["summary"] = f"已将 {result['completed']} 个重复文件移入回收站，保留 {len(kept)} 个文件。"
     else:
         result["brief"] = "无重复文件"
         result["summary"] = f"检查了 {len(entries)} 个文件，未发现重复文件。"
