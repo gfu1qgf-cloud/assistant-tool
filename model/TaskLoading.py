@@ -16,6 +16,7 @@ from model.AppDataStorage import data_directory
 from model.ConfigHotReload import _read_config
 from model.OdsHelper import ReadTaskOds2
 from model.TaskTableSchema import load_task_table_schema
+from model.TableRuleLex import active_code
 
 
 class TaskLoadCancelled(InterruptedError):
@@ -46,11 +47,16 @@ class TaskLoadResult:
     language_hits: int
 
 
+_LANGDETECT_LOCK = threading.Lock()
+
+
 def detect_language(text):
     # Do not import SubtitleHelper/Whisper just to classify text in this worker.
+    # langdetect's global DetectorFactory is not thread-safe under concurrent loads.
     from langdetect import detect, LangDetectException
     try:
-        return detect(text) or 'unknown'
+        with _LANGDETECT_LOCK:
+            return detect(text) or 'unknown'
     except LangDetectException:
         return 'unknown'
 
@@ -109,6 +115,7 @@ class TaskLoadEngine:
         config = self.config_reader(request.config_path)
         self._check(cancelled)
         schema = self.schema_loader(path=request.config_path, migrate_legacy=False)
+        rule = active_code("task_read") if self.reader is ReadTaskOds2 else None
         timings['config'] = time.perf_counter() - began
         progress('检查任务目录')
         root = Path(request.root)
@@ -141,7 +148,8 @@ class TaskLoadEngine:
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             raise TaskLoadError('读取期间登记表发生变化，请保存表格后重新加载；原列表保留。')
         key = (str(path).casefold(), hashlib.sha256(payload).digest(),
-               hashlib.sha256(json.dumps(schema, sort_keys=True, ensure_ascii=False).encode()).digest())
+               hashlib.sha256(json.dumps(schema, sort_keys=True, ensure_ascii=False).encode()).digest(),
+               hashlib.sha256((rule or "").encode()).digest())
         with self._lock:
             cached = self._tables.get(key)
             if cached is not None:
@@ -150,7 +158,8 @@ class TaskLoadEngine:
             progress('解析登记表')
             try:
                 tasks, report = self.reader(path, schema=schema, return_report=True,
-                                            source_bytes=payload, cancelled=cancelled)
+                                            source_bytes=payload, cancelled=cancelled,
+                                            **({"layout_rule": rule} if self.reader is ReadTaskOds2 else {}))
             except InterruptedError as error:
                 raise TaskLoadCancelled(str(error)) from None
             except Exception as error:
@@ -172,6 +181,8 @@ class TaskLoadEngine:
         languages, hits = [], 0
         for index, task in enumerate(tasks):
             self._check(cancelled)
+            if index % 25 == 0:
+                time.sleep(0)
             if index % 50 == 0:
                 progress('检测语言 {}/{}'.format(index, len(tasks)))
             try:
@@ -189,6 +200,8 @@ class TaskLoadEngine:
         latest = self.config_reader(request.config_path)
         if any(config.get(key) != latest.get(key) for key in ('task_table_file_name', 'task_table_schema')):
             raise TaskLoadError('读取期间任务表格配置已改变，请重新加载；未应用旧结果。')
+        if self.reader is ReadTaskOds2 and rule != active_code("task_read"):
+            raise TaskLoadError("任务表 LEX 规则在读取期间已改变，请重新加载；未应用旧结果。")
         self._check(cancelled)
         # Preserve the old empty-result-directory behavior, off the GUI thread.
         data_directory(project / 'result').ensure(parents=True, exist_ok=True)

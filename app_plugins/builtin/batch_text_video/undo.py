@@ -177,7 +177,6 @@ class UndoController:
             # Cancel an unfinished drag rather than saving mouse-move steps.
             self.preview.cancel_drag()
             self.edit_timer.stop()
-            self.geometry_preview_timer.stop()
             self._commit_edit()
             return True
         except Exception:

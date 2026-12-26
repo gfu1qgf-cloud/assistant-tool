@@ -2,8 +2,10 @@
 from pathlib import Path
 import time
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
+from .project_database import queue_data
 from .row_progress import install_row_progress, set_row_progress
-from .render_selection import checked
+from .render_selection import checked_in_plan, index_plan
 from .queue_selection import ACTIVE
 from .render_timing import clock_text, item_details
 
@@ -14,6 +16,9 @@ class AllTasksPanel(QtWidgets.QWidget):
         self.panel, self.owner = panel, panel.owner
         self.entries, self.rows, self.state = {}, {}, {}
         self.visible = set()
+        self.active_profiles = set()
+        self.plans_by_profile = {}
+        self.selection_by_profile = {}
         self.wave_runs = []
         self._building = False
         layout = QtWidgets.QVBoxLayout(self);layout.setContentsMargins(0,0,0,0)
@@ -32,9 +37,11 @@ class AllTasksPanel(QtWidgets.QWidget):
         self.unfinished.setToolTip('批量修改当前筛选范围的导出勾选；运行中的项目会跳过。')
         self.bulk_menu = QtWidgets.QMenu(self.unfinished)
         self.bulk_actions = {}
-        for text,mode in (('仅勾选已完成','completed'),('仅勾选未完成','unfinished'),('勾选当前筛选结果','visible'),('取消当前筛选勾选','clear')):
+        for text,mode in (('勾选所选任务','selected'),('仅勾选所选任务','only_selected'),('仅勾选已完成','completed'),('仅勾选未完成','unfinished'),('勾选当前筛选结果','visible'),('取消当前筛选勾选','clear')):
             self.bulk_actions[mode]=self.bulk_menu.addAction(text,lambda _=False,m=mode:self.bulk(m))
         self.unfinished.setMenu(self.bulk_menu)
+        self.check_selected = QtWidgets.QPushButton('勾选所选');self.check_selected.clicked.connect(lambda:self.bulk('selected'))
+        self.check_selected.setToolTip('勾选当前选中的任务（含已完成任务，可直接重新渲染）；不影响其他行的勾选状态。')
         self.uncheck = QtWidgets.QPushButton('取消所选勾选');self.uncheck.clicked.connect(lambda:self.bulk('none'))
         self.check_all=QtWidgets.QPushButton('全部勾选');self.check_all.clicked.connect(lambda:self.bulk('visible'))
         self.clear_all=QtWidgets.QPushButton('全部取消');self.clear_all.clicked.connect(lambda:self.bulk('clear'))
@@ -47,10 +54,13 @@ class AllTasksPanel(QtWidgets.QWidget):
         self.delete.setToolTip('删除选中任务的队列记录；保留原素材和已导出视频。快捷键：Delete')
         row.addWidget(self.retry);row.addWidget(self.stop);row.addWidget(self.jump);row.addStretch();layout.addLayout(row)
         row = QtWidgets.QHBoxLayout()
-        for button in (self.check_all,self.clear_all,self.unfinished,self.uncheck,self.delete):row.addWidget(button)
-        for button in (panel.start_button,self.uncheck,self.stop,self.delete,self.jump,self.retry,self.check_all,self.clear_all):button.setAutoDefault(False)
+        for button in (self.check_selected,self.uncheck,self.check_all,self.clear_all,self.unfinished,self.delete):row.addWidget(button)
+        for button in (panel.start_button,self.check_selected,self.uncheck,self.stop,self.delete,self.jump,self.retry,self.check_all,self.clear_all):button.setAutoDefault(False)
         row.addStretch();layout.addLayout(row)
-        self.summary = QtWidgets.QLabel();self.summary.setWordWrap(True);layout.addWidget(self.summary)
+        self.summary = WrappedHint()
+        self.summary.setProperty('workspaceLabel', 'strong')
+        self.summary.setWordWrap(True)
+        layout.addWidget(self.summary)
         self.table = QtWidgets.QTableWidget(0,5)
         self.table.setObjectName('allExportTasks')
         self.table.setHorizontalHeaderLabels(['任务／成品文件名','项目','状态','进度','耗时'])
@@ -61,7 +71,7 @@ class AllTasksPanel(QtWidgets.QWidget):
         self.table.horizontalHeader().setMinimumSectionSize(44)
         for col,width in ((1,72),(2,86),(3,48),(4,66)):self.table.setColumnWidth(col,width)
         self.table.verticalHeader().setVisible(False)
-        install_row_progress(self.table)
+        install_row_progress(self.table, status_column=2)
         self.table.itemChanged.connect(self.changed)
         self.table.currentCellChanged.connect(self.detail_changed)
         self.table.itemSelectionChanged.connect(self.selection_changed)
@@ -94,15 +104,24 @@ class AllTasksPanel(QtWidgets.QWidget):
         return owner.is_batch_busy() and owner.state['active_profile'] not in owner._host_plans
 
     def locked(self,profile_id):
-        return self.local_busy() or profile_id in self.owner._host_plans or any(
-            p['profile_id']==profile_id and p['status'] in ACTIVE for p in self.state.get('render_plans',[]))
+        return self.local_busy() or profile_id in self.owner._host_plans or profile_id in self.active_profiles
 
     def refresh(self,state):
-        self.state=state
-        entries={}
-        from .export_destination import settings_for
+        self.state = state
+        self.active_profiles.clear()
+        self.plans_by_profile.clear()
+        self.selection_by_profile.clear()
+        for plan in state.get('render_plans', []):
+            profile_id = plan['profile_id']
+            indexed = index_plan(plan)
+            self.plans_by_profile.setdefault(profile_id, []).append(indexed)
+            if plan['status'] in ACTIVE:
+                self.active_profiles.add(profile_id)
+            if plan['status'] in {'staged', 'submitted'}:
+                self.selection_by_profile.setdefault(profile_id, indexed)
+        entries = {}
         for profile in state['profiles']:
-            data=state if profile['id']==state['active_profile'] else profile.get('data') or {}
+            data=state if profile['id']==state['active_profile'] else queue_data(profile)
             for job in data.get('jobs',[]):
                 entries[(profile['id'],job['id'])]={'profile':profile,'job':job,'settings':data.get('settings',{})}
         keys=list(entries)
@@ -155,12 +174,13 @@ class AllTasksPanel(QtWidgets.QWidget):
         finally:self._building=False
         self.apply_filter()
 
-    def is_checked(self,key):return checked(self.entries[key]['job'],self.state.get('render_plans',()),key[0])
+    def is_checked(self, key):
+        return checked_in_plan(self.entries[key]['job'], self.selection_by_profile.get(key[0]))
 
     def status(self,key):
         job=self.entries[key]['job'];pid,jid=key
         stages=self.owner._render_stages.get(pid,{})
-        plans=[p for p in self.state.get('render_plans',[]) if p['profile_id']==pid and jid in p['ids']]
+        plans = [plan for plan in self.plans_by_profile.get(pid, ()) if jid in plan['ids']]
         live=next((p for p in reversed(plans) if p['status'] in ACTIVE),None)
         live_item = jid in self.owner._render_progress.get(pid,{})
         local = self.owner.worker is not None and pid==self.owner.state['active_profile']
@@ -187,7 +207,6 @@ class AllTasksPanel(QtWidgets.QWidget):
         text=self.status(key);self.table.item(row,2).setText(text)
         self.table.item(row,2).setToolTip(self.error(key) or entry['job'].get('render_dirty_reason') or text)
         failed=text.startswith('需') or text=='匹配失败'
-        self.table.item(row,2).setForeground(QtGui.QBrush(QtGui.QColor('#b91c1c')) if failed else QtGui.QBrush())
         percent=self.owner._render_progress.get(pid,{}).get(jid)
         if text=='待重新渲染':percent=0
         elif text=='已完成':percent=100
@@ -201,8 +220,8 @@ class AllTasksPanel(QtWidgets.QWidget):
         if job.get('error'):
             if job['error'].strip()=='内存AI抠像失败：':return '视频处理失败；旧记录未保存详细原因，请查看日志或重试。'
             return job['error']
-        return next((p['error'] for p in reversed(self.state.get('render_plans',[]))
-            if p['profile_id']==key[0] and key[1] in p['ids'] and p.get('error') and p['status']=='staged'),'')
+        return next((plan['error'] for plan in reversed(self.plans_by_profile.get(key[0], ()))
+                     if key[1] in plan['ids'] and plan.get('error') and plan['status'] == 'staged'), '')
 
     def update_time(self,key):
         value=self.panel.timing.item_value(key[0],self.entries[key]['job'])
@@ -241,7 +260,11 @@ class AllTasksPanel(QtWidgets.QWidget):
         self.unfinished.setEnabled(any(not self.locked(k[0]) for k in self.visible) and not self.local_busy())
         self.check_all.setEnabled(self.unfinished.isEnabled())
         self.clear_all.setEnabled(self.unfinished.isEnabled())
-        self.uncheck.setEnabled(any(not self.locked(k[0]) for k in self.selected_keys()) and not self.local_busy())
+        has_selected = any(not self.locked(k[0]) for k in self.selected_keys()) and not self.local_busy()
+        self.check_selected.setEnabled(has_selected)
+        self.uncheck.setEnabled(has_selected)
+        self.bulk_actions['selected'].setEnabled(has_selected)
+        self.bulk_actions['only_selected'].setEnabled(has_selected)
         deletable = bool(self.selected_keys()) and all(not self.locked(k[0]) for k in self.selected_keys())
         self.delete.setEnabled(deletable);self.delete_action.setEnabled(deletable)
         self.retry.setEnabled(any(not self.locked(k[0]) and self.entries[k]['job'].get('status')=='需处理' for k in self.visible))
@@ -251,7 +274,10 @@ class AllTasksPanel(QtWidgets.QWidget):
         for key in self.rows:self.filter_row(key)
         self.update_empty();self.detail_changed()
 
-    def selected_keys(self):return [key for key,row in self.rows.items() if row < self.table.rowCount() and not self.table.isRowHidden(row) and any(self.table.item(row,c) is not None and self.table.item(row,c).isSelected() for c in range(5))]
+    def selected_keys(self):
+        rows = sorted({index.row() for index in self.table.selectedIndexes()})
+        return [tuple(self.table.item(row, 0).data(QtCore.Qt.ItemDataRole.UserRole))
+                for row in rows if not self.table.isRowHidden(row)]
 
     def selection_changed(self):
         if not self._building:self.update_empty()
@@ -271,26 +297,29 @@ class AllTasksPanel(QtWidgets.QWidget):
         owner=self.owner
         if self.local_busy():return False
         try:
-            owner.edit_timer.stop()
-            if not owner.is_batch_busy() and not owner.persist():return False
-            state=owner.store.load()
-            expected={p['id']:p.get('revision',0) for p in self.state['profiles'] if p['id'] in changes}
-            current=next(p for p in state['profiles'] if p['id']==state['active_profile'])
-            if current['id'] in expected:expected[current['id']]=current.get('revision',0)
-            owner.state=owner.store.set_render_checks(changes,expected_profile_revisions=expected)
-            owner.refresh_tables()
+            expected = {p['id']: p.get('revision', 0) for p in self.state['profiles'] if p['id'] in changes}
+            editor = None
+            if not owner.is_batch_busy():
+                owner._commit_edit()
+                editor = owner.state
+            owner.state = owner.store.set_render_checks(changes, expected_profile_revisions=expected, editor=editor)
+            if editor is not None:
+                owner.edit_timer.stop()
+                owner.render_settings_timer.stop()
+            owner.refresh_queue_tables()
             return True
         except Exception as error:
             owner.status.setText('总列表未更改：'+str(error));self.panel.refresh();return False
 
     def bulk(self,mode):
-        if mode not in {'none','unfinished','completed','visible','clear'}:raise ValueError('批量勾选方式无效。')
-        keys=self.selected_keys() if mode=='none' else [k for k in self.rows if not self.table.isRowHidden(self.rows[k])]
+        if mode not in {'selected','only_selected','none','unfinished','completed','visible','clear'}:raise ValueError('批量勾选方式无效。')
+        selected=set(self.selected_keys())
+        keys=self.selected_keys() if mode in {'selected','none'} else [k for k in self.rows if not self.table.isRowHidden(self.rows[k])]
         changes={}
         for key in keys:
             if not self.locked(key[0]):
                 done=self.entries[key]['job'].get('status')=='已完成'
-                value={'none':False,'clear':False,'visible':True,'completed':done,'unfinished':not done}[mode]
+                value={'selected':True,'only_selected':key in selected,'none':False,'clear':False,'visible':True,'completed':done,'unfinished':not done}[mode]
                 changes.setdefault(key[0],{})[key[1]]=value
         if changes:self.commit(changes)
 
@@ -373,7 +402,9 @@ class AllTasksPanel(QtWidgets.QWidget):
 
     def detail_changed(self,*_):
         key=self.current_key();entry=self.entries.get(key)
-        self.detail.setText((self.error(key) or entry['job'].get('render_dirty_reason') or entry['job'].get('output') or '') if entry else '')
+        detail = (self.error(key) or entry['job'].get('render_dirty_reason') or entry['job'].get('output') or '') if entry else ''
+        self.detail.setText(detail.partition('\n')[0])
+        self.detail.setToolTip(detail)
         self.detail.setVisible(bool(self.detail.text()))
 
     def preview_current(self,*,rerender=False):
@@ -413,7 +444,10 @@ class AllTasksPanel(QtWidgets.QWidget):
         edit=menu.addAction('编辑此任务',self.edit_current)
         key=self.current_key()
         edit.setEnabled(key is not None and not self.locked(key[0]))
-        menu.addAction('取消所选勾选',lambda:self.bulk('none'))
+        has_selected=any(not self.locked(k[0]) for k in self.selected_keys()) and not self.local_busy()
+        check_sel=menu.addAction('勾选所选任务',lambda:self.bulk('selected'));check_sel.setEnabled(has_selected)
+        only_sel=menu.addAction('仅勾选所选任务',lambda:self.bulk('only_selected'));only_sel.setEnabled(has_selected)
+        uncheck_sel=menu.addAction('取消所选勾选',lambda:self.bulk('none'));uncheck_sel.setEnabled(has_selected)
         retry=menu.addAction('重试失败',self.retry_failed);retry.setEnabled(self.retry.isEnabled())
         menu.addSeparator()
         action=menu.addAction('删除所选',self.delete_selected);action.setEnabled(self.delete.isEnabled())

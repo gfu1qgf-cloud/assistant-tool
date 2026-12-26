@@ -8,6 +8,7 @@ from datetime import datetime
 from collections import Counter
 from model import DailyQuantityStats as stats
 from model.GoogleSheetsHelper import column_to_letter,sheet_range,load_sheets_service
+from model.TaskIdentity import DEFAULT_CREATOR_LOCATION, default_task_creator
 
 
 def _cells(cells):
@@ -93,22 +94,23 @@ def _resolve(api,identifier,creator,cells,check):
 
 
 def prepare_selection(config,root,cells,*,service=None,check=lambda:None):
+    identifier=stats._cloud_sheet_id(config)
     requested=_cells(cells);scope=stats._scope_key(config,root)
-    creator=str(config.get('task_submission_creator') or '').strip()
-    if not creator:raise ValueError('请先设置每日数量表中的制作人。')
+    creator=default_task_creator(config)
+    if not creator:raise ValueError(f'云端填写需要「{DEFAULT_CREATOR_LOCATION}」。')
     api=_service(config,service)
     with stats._LOCK:
-        valid,skipped=_resolve(api,scope.split('|',1)[0],creator,requested,check)
+        valid,skipped=_resolve(api,identifier,creator,requested,check)
     return {'scope':scope,'creator':creator,'cells':valid,'skipped':skipped,
             'prepared_at':datetime.now().astimezone().isoformat(timespec='seconds')}
 
 
 def commit_selection(config,root,plan,*,service=None,state_path=None,check=lambda:None):
-    scope=stats._scope_key(config,root);creator=str(config.get('task_submission_creator') or '').strip()
+    identifier=stats._cloud_sheet_id(config)
+    scope=stats._scope_key(config,root);creator=default_task_creator(config)
     if not isinstance(plan,dict) or plan.get('scope')!=scope or plan.get('creator')!=creator or not creator:
         raise ValueError('任务目录、表格或制作人已改变，请重新选择并提交；未写入旧范围。')
     requested=_cells(plan.get('cells'));api=_service(config,service)
-    identifier=scope.split('|',1)[0]
     with stats._LOCK:
         current,skipped=_resolve(api,identifier,creator,requested,check)
         skipped=[*plan.get('skipped',[]),*skipped]
@@ -146,7 +148,7 @@ def commit_selection(config,root,plan,*,service=None,state_path=None,check=lambd
         changed=[item for item in verified if item['before']!=item['count']]
         if verified:
             try:
-                path=state_path or stats.STATE_FILE;state=stats._load_state(path,strict=True)
+                path=state_path or stats.STATE_FILE;state=stats._load_state(path,strict=True,scope=scope)
                 previous=state.get(scope,{})
                 entry={'at':datetime.now().astimezone().isoformat(timespec='seconds'),'creator':creator,
                     'cells':[{key:item[key] for key in ('sheet','date','slot','category','range','count','before')} for item in verified]}

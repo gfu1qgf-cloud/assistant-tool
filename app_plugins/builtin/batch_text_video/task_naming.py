@@ -4,6 +4,8 @@ from functools import lru_cache
 from pathlib import Path
 import re
 
+from model.TaskExportProfiles import standard_task_video_template
+
 _STANDARD = re.compile(r"^(\d{4})年(\d{1,2})月(\d{1,2})日-(reels|口播)(\d*)$", re.I)
 
 
@@ -91,8 +93,8 @@ def output_stem(job, rules=None):
             filename = templates[0].format_map(values)
         except (KeyError, ValueError):
             raise ValueError("整理任务的候选文件名包含无法填充的字段，请检查该任务类型的导出规则。") from None
-    elif kind in {"reels", "口播"}:
-        filename = f"{day.year}年{day.month}月{day.day}日-{kind}.mp4"
+    elif template := standard_task_video_template(kind):
+        filename = template.format(year=day.year, month=day.month, day=day.day)
     else:
         return name
     if re.search(r'[<>:"/\\|?*\x00-\x1f]', filename) or not filename.lower().endswith(".mp4"):

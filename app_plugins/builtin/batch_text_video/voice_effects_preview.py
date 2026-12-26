@@ -24,7 +24,10 @@ def render_audition(source, settings, *, processed=True, start=0., ffmpeg='', ca
     clip = min(12., media['duration']-start)
     preset = resolved(settings)
     duration = clip + (min(4., preset['rt']*.8)+.2 if preset else .2)
-    if not processed: settings['voice_fx_preset'] = 'none'
+    if not processed:
+        settings['voice_fx_preset'] = 'none'
+        from .audio_track_fx import default_all_tracks_fx
+        settings['audio_track_fx'] = default_all_tracks_fx()
     if cancel and cancel.is_set(): raise Cancelled('已取消试听。')
     from .preview_cache import audition_temporary
     with audition_temporary() as temporary:

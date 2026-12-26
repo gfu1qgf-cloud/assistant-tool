@@ -313,22 +313,25 @@ def print_progress(written: int, total: int | None) -> None:
     print(message, end="", flush=True)
 
 
-def copy_response(response: BinaryIO, target: Path, total: int | None) -> None:
+def copy_response(response: BinaryIO, target: Path, total: int | None, *, cancelled=None, quiet=False) -> None:
     written = 0
     last_update = 0.0
     with data_io.open(target, "wb") as output:
         while True:
+            if cancelled and cancelled():
+                raise InterruptedError("网盘下载已取消。")
             block = response.read(CHUNK_SIZE)
             if not block:
                 break
             output.write(block)
             written += len(block)
             now = time.monotonic()
-            if now - last_update >= 0.15:
+            if not quiet and now - last_update >= 0.15:
                 print_progress(written, total)
                 last_update = now
-    print_progress(written, total)
-    print()
+    if not quiet:
+        print_progress(written, total)
+        print()
     if total is not None and written != total:
         raise DownloadError(f"文件大小不完整：预期 {total} 字节，实际 {written} 字节")
 
@@ -416,7 +419,12 @@ def download_one(
     overwrite: bool,
     timeout: int,
     export_formats: dict[str, str],
+    *,
+    cancelled=None,
+    quiet=False,
 ) -> tuple[str, Path]:
+    if cancelled and cancelled():
+        raise InterruptedError("网盘下载已取消。")
     cookie_jar = http.cookiejar.CookieJar()
     opener = build_opener(HTTPCookieProcessor(cookie_jar), GoogleDriveRedirectHandler())
     response = open_download_response(opener, export_url(link, export_formats), timeout)
@@ -440,7 +448,12 @@ def download_one(
         total = int(total_header) if total_header and total_header.isdigit() else None
         part = target.with_name(target.name + ".part")
         try:
-            copy_response(response, part, total)
+            if cancelled is None and not quiet:
+                copy_response(response, part, total)
+            else:
+                copy_response(response, part, total, cancelled=cancelled, quiet=quiet)
+            if cancelled and cancelled():
+                raise InterruptedError("网盘下载已取消。")
             final_target = (
                 target.with_suffix(jfif_content_extension(part))
                 if was_jfif else target

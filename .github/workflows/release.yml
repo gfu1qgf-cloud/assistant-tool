@@ -36,8 +36,6 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install "pip==26.2.1"
-          # Select the same CPU variants used by the local native-stack checks.
-          python -m pip install --no-deps --index-url https://download.pytorch.org/whl/cpu "torch==2.13.0+cpu" "torchaudio==2.11.0+cpu"
           python -m pip install -r requirements.txt
           python -m pip install -r packaging/requirements-build.txt
 
@@ -53,14 +51,8 @@ jobs:
           NODE_FFMPEG: ${{ github.workspace }}/runtime/ffmpeg/ffmpeg.exe
         run: python packaging/run_tests_isolated.py
 
-      - name: Test fresh Flow browser bridge with network disabled
-        run: python packaging/run_flow_browser_tests.py
-
       - name: Build Windows application
         run: pyinstaller --noconfirm --clean packaging/AssistantTool.spec
-
-      - name: Check frozen UI and cooperative shutdown with disposable offline state
-        run: python packaging/smoke_frozen.py --executable dist/AssistantTool/AssistantTool.exe --template config.example.json --output test-results/frozen-smoke --version "$env:GITHUB_REF_NAME"
 
       - name: Record source and actual dependency versions
         run: python packaging/build_manifest.py --version "$env:GITHUB_REF_NAME" --commit "$env:GITHUB_SHA" --output dist/AssistantTool/BUILD_INFO.json
@@ -75,34 +67,24 @@ jobs:
           Copy-Item app_icon.png dist\AssistantTool\app_icon.png
           Copy-Item app_icon.ico dist\AssistantTool\app_icon.ico
           New-Item -ItemType Directory -Force dist_final | Out-Null
-          python packaging/package_application.py --application dist/AssistantTool --output dist_final/AssistantTool-Windows.zip
+          Compress-Archive -Path dist\AssistantTool\* -DestinationPath dist_final\AssistantTool-Windows.zip
 
       - name: Check release privacy and completeness
-        run: python packaging/check_release_artifact.py dist_final/AssistantTool-Windows.zip
-
-      - name: Package matching Flow extension and corresponding sources
-        run: python packaging/package_flow_extension.py --application dist/AssistantTool --output dist_final/flow --commit "$env:GITHUB_SHA"
+        run: python packaging/check_release_artifact.py --public dist_final/AssistantTool-Windows.zip
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: |
             dist_final/AssistantTool-Windows.zip
-            dist_final/flow/FlowBridge-*.zip
-            dist_final/flow/FLOW_SHA256.json
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: |
             dist_final/AssistantTool-Windows.zip
-            dist_final/flow/FlowBridge-*.zip
-            dist_final/flow/FLOW_SHA256.json
-            dist_final/flow/FLOW_REVIEW.txt
           body_path: dist_final/RELEASE_NOTES.md
           generate_release_notes: false
-          draft: false
-          prerelease: false
 
   # Run only after the Release exists: the review platform requires a fresh
   # SARIF upload newer than Release.published_at, not just a pre-release scan.

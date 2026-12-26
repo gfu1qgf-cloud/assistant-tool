@@ -117,22 +117,27 @@ class FeatureMatcher:
 
 
     @staticmethod
-    def scan_images_recursively(root_dir, matcher):
+    def scan_images_recursively(root_dir, matcher, *, check=lambda: None):
         image_db = []
         print(f"正在建立图片特征库 (ORB模式): {root_dir} ...")
 
         count = 0
+        check()
         for root, dirs, files in os.walk(root_dir):
+            check()
             for file in files:
+                check()
                 file_path = os.path.join(root, file)
                 ext = os.path.splitext(file)[1].lower()
 
                 if ext in IMAGE_EXTS:
                     img = cv_imread(file_path)
+                    check()
                     if img is None: continue
 
                     # 预先计算并缓存图片的特征，避免重复计算
                     kp, desc = matcher.get_features(img)
+                    check()
 
                     if desc is not None:
                         image_db.append({

@@ -30,6 +30,12 @@ def complete_config():
 
 
 class RequirementTests(unittest.TestCase):
+    def test_default_creator_satisfies_both_optional_cloud_sheets(self):
+        config = complete_config()
+        config.update(default_task_creator="默认姓名", task_submission_creator="",
+                      review_sheet_submitter="", review_sheet_auto_write=True)
+        self.assertEqual(missing_delivery_fields(config), {})
+
     def test_complete_configuration_needs_nothing(self):
         self.assertEqual(missing_delivery_fields(complete_config()), {})
 
@@ -39,12 +45,18 @@ class RequirementTests(unittest.TestCase):
 
     def test_share_config_prompts_for_all_missing_identities(self):
         config = complete_config()
+        config["review_sheet_auto_write"] = True
         for key in ("video_filename_creator_marker", "task_submission_creator_marker",
                     "task_submission_creator", "review_sheet_submitter"):
             config[key] = ""
         self.assertEqual(set(missing_delivery_fields(config)), {
             "creator_marker", "task_submission_creator", "review_sheet_submitter",
         })
+
+    def test_local_review_default_does_not_require_a_submitter_to_upload(self):
+        config = complete_config()
+        config.update(review_sheet_enabled=True, review_sheet_submitter="")
+        self.assertEqual(missing_delivery_fields(config), {})
 
     def test_missing_optional_sheets_are_not_forced(self):
         self.assertEqual(missing_delivery_fields({

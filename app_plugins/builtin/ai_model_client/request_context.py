@@ -1,10 +1,16 @@
 """Prepare a bounded display/request copy without changing saved messages."""
 from model.AIChatSources import text_with_sources
 
+MAX_CONTEXT_ROUNDS = 500
+
+
+def context_rounds(value):
+    return max(0, min(MAX_CONTEXT_ROUNDS, int(value)))
+
 
 def select_context(history, prompt, *, rounds=20, text_limit=0,
                    include_history_images=True, system=''):
-    rounds = max(0, min(50, int(rounds)))
+    rounds = context_rounds(rounds)
     text_limit = max(0, int(text_limit))
     current = dict(role='user', text=text_with_sources(prompt['text'], prompt.get('metadata') or {}),
                    images=list(prompt.get('images') or []))
@@ -20,11 +26,14 @@ def select_context(history, prompt, *, rounds=20, text_limit=0,
     messages = [dict(role=row['role'], text=text_with_sources(row['text'], row.get('metadata') or {}),
                      images=list(row.get('images') or []) if include_history_images else []) for row in recent]
     total = base_chars + sum(len(row['text']) for row in messages)
-    while messages and text_limit and total > text_limit:
-        count = 2 if (len(messages) > 1 and messages[0]['role'] == 'user'
-                      and messages[1]['role'] == 'assistant') else 1
-        total -= sum(len(row['text']) for row in messages[:count])
-        del messages[:count]
+    start = 0
+    while start < len(messages) and text_limit and total > text_limit:
+        count = 2 if (start + 1 < len(messages) and messages[start]['role'] == 'user'
+                      and messages[start + 1]['role'] == 'assistant') else 1
+        end = start + count
+        total -= sum(len(row['text']) for row in messages[start:end])
+        start = end
+    messages = messages[start:]
     return [*messages, current], dict(
         history_messages=len(messages), history_rounds=sum(row['role'] == 'user' for row in messages),
         omitted_messages=len(successful) - len(messages), text_chars=total,

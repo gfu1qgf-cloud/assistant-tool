@@ -11,7 +11,7 @@ import threading
 import unittest
 
 from qt_compat import QtCore, QtGui, QtWidgets
-from PyQt6.QtTest import QTest
+from PySide6.QtTest import QTest
 from model.BackgroundTasks import TaskRunContext
 from model.node_workflow.contracts import (NodeDefinition, NodePort, ResourceRef, DirectoryRef,
     FileList, FilterOperation, RenderPlan, VideoTimeline, VideoSection, SubtitleTrack, SubtitleCue)

@@ -258,15 +258,14 @@ class InspectionUiTests(unittest.TestCase):
         p = TaskDeliveryPlugin()
         p.context = types.SimpleNamespace(parent_widget=parent, load_config=lambda: {"daily_quantity_sheet_url": "fake-id"}, log=MagicMock())
         p.controller = MagicMock()
-        with patch("app_plugins.builtin.task_delivery.external_video_records", return_value=[]), \
-             patch("app_plugins.builtin.task_delivery.external_video_sources", return_value=[]), \
-             patch.object(p, "refresh_daily_quantity_review_queue"), \
-             patch.object(p, "load_daily_quantity_categories"), patch.object(p, "_load_daily_quantity_progress"), \
+        with patch.object(p, "_request_daily_quantity_view") as view, \
+             patch.object(p, "load_daily_quantity_categories"), \
              patch.object(p, "inspect_daily_quantity") as inspect, patch.object(p, "refresh_daily_quantity") as refresh, \
              patch.object(p,'load_daily_quantity_copy_cache') as cached:
             d = p.open_daily_quantity()
             inspect.assert_not_called();cached.assert_called_once()
             refresh.assert_not_called()
+            view.assert_called_once_with({"progress", "sources", "videos"})
             self.assertEqual(d.tabs.currentIndex(), d.copy_tab_index)
         d.close()
         parent.deleteLater()

@@ -122,11 +122,18 @@ class VoiceEffectsTests(unittest.TestCase):
         from app_plugins.builtin.batch_text_video.voice_effects_ui import VoiceEffectPanel
         panel = VoiceEffectPanel(self.settings('cathedral', voice_fx_decay=6.1)); self.addCleanup(panel.deleteLater)
         preset = panel.controls['voice_fx_preset']
+        self.assertEqual(panel.tabs.tabText(panel.tabs.currentIndex()), '预设')
+        self.assertTrue(panel.tabs.currentWidget().isAncestorOf(preset))
+        self.assertTrue(panel.tabs.currentWidget().isAncestorOf(panel.reset_button))
+        self.assertTrue(panel.tabs.widget(1).isAncestorOf(panel.controls['voice_fx_decay']))
         preset.setCurrentIndex(preset.findData('chapel'))
         self.assertEqual(panel.controls['voice_fx_decay'].value(), 6.1)
         preset.activated.emit(preset.currentIndex())
         self.assertEqual(panel.controls['voice_fx_decay'].value(), 0)
         self.assertIn('温暖', panel.note.text())
+        panel.controls['voice_fx_decay'].setValue(4.2)
+        panel.reset_button.click()
+        self.assertEqual(panel.controls['voice_fx_decay'].value(), 0)
         preset.setCurrentIndex(0); self.assertFalse(panel.controls['voice_fx_amount'].isEnabled())
 
     @unittest.skipUnless(FFMPEG and Path(FFMPEG).is_file(), '需要正式FFmpeg')

@@ -72,26 +72,26 @@ def build_slice(inputs, params, _context):
 def register_text_nodes(registry):
     text = (NodePort("text", "文本", "text"),)
     registry.register("core", NodeDefinition("core.text_test", "文本判断 · 包含／开头／结尾",
-        inputs=text + (NodePort("needle", "查找文字（可覆盖设置）", "text", required=False),),
+        inputs=text + (NodePort.bound("needle", "查找文字（可覆盖设置）", "text"),),
         outputs=(NodePort("boolean", "判断结果 · 真／假", "boolean"),),
         parameters=(NodeParameter("operation", "判断方式", "choice", "contains", choices=TEST_CHOICES),
             NodeParameter("needle", "查找文字", required=False),
             NodeParameter("case", "大小写", "choice", "sensitive",
                           choices=(("sensitive", "区分大小写"), ("ignore", "忽略大小写")))),
-        build=build_test, category="Python 原生/逻辑与判断", description="输入文本，输出真／假，可接条件选择或压缩节点的是否压缩端口。普通文字匹配，不执行正则或代码；空包含关键词会报错。"))
+        build=build_test, pure_function=True, category="Python 原生/逻辑与判断", description="输入文本，输出真／假，可接条件选择或压缩节点的是否压缩端口。普通文字匹配，不执行正则或代码；空包含关键词会报错。"))
     registry.register("core", NodeDefinition("core.text_transform", "文本整理 · 空白／大小写",
         inputs=text, outputs=text,
         parameters=(NodeParameter("operation", "处理方式", "choice", "trim", choices=(
             ("trim", "去除首尾空白"), ("lower", "小写"), ("upper", "大写"),
             ("casefold", "无大小写形式"), ("normalize_spaces", "连续空白合并为空格"))),),
-        build=build_transform, category="Python 原生/字符串", description="显式整理文本；默认只去掉首尾空白，不更改正文内部的换行。"))
+        build=build_transform, pure_function=True, category="Python 原生/字符串", description="显式整理文本；默认只去掉首尾空白，不更改正文内部的换行。"))
     registry.register("core", NodeDefinition("core.text_slice", "文本截取",
-        inputs=text + (NodePort("start", "起点（可覆盖设置）", "number", required=False),
-                       NodePort("length", "长度（可覆盖设置）", "number", required=False)), outputs=text,
+        inputs=text + (NodePort.bound("start", "起点（可覆盖设置）", "number"),
+                       NodePort.bound("length", "长度（可覆盖设置）", "number")), outputs=text,
         parameters=(NodeParameter("start", "起点 · 从 0 开始，负数从末尾计算", "integer", 0, -1_000_000, 1_000_000),
                     NodeParameter("length", "长度 · -1 表示直到末尾", "integer", -1, -1, 1_000_000)),
-        build=build_slice, category="Python 原生/字符串", description="按字符截取，支持动态起点和长度；超出文本末尾自然结束，不执行程序表达式。"))
+        build=build_slice, pure_function=True, category="Python 原生/字符串", description="按字符截取，支持动态起点和长度；超出文本末尾自然结束，不执行程序表达式。"))
     registry.register("core", NodeDefinition("core.text_length", "文本长度",
         inputs=text, outputs=(NodePort("number", "字符数", "number"),),
-        build=lambda i, _p, _c: {"number": len(text_value(i["text"]))}, category="Python 原生/字符串",
+        build=lambda i, _p, _c: {"number": len(text_value(i["text"]))}, pure_function=True, category="Python 原生/字符串",
         description="返回字符数量，可接数值比较或文本截取，不按字节计算。"))

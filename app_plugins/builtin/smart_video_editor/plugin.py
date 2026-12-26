@@ -23,6 +23,7 @@ from .engine import (
     format_smart_video_export_blockers,
     normalize_smart_video_editor_settings,
     normalize_smart_video_pending_reviews,
+    preferred_editor_export_mode,
     smart_video_jobs_require_model,
     smart_video_export_blockers,
     smart_video_task_review_decision,
@@ -54,7 +55,7 @@ class SmartVideoEditorPlugin:
 
     plugin_id = "smart_video_editor"
     display_name = "智能剪辑"
-    version = "1.16"
+    version = "1.44"
     required_api_version = 1
 
     def __init__(self):
@@ -104,6 +105,31 @@ class SmartVideoEditorPlugin:
             tooltip="不依赖任务文案，按实际音量检测气口并在时间线上预览后导出",
             order=41,
             enabled=lambda _rows: True,
+        ))
+        context.register_command(PluginCommand(
+            command_id="send_review_to_resolve",
+            title="发送已核对的片段到达芬奇…",
+            callback=self.review_saved_for_resolve,
+            locations=frozenset({TASK_CONTEXT_MENU}),
+            tooltip="打开现有核对结果，用原始素材在 Resolve 时间线上放置 V1 和同期 A1",
+            order=42,
+            enabled=lambda rows: bool(rows),
+        ))
+        context.register_command(PluginCommand(
+            command_id="repair_resolve_picture_gaps",
+            title="检查达芬奇画面单帧断口…",
+            callback=self.repair_resolve_picture_gaps,
+            locations=frozenset({TASK_CONTEXT_MENU}),
+            order=43,
+            enabled=lambda rows: bool(rows),
+        ))
+        context.register_command(PluginCommand(
+            command_id="reserve_resolve_numbers",
+            title="补齐达芬奇任务编号…",
+            callback=self.reserve_resolve_numbers,
+            locations=frozenset({TASK_CONTEXT_MENU}),
+            order=44,
+            enabled=lambda rows: bool(rows),
         ))
         context.register_command(PluginCommand(
             command_id="about",
@@ -194,9 +220,11 @@ class SmartVideoEditorPlugin:
 
     def _effective_settings(self):
         config = self.context.load_config()
+        source = config.get(SMART_VIDEO_EDITOR_CONFIG_KEY, self.settings)
         settings = normalize_smart_video_editor_settings(
-            config.get(SMART_VIDEO_EDITOR_CONFIG_KEY, self.settings)
+            source
         )
+        settings["export_mode"] = preferred_editor_export_mode(source)
         if settings.get("use_main_subtitle_settings", True):
             settings.update(self.context.subtitle_generation_settings())
         if not settings.get("ffmpeg_path"):
@@ -244,6 +272,39 @@ class SmartVideoEditorPlugin:
                 "sources": [str(path) for path in sources],
             })
         self._confirm_and_analyze(jobs, settings)
+
+    def review_saved_for_resolve(self, rows=()):
+        from .davinci_transfer import saved_reviews
+
+        targets = self.context.task_targets(list(rows or self.context.selected_task_rows()))
+        if not targets or self._review_open:
+            return
+        try:
+            bundle = saved_reviews(targets, self._effective_settings())
+        except (OSError, TypeError, ValueError, KeyError) as error:
+            QMessageBox.warning(self.parent, "不能打开达芬奇核对", str(error))
+            return
+        self._review_open = True
+        try:
+            self._handle_analysis(bundle, force_review=True, default_destination="resolve")
+        finally:
+            self._review_open = False
+
+    def repair_resolve_picture_gaps(self, rows=()):
+        from .davinci_ui import submit_gap_repair
+
+        selected = self.context.task_targets(list(rows or self.context.selected_task_rows()))
+        folders = sorted({str(Path(item["target_dir"]).resolve()) for item in selected if item.get("target_dir")})
+        if folders:
+            submit_gap_repair(self.context, folders, self.parent)
+
+    def reserve_resolve_numbers(self, rows=()):
+        from .davinci_ui import submit_number_slots
+
+        selected = self.context.task_targets(list(rows or self.context.selected_task_rows()))
+        folders = sorted({str(Path(item["target_dir"]).resolve()) for item in selected if item.get("target_dir")})
+        if folders:
+            submit_number_slots(self.context, folders, self.parent)
 
     def start_breath_editor(self, rows=()):
         initial_sources = []
@@ -363,11 +424,11 @@ class SmartVideoEditorPlugin:
 
     def _start_worker(
         self, phase, settings, jobs=None, model=None, model_loader=None,
-        bundle=None, files=None, *, analysis_receiver=None,
+        bundle=None, files=None, *, analysis_receiver=None, in_review=False,
     ):
         try:
             return self._submit_worker(phase, settings, jobs, model, model_loader, bundle, files,
-                                       analysis_receiver=analysis_receiver)
+                                       analysis_receiver=analysis_receiver, in_review=in_review)
         except Exception as error:
             # This method is also called by Qt slots after a review dialog closes.
             # A missing source or invalid payload must not escape into Qt.
@@ -385,7 +446,7 @@ class SmartVideoEditorPlugin:
         model_loader=None,
         bundle=None,
         files=None,
-        *, analysis_receiver=None,
+        *, analysis_receiver=None, in_review=False,
     ):
         rendering = phase in {"export", "breath_export"}
         if analysis_receiver is not None and (phase != "analyze" or not callable(analysis_receiver)):
@@ -424,10 +485,11 @@ class SmartVideoEditorPlugin:
             kind="media", resources=resources, retryable=False)
         if rendering:
             self._render_handles[handle.task_id] = handle
-            handle.completed.connect(lambda result, job=handle, mode=phase: self._render_completed(job, mode, result))
-            handle.failed.connect(lambda message: self.context.notify("视频导出未完成", message, critical=True))
+            handle.completed.connect(lambda result: self._render_completed(handle, phase, result, in_review=in_review))
+            if not in_review:
+                handle.failed.connect(lambda message: self.context.notify("视频导出未完成", message, critical=True))
             handle.finished.connect(lambda key=handle.task_id: self._render_handles.pop(key, None))
-            self.context.log(f"[{label}] 已加入主程序后台任务，可以关闭核对窗口并继续下一批。")
+            self.context.log(f"[{label}] 已加入主程序后台任务。")
             return handle
         self._analysis_jobs[handle.task_id] = {"handle": handle, "phase": phase, "result": None,
                                              "receiver": analysis_receiver}
@@ -437,7 +499,7 @@ class SmartVideoEditorPlugin:
         self.context.log(f"[{label}] 已加入后台队列；独立目录可并行，识别时等待共享字幕模型。排队／执行期间均可取消。")
         return handle
 
-    def _render_completed(self, handle, phase, result):
+    def _render_completed(self, handle, phase, result, *, in_review=False):
         try:
             if phase == "breath_export":
                 self._handle_breath_export_result(result, show_dialog=False)
@@ -447,8 +509,9 @@ class SmartVideoEditorPlugin:
                 factory = SmartVideoExportResultDialog
             handle.set_result_handler(lambda: self._foreground_results().show(
                 handle.task_id, lambda: factory(result, self.parent).exec()), pending=True)
-            self._foreground_results().enqueue(handle.task_id, handle.show_result)
-            if not result.get("failed"):
+            if not in_review:
+                self._foreground_results().enqueue(handle.task_id, handle.show_result)
+            if not in_review and not result.get("failed"):
                 self.context.notify("字幕导出完成" if result.get("export_mode") == "srt_only" else "视频导出完成", f"成功 {len(result.get('completed', []))}，"
                                     f"暂缓 {len(result.get('skipped', []))}；结果窗口将自动打开。")
         except Exception:
@@ -508,7 +571,8 @@ class SmartVideoEditorPlugin:
                         self.context.log("[智能剪辑] 当前任务已在原核对窗口刷新，其他任务不变。")
                         return
                 settings = normalize_smart_video_editor_settings(result.get("settings") or self.settings)
-                if receiver is None and self.context.background_tasks.is_accepting() and settings.get("auto_export_clean") \
+                if receiver is None and settings["export_mode"] != "resolve" \
+                        and self.context.background_tasks.is_accepting() and settings.get("auto_export_clean") \
                         and not result.get("summary", {}).get("needs_review") and not smart_video_export_blockers(result):
                     # Preserve the existing clean-task automatic export setting.
                     # This path cannot open a review dialog, so other batches
@@ -562,6 +626,7 @@ class SmartVideoEditorPlugin:
         reviewed = BreathCutReviewDialog.get_reviewed_bundle(
             bundle, self.parent,
             save_breath_defaults=self._save_timeline_breath_defaults,
+            import_services=self.context,
         )
         if reviewed is None:
             self.context.log("[气口剪辑] 用户取消导出，原视频未改动。")
@@ -640,7 +705,7 @@ class SmartVideoEditorPlugin:
 
     def _reanalyze_review_task(self, dialog, task_index):
         """GUI side only: select fresh sources, submit plain data, deliver on GUI signals."""
-        from PyQt6 import sip
+        from qt_compat import is_qobject_deleted
         from .review_reanalysis import refresh_job
         if not self.context.background_tasks.is_accepting():
             raise RuntimeError("程序正在退出，不能刷新分析。")
@@ -661,12 +726,12 @@ class SmartVideoEditorPlugin:
         reference, generation = weakref.ref(dialog), dialog._task_refresh_generation
         def receive(result):
             view = reference()
-            if view is None or sip.isdeleted(view):
+            if view is None or is_qobject_deleted(view):
                 return False
             return view.apply_task_reanalysis(task_index, result, generation)
         return self._start_worker("analyze", settings, jobs=selected, model_loader=loader, analysis_receiver=receive)
 
-    def _handle_analysis(self, bundle, *, force_review=False):
+    def _handle_analysis(self, bundle, *, force_review=False, default_destination=None):
         if not self.context.background_tasks.is_accepting():
             self._remember_pending_reviews(bundle)
             self.context.log("程序正在退出，分析结果已保存到待处理智能剪辑；未开始导出。")
@@ -713,7 +778,7 @@ class SmartVideoEditorPlugin:
                 "疑似多余片段可在时间线右键排除，或试听后确认保留。\n\n"
                 + format_smart_video_export_blockers(blockers, limit=8),
             )
-        if force_review or summary.get("needs_review") or not settings.get("auto_export_clean"):
+        if force_review or settings["export_mode"] == "resolve" or summary.get("needs_review") or not settings.get("auto_export_clean"):
             last_review_bundle = [bundle]
             def keep_latest_review(value):
                 last_review_bundle[0] = value
@@ -725,6 +790,8 @@ class SmartVideoEditorPlugin:
                 reanalyze_task=self._reanalyze_review_task,
                 on_closed_bundle=keep_latest_review,
                 workflow_services=self.context,
+                default_destination=default_destination,
+                export_current_task=self._queue_review_export,
             )
             if reviewed is None:
                 # An in-place refresh may already have replaced one task.
@@ -739,22 +806,61 @@ class SmartVideoEditorPlugin:
                 bundle.get("settings", settings)
             )
             bundle["settings"] = settings
+        self._queue_review_export(bundle)
+
+    def _queue_review_export(self, bundle, *, review=None):
+        settings = normalize_smart_video_editor_settings(bundle.get("settings") or self.settings)
+        parent = review if review is not None else self.parent
         self._remember_pending_reviews(bundle)
         has_exports = any(smart_video_task_review_decision(task) != "skipped"
                           for task in bundle.get("tasks", []))
-        if has_exports and settings.get("export_mode") == "joined" and not self._model_ready(settings):
-            return
+        resolve = settings["export_mode"] == "resolve" or (review is None and bundle.get("resolve_destination"))
+        if has_exports and resolve:
+            if review is None:
+                return self._send_review_to_resolve(bundle)
+            return self._send_review_to_resolve(bundle, review=review)
+        if has_exports and settings.get("export_mode") == "joined":
+            from .advanced_timeline import active_tracks, speech_edited
+            try:
+                need_model = any(not speech_edited(task) and not active_tracks(task)
+                                 for task in bundle.get("tasks", ())
+                                 if smart_video_task_review_decision(task) != "skipped")
+            except ValueError as error:
+                QMessageBox.warning(parent, "请核对高级时间线", str(error))
+                return
+            if need_model and not self._model_ready(settings):
+                return
         self.context.log("[智能剪辑] 所有任务均已暂缓，本次不生成视频。" if not has_exports else
                          "[智能剪辑] 核对已确认，按当前时间线仅导出 SRT。" if settings.get("export_mode") == "srt_only" else
                          "[智能剪辑] 核对已确认，开始导出分段视频。" if settings.get("export_mode") == "segments" else
                          "[智能剪辑] 核对已确认，仅导出合并视频，不生成字幕。" if settings.get("export_mode") == "video_only"
                          else "[智能剪辑] 核对已确认，开始生成视频与 SRT。")
-        self._start_worker(
+        return self._start_worker(
             "export",
             settings,
             bundle=bundle,
             model_loader=self.context.whisper_model,
+            in_review=review is not None,
         )
+
+    def _send_review_to_resolve(self, bundle, *, review=None):
+        from .davinci_ui import show_result, submit_to_resolve
+
+        handle = submit_to_resolve(self.context, bundle, review if review is not None else self.parent)
+        if handle is None:
+            return
+        self._render_handles[handle.task_id] = handle
+
+        def completed(result):
+            handle.set_result_handler(lambda: show_result(result, self.parent), pending=True)
+            self.context.log(f"[智能剪辑／达芬奇] {result['summary']}")
+            if review is None:
+                self.context.notify("达芬奇时间线放置结果", result["summary"])
+
+        handle.completed.connect(completed)
+        handle.failed.connect(lambda message: self.context.log(f"[智能剪辑／达芬奇] {message}", logging.ERROR))
+        handle.finished.connect(lambda key=handle.task_id: self._render_handles.pop(key, None))
+        return handle
 
     def _handle_export_result(self, result, show_dialog=True):
         completed = result.get("completed", [])

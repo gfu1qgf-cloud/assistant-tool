@@ -3,6 +3,7 @@ import copy
 import math
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .caption_styles import apply_style, effects, COLOR_KEYS, colors
 from .caption_effect_ui import EFFECT_LABELS
 from .color_ui import EffectColorEditor
@@ -11,7 +12,7 @@ from .caption_parameter_values import VALUE_ROLE, SEARCH_ROLE, FILTERS, describe
 from .caption_parameter_edit import ValueDelegate, OverviewUndoKeys, editable, stale, history_host
 
 LABELS = {
-    'size_mode':'尺寸方式',
+    'size_mode':'尺寸方式', 'layer_rotation':'旋转角度',
     'font_min': '最小字号', 'font_max': '最大字号', 'font_weight': '字重',
     'caption_words': '每组最多词数', 'caption_per_line': '每行最多词数',
     'font': '字体', 'color': '文字颜色', 'outline_color': '描边颜色',
@@ -56,7 +57,14 @@ def parameter_targets(owner):
     def add(editor, controls, domain):
         for key, control in controls.items():
             if key in EXCLUDED or control.isHidden(): continue
-            targets[(domain, key)] = (control, control_label(editor, control, key), control_path(control))
+            path = control_path(control)
+            pages = getattr(owner.parameter_panel, 'pages', None)
+            if pages is not None:
+                page = pages.page_index(control)
+                if page >= 0:
+                    tab = pages.tabs.tabText(page)
+                    path = tab if path == '字幕参数' else tab + ' › ' + path
+            targets[(domain, key)] = (control, control_label(editor, control, key), path)
     add(owner, owner.controls, 'layer')
     add(owner, owner.font_effect_controls, 'effect')
     add(owner.effects_editor, owner.effects_editor.controls, 'effect')
@@ -65,7 +73,8 @@ def parameter_targets(owner):
         add(panel.text_properties, panel.text_properties.controls, 'layer')
         add(panel.geometry_editor, panel.geometry_editor.properties, 'layer')
         if hasattr(panel.geometry_editor,'size_mode') and 'size_mode' in (owner.layer or {}):
-            add(panel.geometry_editor,{'size_mode':panel.geometry_editor.size_mode},'layer')
+            add(panel.geometry_editor,{'size_mode':panel.geometry_editor.size_mode,
+                                       'layer_rotation':panel.geometry_editor.rotation},'layer')
         for editor in (panel.caption_appearance, panel.caption_background):
             from .caption_appearance import DEFAULTS
             for key, control in editor.controls.items():
@@ -148,12 +157,10 @@ class CaptionParameterWindow(QtWidgets.QDialog):
         self.setModal(False)
         self.resize(1180, 690)
         root = QtWidgets.QVBoxLayout(self)
-        self.title = QtWidgets.QLabel(); self.title.setWordWrap(True)
+        self.title = WrappedHint(); self.title.setWordWrap(True)
         self.title.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         heading_font=QtGui.QFont(self.font());heading_font.setPointSizeF(heading_font.pointSizeF()+2);heading_font.setBold(True)
         self.title.setFont(heading_font);root.addWidget(self.title)
-        self.note = QtWidgets.QLabel('双击当前值直接修改；双击参数名或位置可定位并闪烁4次。回车应用，Esc取消输入；对比值和预设原值只读。')
-        self.note.setWordWrap(True); root.addWidget(self.note)
         row = QtWidgets.QHBoxLayout(); root.addLayout(row)
         self.mode = QtWidgets.QComboBox()
         for title, key in (('当前参数 对比 基础白字', 'current'), ('预设原值 对比 基础白字', 'preset'),
@@ -182,7 +189,7 @@ class CaptionParameterWindow(QtWidgets.QDialog):
         self.splitter.addWidget(self.table)
         self.details=QtWidgets.QWidget();self.details.setMinimumWidth(240)
         detail=QtWidgets.QVBoxLayout(self.details);detail.setContentsMargins(16,8,8,8)
-        self.detail_title=QtWidgets.QLabel('选择一项参数');self.detail_title.setWordWrap(True)
+        self.detail_title=WrappedHint('选择一项参数');self.detail_title.setWordWrap(True)
         self.detail_title.setTextFormat(QtCore.Qt.TextFormat.PlainText);self.detail_title.setFont(heading_font)
         detail.addWidget(self.detail_title)
         self.detail_kind=QtWidgets.QLabel();detail.addWidget(self.detail_kind)
@@ -192,12 +199,12 @@ class CaptionParameterWindow(QtWidgets.QDialog):
             card=QtWidgets.QVBoxLayout(frame)
             caption=QtWidgets.QLabel(title);card.addWidget(caption)
             preview=QtWidgets.QLabel();card.addWidget(preview)
-            value=QtWidgets.QLabel();value.setWordWrap(True);value.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+            value=WrappedHint();value.setWordWrap(True);value.setTextFormat(QtCore.Qt.TextFormat.PlainText)
             value.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
             card.addWidget(value);detail.addWidget(frame)
             self.detail_values.append((caption,preview,value))
         detail.addWidget(QtWidgets.QLabel('参数位置'))
-        self.detail_path=QtWidgets.QLabel();self.detail_path.setWordWrap(True)
+        self.detail_path=WrappedHint();self.detail_path.setWordWrap(True)
         self.detail_path.setTextFormat(QtCore.Qt.TextFormat.PlainText);detail.addWidget(self.detail_path)
         self.edit_button=QtWidgets.QPushButton('修改当前值');self.edit_button.setAutoDefault(False)
         self.edit_button.clicked.connect(self.edit_current);detail.addWidget(self.edit_button)
@@ -212,8 +219,9 @@ class CaptionParameterWindow(QtWidgets.QDialog):
         self.splitter.addWidget(self.details);self.splitter.setSizes([840,290])
         self.splitter.setStretchFactor(0,1);self.splitter.setStretchFactor(1,0)
         root.addWidget(self.splitter,1)
-        self.status = QtWidgets.QLabel(); self.status.setWordWrap(True); root.addWidget(self.status)
-        self.edit_error=QtWidgets.QLabel();self.edit_error.setWordWrap(True)
+        self.setToolTip('双击当前值可修改，双击参数名或位置可定位。回车应用，Esc取消。')
+        self.status = WrappedHint(); self.status.setWordWrap(True); root.addWidget(self.status)
+        self.edit_error=WrappedHint();self.edit_error.setWordWrap(True)
         self.edit_error.setStyleSheet('color:#b91c1c;');self.edit_error.hide();root.addWidget(self.edit_error)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Close)
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Close).setText('关闭')
@@ -287,6 +295,8 @@ class CaptionParameterWindow(QtWidgets.QDialog):
         self.title.setText('控件：'+layer['name']+'　　预设：'+combo.currentText())
         mode = self.mode.currentData()
         left, right = comparison_layers(layer, mode)
+        from .text_color_contrast import SETTING, enabled
+        left[SETTING], right[SETTING] = enabled(left), enabled(right)
         values, reference = {'layer': left, 'effect': effects(left)}, {'layer': right, 'effect': effects(right)}
         self.table.headerItem().setText(1, '预设原值（只读）' if mode == 'preset' else '当前值（可修改）')
         self.table.headerItem().setText(2, '预设原值（只读）' if mode == 'overrides' else '基础白字（只读）')
@@ -378,6 +388,10 @@ class CaptionParameterWindow(QtWidgets.QDialog):
         target = parameter_targets(self.owner).get(key)
         if target is None: self.refresh(); return
         control = target[0]
+        panel = self.owner.parameter_panel
+        pages = getattr(panel, 'pages', None)
+        if pages is not None:
+            pages.show_widget(control)
         parent = control.parentWidget()
         while parent is not None:
             if isinstance(parent, PropertySection): parent.set_expanded(True)

@@ -196,7 +196,7 @@ def register_loops(registry):
         inputs=(NodePort("block", "配对 Begin 循环块", "loop_block"),
                 NodePort("result", "本轮结果", "any", type_group="result"),
                 NodePort("stop", "停止条件 · 真时结束", "boolean", required=False),
-                NodePort("count", "次数（覆盖参数）", "number", required=False)),
+                NodePort.bound("count", "次数（覆盖参数）", "number")),
         outputs=(NodePort("last", "最终／最后一轮结果", "any", type_group="result"),
                  NodePort("results", "收集的结果", "loop_results"),
                  NodePort("iterations", "实际执行次数", "number")),

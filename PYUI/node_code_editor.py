@@ -3,6 +3,7 @@ import copy
 import json
 from uuid import uuid4
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.node_workflow.code_node import TYPES, ports, signature, validate_script
 
 
@@ -15,7 +16,7 @@ class CodeNodeEditor(QtWidgets.QWidget):
         self.busy = True
         root = QtWidgets.QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        note = QtWidgets.QLabel('本地可信代码，不是沙箱。inputs／outputs 的键是“代码名”；改代码后需重新授权。\n'
+        note = WrappedHint('本地可信代码，不是沙箱。inputs／outputs 的键是“代码名”；改代码后需重新授权。\n'
             '可直接使用 ColorValue、ResourceRef 等公共类型。不要处理Qt对象或保存主程序密钥。')
         note.setWordWrap(True); root.addWidget(note)
         self.tables = {}
@@ -55,7 +56,7 @@ class CodeNodeEditor(QtWidgets.QWidget):
         self.approve = QtWidgets.QCheckBox('我已阅读，允许运行本地代码')
         self.approve.setToolTip('这份代码拥有本机权限；不是安全沙箱。代码或端口修改后必须重新授权。')
         self.approve.setChecked(params.get('approved') == signature(params)); root.addWidget(self.approve)
-        self.error = QtWidgets.QLabel(); self.error.setWordWrap(True); self.error.setStyleSheet('color:#c33442'); root.addWidget(self.error)
+        self.error = WrappedHint(); self.error.setWordWrap(True); self.error.setStyleSheet('color:#c33442'); root.addWidget(self.error)
         self.busy = False
         self.code.textChanged.connect(self.apply); self.timeout.valueChanged.connect(self.apply)
         self.memory.valueChanged.connect(self.apply)

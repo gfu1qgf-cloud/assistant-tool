@@ -19,6 +19,7 @@ from model.TaskResultOrganizer import (file_identity, run_task_result_organizer,
     load_pending_changed_file_batches, save_pending_changed_file_batches)
 from app_plugins.builtin.task_delivery_controller import TaskDeliveryController
 from model.ThreadOutput import capture_thread_output
+from model.GoogleDriveHelper import upload_routed_changed_files_to_drive_batch
 
 
 DAY = date(2026, 10, 8)
@@ -104,6 +105,69 @@ class DeliveryBackgroundIntegrationTests(unittest.TestCase):
         self.assertEqual(plan['batch_date'], '2026-10-08')
         self.assertEqual(plan['batch_slot'], '02')
 
+    def test_nested_folder_resolved_once_for_streamed_batch_and_not_reused_next_batch(self):
+        local = self.output / 'review'
+        local.mkdir()
+        files = [local / f'{index}.mp4' for index in range(50)]
+        for path in files:
+            path.touch()
+        with patch('model.GoogleDriveHelper.get_or_create_remote_folder', return_value='slot'), \
+             patch('model.GoogleDriveHelper.get_or_create_remote_folder_path', side_effect=['folder-1', 'folder-2']) as folder, \
+             patch('model.GoogleDriveHelper.sync_file', side_effect=lambda *_a, **_kw: {'name': 'result'}) as sync, \
+             redirect_stdout(io.StringIO()):
+            for batch_number in (1, 2):
+                service = object()
+                result = upload_routed_changed_files_to_drive_batch(
+                    service, ((self.output, [path], Path('.')) for path in files),
+                    'parent', DAY, '02', preferred_file_ids={files[0].name: 'previous-id'},
+                )
+                self.assertEqual(folder.call_count, batch_number)
+                self.assertEqual(len(result), 50)
+                for call, path in zip(sync.call_args_list[-50:], files):
+                    self.assertEqual(call.args, (service, path, f'folder-{batch_number}'))
+                self.assertEqual(sync.call_args_list[-50].kwargs['preferred_file_id'], 'previous-id')
+                self.assertEqual(result[0]['relative_path'], str(Path('review') / files[0].name))
+
+    def test_folder_cache_keeps_prefixes_and_case_distinct(self):
+        paths = [self.output / directory / f'{i}.mp4'
+                 for i, directory in enumerate(('review', 'review', 'Review'))]
+        for path in paths:
+            path.parent.mkdir(exist_ok=True)
+            path.touch()
+
+        def resolve(_svc, parent, relative):
+            return f'{parent}/{relative.as_posix()}'
+
+        with patch('model.GoogleDriveHelper.get_or_create_remote_folder', return_value='slot'), \
+             patch('model.GoogleDriveHelper.get_or_create_remote_folder_path_with_root',
+                   side_effect=lambda _svc, _parent, path: (path.name, path.name)), \
+             patch('model.GoogleDriveHelper.get_or_create_remote_folder_path', side_effect=resolve) as folder, \
+             patch('model.GoogleDriveHelper.sync_file', return_value={'name': 'result'}) as sync, \
+             redirect_stdout(io.StringIO()):
+            upload_routed_changed_files_to_drive_batch(object(), (
+                (self.output, [path], Path(prefix))
+                for path, prefix in zip(paths, ('Alice', 'Bob', 'Alice'))
+            ), 'parent', DAY, '02')
+            self.assertEqual(folder.call_count, 3)
+            self.assertEqual([call.args[2] for call in sync.call_args_list],
+                             ['Alice/review', 'Bob/review', 'Alice/Review'])
+
+    def test_missing_remote_destination_reresolves_for_next_file_without_replaying_current(self):
+        files = [self.video('first.mp4'), self.video('second.mp4'), self.video('third.mp4')]
+        missing = RuntimeError('simulated Drive 404')
+        missing.resp = SimpleNamespace(status=404)
+        with patch('model.GoogleDriveHelper.get_or_create_remote_folder', return_value='slot'), \
+             patch('model.GoogleDriveHelper.get_or_create_remote_folder_path', side_effect=['stale', 'replacement']) as folder, \
+             patch('model.GoogleDriveHelper.sync_file', side_effect=[missing, {'id': 'two'}, {'id': 'three'}]) as sync, \
+             redirect_stdout(io.StringIO()):
+            result = upload_routed_changed_files_to_drive_batch(
+                object(), [(self.output, files, Path('.'))], 'parent', DAY, '02',
+            )
+            self.assertEqual(folder.call_count, 2)
+            self.assertEqual([(call.args[1].name, call.args[2]) for call in sync.call_args_list],
+                             [('first.mp4', 'stale'), ('second.mp4', 'replacement'), ('third.mp4', 'replacement')])
+            self.assertEqual([item['id'] for item in result], ['two', 'three'])
+
     def streaming_upload(self, *, fail_second=False):
         sources = [self.video('one.mp4'), self.video('two.mp4')]
         plan = self.prepare(sources)['upload_plan']; plan['postprocess'] = {'synthetic': True}
@@ -151,26 +215,37 @@ class DeliveryBackgroundIntegrationTests(unittest.TestCase):
         self.assertEqual([path for _root, paths in pending for path in paths], [sources[1]])
 
     def test_quick_upload_shares_queue_and_reports_each_snapshot_file(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from google_auth_httplib2 import AuthorizedHttp
+        from google.oauth2.credentials import Credentials
+        from model.DriveUploadQueue import UPLOAD_WORKERS_KEY
+
         first = self.video('quick-one.mp4', b'one')
         second = self.video('quick-two.mp4', b'two')
         blocker = self.manager.submit(owner='task_delivery', title='previous batch',
             runner=lambda *_: self.release.wait(6), kind='network', resources=(UPLOAD_RESOURCE,))
         self.wait_until(lambda: self.manager.get(blocker.task_id)['status'] == 'running')
-        folder_calls, copied, progress = [], [], []
+        folder_calls, copied, progress, clients = [], [], [], []
+        barrier = threading.Barrier(2, timeout=4)
+        service = SimpleNamespace(_http=AuthorizedHttp(Credentials(token='offline-fixture')))
         def folder(_service, _parent, name):
             folder_calls.append(name)
             return 'folder-' + name
-        def sync(_service, local, _parent):
+        def sync(client, local, _parent):
+            clients.append(client)
+            barrier.wait()
             copied.append((local.read_bytes(), local))
             self.assertNotIn(self.output, local.parents)
             return {'action': 'uploaded'}
         module = 'app_plugins.builtin.task_delivery_quick_upload.'
-        with patch(module + 'load_drive_service', return_value=object()), \
+        with patch(module + 'load_drive_service', return_value=service), \
+             patch('model.GoogleAccounts._build_google_service', side_effect=lambda *_: Mock()), \
              patch(module + 'get_or_create_remote_folder', side_effect=folder), \
              patch(module + 'sync_file', side_effect=sync):
             handle = self.manager.submit(owner='task_delivery', title='quick batch', runner=run_quick_upload,
                 payload={'sources': [str(first), str(second)], 'name': 'extras', 'parent_folder': 'fake-parent',
-                         'batch_date': '2026-10-08', 'batch_slot': '02'},
+                         'batch_date': '2026-10-08', 'batch_slot': '02', UPLOAD_WORKERS_KEY: 2},
                 kind='network', resources=(UPLOAD_RESOURCE,))
             handle.progressChanged.connect(lambda message, percent: progress.append((message, percent)))
             self.app.processEvents()
@@ -179,7 +254,9 @@ class DeliveryBackgroundIntegrationTests(unittest.TestCase):
             self.release.set()
             self.wait_until(lambda: not self.manager.is_busy())
         self.assertEqual(folder_calls, ['1008', '02', 'extras'])
-        self.assertEqual([data for data, _path in copied], [b'one', b'two'])
+        self.assertCountEqual([data for data, _path in copied], [b'one', b'two'])
+        self.assertEqual(len({id(client) for client in clients}), 2)
+        self.assertNotIn(service, clients)
         self.assertTrue(any('2/2' in message and percent == 90 for message, percent in progress))
         self.assertTrue(all(not path.exists() for _data, path in copied))
         self.assertEqual(self.manager.get(handle.task_id)['status'], 'succeeded')

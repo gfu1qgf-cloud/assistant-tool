@@ -4,6 +4,7 @@ import logging
 import traceback
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.ClipboardHelper import set_internal_clipboard_text
 from .recipes import generate_recipes, recipe_text, request_id
 from .settings import CONDIMENTS
@@ -79,7 +80,7 @@ class FoodEditDialog(QtWidgets.QDialog):
         form.addRow(self.spoiled)
         form.addRow("备注", self.note)
         layout.addLayout(form)
-        hint = QtWidgets.QLabel("检查日只是提醒，不保证安全。包装食用截止日不要擅自延长。")
+        hint = WrappedHint("检查日只是提醒，不保证安全。包装食用截止日不要擅自延长。")
         hint.setWordWrap(True)
         layout.addWidget(hint)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Save
@@ -136,14 +137,14 @@ class CookingDialog(QtWidgets.QDialog):
         self.setWindowFlags(self.windowFlags() | QtCore.Qt.WindowType.WindowMinMaxButtonsHint)
         self.resize(1050, 760)
         layout = QtWidgets.QVBoxLayout(self)
-        self.stock_summary = QtWidgets.QLabel()
+        self.stock_summary = WrappedHint()
         self.stock_summary.setWordWrap(True)
         layout.addWidget(self.stock_summary)
         self.tabs = QtWidgets.QTabWidget()
         layout.addWidget(self.tabs, 1)
         self._build_recipe_tab()
         self._build_stock_tab()
-        self.status = QtWidgets.QLabel("库存本地保存；点击生成时才把选中食材和偏好发送给 Gemini。")
+        self.status = WrappedHint("库存本地保存；点击生成时才把选中食材和偏好发送给 Gemini。")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.refresh_stock()
@@ -263,7 +264,7 @@ class CookingDialog(QtWidgets.QDialog):
         self.stock_table.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.stock_table.customContextMenuRequested.connect(self.stock_menu)
         layout.addWidget(self.stock_table, 1)
-        note = QtWidgets.QLabel("双击编辑；可以记录不同批次的同一种食材。红色需要先处理，橙色优先检查，未设置日期的不会被软件猜测保质期。")
+        note = WrappedHint("双击编辑；可以记录不同批次的同一种食材。红色需要先处理，橙色优先检查，未设置日期的不会被软件猜测保质期。")
         note.setWordWrap(True)
         layout.addWidget(note)
         self.tabs.addTab(tab, "食材库存")

@@ -73,7 +73,7 @@ class QueueInspectorLayoutTests(unittest.TestCase):
                 dialog.layer_panel.select_layer_id(caption['id'])
                 editor = dialog.layer_panel.editor
                 editor.sections['basic'].set_expanded(False)
-                editor.sections['font'].set_expanded(True)
+                editor.reveal('font')
                 editor.sections['font_size'].set_expanded(True)
                 dialog.right_tabs.setCurrentIndex(0)
                 dialog.layer_scroll.verticalScrollBar().setValue(0)
@@ -99,7 +99,7 @@ class QueueInspectorLayoutTests(unittest.TestCase):
             self.assertEqual(dialog.controls['export_quality'].currentData(), 'low')
             dialog._set_work_controls(True)
             self.assertTrue(dialog.controls['export_workers'].isEnabled())
-            self.assertTrue(dialog.render_queue_panel.settings_section.content.isAncestorOf(dialog.controls['video_encoder']))
+            self.assertTrue(dialog.render_queue_panel.settings_page.isAncestorOf(dialog.controls['video_encoder']))
             dialog._set_work_controls(False)
             dialog.close()
 
@@ -159,20 +159,35 @@ class QueueInspectorLayoutTests(unittest.TestCase):
             self.assertEqual(dialog.current_id, '679')
             dialog.close()
 
-    def test_caption_sections_are_ordered_and_font_effects_are_nested(self):
+    def test_caption_pages_keep_source_and_appearance_easy_to_find(self):
         layer = new_caption()
         panel = LayerPanel([layer], '.', settings=DEFAULTS)
         panel.select_layer_id(layer['id'])
         editor = panel.editor
-        self.assertIs(editor.body.itemAt(0).widget(), editor.content_editor)
-        self.assertIs(editor.body.itemAt(1).widget(), editor.sections['rotation'])
-        self.assertIs(editor.body.itemAt(2).widget(), editor.sections['basic'])
-        for child in (editor.geometry_editor, panel.caption_properties):
-            self.assertTrue(editor.sections['basic'].content.isAncestorOf(child))
+        pages = editor.pages
+        self.assertEqual([pages.tabs.tabText(i) for i in range(pages.tabs.count())],
+                         ['内容', '预设', '变换', '字幕', '外观', '动画'])
+        self.assertEqual(pages.page_index(editor.content_editor), 0)
+        self.assertEqual(pages.page_index(editor.sections['basic']), 0)
+        self.assertEqual(pages.page_index(editor.geometry_editor), 2)
+        self.assertEqual(pages.page_index(editor.geometry_editor.rotation), 2)
+        cp = panel.caption_properties
+        for key in ('caption_display_mode', 'caption_per_line', 'caption_clip_feather'):
+            self.assertEqual(pages.page_index(cp.controls[key]), 3)
+        self.assertEqual(pages.page_index(cp.follow_section), 5)
+        self.assertEqual(pages.page_index(editor.sections['rotation']), 1)
+        for entry in (cp.controls['caption_preset'], cp.gallery_button, cp.reset_button):
+            self.assertEqual(pages.page_index(entry), 1)
+        self.assertNotEqual(pages.page_index(cp.parameter_button), 1)
+        pages.index_parameters('样式图库')
+        match = next(name for name, widget in pages.matches.items() if widget is cp.gallery_button)
+        pages.locate_match(match)
+        self.assertEqual(pages.tabs.tabText(pages.tabs.currentIndex()), '预设')
         text = panel.text_properties
         font = editor.sections['font']
         for key in ('outline', 'shadow', 'background'):
-            self.assertTrue(font.content.isAncestorOf(editor.sections[key]))
+            self.assertEqual(pages.page_index(editor.sections[key]), 4)
+            self.assertFalse(font.content.isAncestorOf(editor.sections[key]))
         self.assertNotIn('random_size',editor.sections)
         self.assertIs(text.font_size_section,font)
         self.assertTrue(font.content.isAncestorOf(panel.caption_properties.controls['caption_random_size']))
@@ -182,6 +197,24 @@ class QueueInspectorLayoutTests(unittest.TestCase):
         font.set_expanded(False)
         panel.reveal_property('font')
         self.assertTrue(font.toggle.isChecked())
+
+    def test_random_size_preset_updates_checkbox_and_render_strength(self):
+        from app_plugins.builtin.batch_text_video.caption_random import size_contrast
+        from app_plugins.builtin.batch_text_video.caption_styles import PREFIX
+        layer = new_caption()
+        layer['caption_size_contrast'] = 0
+        panel = LayerPanel([layer], '.', settings=DEFAULTS)
+        panel.select_layer_id(layer['id'])
+        properties = panel.caption_properties
+        presets = properties.controls['caption_preset']
+        presets.setCurrentIndex(presets.findData(PREFIX + '逐词弹出(随机大小)'))
+        toggle = properties.controls['caption_random_size']
+        self.assertTrue(toggle.isChecked())
+        self.assertEqual(size_contrast(panel.current()), 1.)
+        toggle.setChecked(False)
+        self.assertEqual(size_contrast(panel.current()), 0.)
+        presets.setCurrentIndex(presets.findData('appear'))
+        self.assertFalse(toggle.isChecked())
 
     def test_header_toggles_change_existing_features_and_preserve_detail_parameters(self):
         panel = LayerPanel(componentize_layers(None, DEFAULTS), '.', settings=DEFAULTS)

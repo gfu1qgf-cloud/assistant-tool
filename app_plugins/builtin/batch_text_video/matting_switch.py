@@ -3,7 +3,9 @@ import os
 
 
 def enabled(layer):
-    return layer.get('matting_enabled', True)
+    if 'matting_enabled' in layer:
+        return bool(layer['matting_enabled'])
+    return bool(layer.get('key_mode', 'none') != 'none' or layer.get('key_method') == 'ai')
 
 
 def original(layer):

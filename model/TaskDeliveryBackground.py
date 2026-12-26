@@ -143,7 +143,7 @@ def run_delivery_upload(plan, context, *, registry=None):
     from model.GoogleDriveHelper import observe_uploads
     from model.TaskResultOrganizer import _SignalWriter, execute_task_result_upload
 
-    context.report("连接网盘，按提交顺序上传", 0)
+    context.report("连接网盘，准备任务交付上传", 0)
     writer = _SignalWriter(_LogSignal(context))
     postprocessor = None
     context.postprocessed_paths = []
@@ -183,32 +183,38 @@ def run_delivery_postprocess(plan, context, *, registry):
 
 def run_quick_upload(payload, context):
     from datetime import date
-    from app_plugins.builtin.task_delivery_quick_upload import collect_upload_files, upload_quick_files
-    from model.GoogleDriveHelper import observe_uploads
+    from app_plugins.builtin.task_delivery_quick_upload import collect_upload_files, split_quick_sources, upload_quick_files
+    from model.DriveUploadQueue import upload_workers
     from model.TaskResultOrganizer import _SignalWriter
 
-    context.report("准备简易上传文件快照", 0)
-    sources = collect_upload_files(payload["sources"])
-    if not sources:
-        raise ValueError('没有可上传的文件。')
-    # Keep the workspace outside the source folder so an overlapping organizer
-    # cannot mistake snapshot copies for new result files.
-    work_dir = upload_work_directory(Path(sources[0][0]).parent.parent)
-    require_snapshot_space(work_dir, [source for source, _relative in sources])
-    data_directory(work_dir.parent).ensure()
-    with data_io.TemporaryDirectory(prefix="quick-", dir=str(work_dir.parent)) as temporary:
-        prepared = []
-        for source, relative in sources:
-            context.check_canceled()
-            context.report(f"准备上传快照：{Path(source).name}", 0)
-            target = Path(temporary) / relative
-            copy_if_ready_and_updated(source, target)
-            prepared.append((target, relative))
+    def send(prepared):
         writer = _SignalWriter(_LogSignal(context))
-        with capture_thread_output(writer), observe_uploads(context, len(prepared)):
-            result = upload_quick_files([], payload["name"], payload["parent_folder"],
+        with capture_thread_output(writer):
+            return upload_quick_files(payload["sources"], payload["name"], payload["parent_folder"],
                 prepared_plan=prepared, batch=(date.fromisoformat(payload["batch_date"]), payload["batch_slot"]),
-                cancelled=context.is_canceled)
+                context=context, workers=upload_workers(payload))
+
+    context.check_canceled()
+    local_sources, _links, _direct = split_quick_sources(payload["sources"])
+    if not local_sources:
+        result = send([])
+    else:
+        context.report("准备简易上传文件快照", 0)
+        sources = collect_upload_files(local_sources)
+        # Only local files need scratch space. Keep it outside the source tree.
+        work_dir = upload_work_directory(Path(sources[0][0]).parent.parent)
+        require_snapshot_space(work_dir, [source for source, _relative in sources])
+        data_directory(work_dir.parent).ensure()
+        with data_io.TemporaryDirectory(prefix="quick-", dir=str(work_dir.parent)) as temporary:
+            prepared = []
+            for source, relative in sources:
+                context.check_canceled()
+                context.report(f"准备上传快照：{Path(source).name}", 0)
+                target = Path(temporary) / relative
+                copy_if_ready_and_updated(source, target)
+                prepared.append((target, relative))
+            result = send(prepared)
     if result["failures"] and not context.is_canceled():
-        raise BackgroundTaskResultError(f"简易上传失败 {len(result['failures'])} 个，请重新选择未成功文件上传。", result)
+        raise BackgroundTaskResultError(
+            f"简易上传有 {len(result['failures'])} 条异常：\n" + "\n".join(result["failures"][:8]), result)
     return result

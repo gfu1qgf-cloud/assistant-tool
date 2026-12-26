@@ -13,7 +13,7 @@ class PropertySection(QtWidgets.QWidget):
         layout.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop)
         self.header = QtWidgets.QWidget(self)
         self.header.setObjectName('property_section_header')
-        self.header.setStyleSheet('QWidget#property_section_header {border:1px solid palette(mid); border-radius:4px; background:palette(button);}')
+        self.header.setAttribute(QtCore.Qt.WidgetAttribute.WA_StyledBackground)
         self.header_layout = QtWidgets.QHBoxLayout(self.header)
         self.header_layout.setContentsMargins(0, 0, 6, 0)
         self.header_layout.setSpacing(6)
@@ -24,7 +24,11 @@ class PropertySection(QtWidgets.QWidget):
         self.toggle.setCheckable(True)
         self.toggle.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.toggle.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
-        self.toggle.setStyleSheet('QToolButton {text-align:left; padding:7px; border:none; background:transparent;}')
+        self.toggle.setObjectName('property_section_toggle')
+        self.toggle.setStyleSheet(
+            'QToolButton { text-align:left; padding:6px 8px; border:none; background:transparent; }'
+            'QToolButton:checked { font-weight:600; }'
+            'QToolButton:focus { border:1px solid palette(highlight); border-radius:4px; }')
         self.toggle.toggled.connect(self._expanded)
         self.header_layout.addWidget(self.toggle, 1)
         layout.addWidget(self.header)

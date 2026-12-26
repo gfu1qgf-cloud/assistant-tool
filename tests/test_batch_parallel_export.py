@@ -15,19 +15,13 @@ from app_plugins.builtin.batch_text_video.engine import Cancelled
 from app_plugins.builtin.batch_text_video.layers import normalize_layers
 from app_plugins.builtin.batch_text_video.store import Store, fresh_state
 from app_plugins.builtin.batch_text_video.export_pipeline import pipeline_workers
-from model.MediaEncoding import normalize_export_settings, video_encoding_args, resolve_video_encoder, hardware_error
+from model.MediaEncoding import (batch_encoder_session, hardware_error, normalize_export_settings,
+                                 resolve_video_encoder, video_encoding_args)
 from model.MediaCacheLeases import media_cache_lease, media_cache_in_use
 
 
 class ParallelExportTests(unittest.TestCase):
     def setUp(self):
-        # These fake encoders exercise ordering/replay, not machine pressure.
-        # Low-memory admission/cancellation has its own controlled test suite.
-        from app_plugins.builtin.batch_text_video import memory_pressure as memory
-        counter=patch.object(memory,'read_status',return_value=dict(
-            total_physical=512*memory.GIB,free_physical=512*memory.GIB,
-            total_commit=1024*memory.GIB,free_commit=512*memory.GIB))
-        counter.start();self.addCleanup(counter.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -304,9 +298,9 @@ class ParallelExportTests(unittest.TestCase):
 
 
 class EncodingPolicyTests(unittest.TestCase):
-    def test_defaults_preserve_cpu_quality_and_explicit_limits(self):
+    def test_defaults_preserve_auto_quality_and_explicit_limits(self):
         settings={};normalize_export_settings(settings)
-        self.assertEqual(settings,dict(video_encoder='cpu',encoder_fallback=True,export_workers=1,export_quality='high'))
+        self.assertEqual(settings,dict(video_encoder='auto',encoder_fallback=True,export_workers=1,export_quality='high'))
         self.assertEqual(video_encoding_args('cpu'),['-c:v','libx264','-preset','veryfast','-crf','20'])
         self.assertIn('25',video_encoding_args('cpu',preview=True))
         self.assertIn('19',video_encoding_args('nvenc'))
@@ -430,6 +424,91 @@ class EncodingPolicyTests(unittest.TestCase):
                 probe_qsv(str(executable),cancel)
             process.kill.assert_called_once()
             process.communicate.assert_called_once_with(timeout=10)
+
+
+class EncoderSessionTests(unittest.TestCase):
+    def test_batch_reuses_probe_and_fallback_on_preparation_thread_and_stops_at_batch_boundary(self):
+        from contextlib import contextmanager
+        from app_plugins.builtin.batch_text_video.export_preparation import PreparationWorker
+
+        events = []
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory)/'ffmpeg.exe'
+            binary.touch()
+            with patch('model.MediaEncoding.probe_nvenc', return_value=(False, 'Required NVENC API version')) as nvenc, \
+                 patch('model.MediaEncoding.probe_qsv', return_value=(True, '')) as qsv:
+                @contextmanager
+                def prepare(job, state, directory, cancel, progress, report):
+                    yield resolve_video_encoder(binary, state, cancel, report)
+
+                for count in (1, 2):
+                    with batch_encoder_session(), PreparationWorker(
+                            prepare, directory, lambda *_: None, events.append, None, None) as worker:
+                        for index in range(3):
+                            worker.start(index, {'id': str(index)}, {'video_encoder': 'auto'}, threading.Event())
+                            entry = worker.result()
+                            self.assertEqual(entry['prepared'], 'qsv')
+                            worker.cleanup(entry)
+                    self.assertEqual(nvenc.call_count, count)
+                    self.assertEqual(qsv.call_count, count)
+                    self.assertEqual(sum('本次改用' in message for message in events), count)
+
+    def test_batch_keeps_policies_and_binaries_distinct_and_honors_cancel(self):
+        with tempfile.TemporaryDirectory() as directory, batch_encoder_session():
+            one, two = (Path(directory)/name for name in ('first.exe', 'second.exe'))
+            one.touch()
+            two.touch()
+            token = threading.Event()
+            with patch('model.MediaEncoding.probe_nvenc', return_value=(False, 'unavailable')) as probe:
+                options = {'video_encoder': 'nvenc'}
+                self.assertEqual(resolve_video_encoder(one, options), 'cpu')
+                for _ in range(2):
+                    with self.assertRaisesRegex(RuntimeError, 'unavailable'):
+                        resolve_video_encoder(one, dict(options, encoder_fallback=False))
+                self.assertEqual(resolve_video_encoder(two, options), 'cpu')
+                self.assertEqual(probe.call_count, 3)
+                token.set()
+                with self.assertRaises(InterruptedError):
+                    resolve_video_encoder(two, options, token)
+                self.assertEqual(probe.call_count, 3)
+
+
+    def test_hybrid_probes_both_once_and_respects_fallback(self):
+        from model.MediaEncoding import resolve_video_encoders
+
+        with tempfile.TemporaryDirectory() as directory, batch_encoder_session():
+            binary = Path(directory)/'ffmpeg.exe'
+            binary.touch()
+            options = {'video_encoder': 'hybrid'}
+            messages = []
+            with patch('model.MediaEncoding.probe_nvenc', return_value=(True, '')) as nvidia, \
+                 patch('model.MediaEncoding.probe_qsv', return_value=(True, '')) as intel:
+                for _ in range(3):
+                    self.assertEqual(resolve_video_encoders(binary, options, report=messages.append), ('nvenc', 'qsv'))
+                self.assertEqual(nvidia.call_count, 1)
+                self.assertEqual(intel.call_count, 1)
+                self.assertEqual(len(messages), 1)
+            with batch_encoder_session(), \
+                 patch('model.MediaEncoding.probe_nvenc', return_value=(True, '')), \
+                 patch('model.MediaEncoding.probe_qsv', return_value=(False, 'no device')):
+                self.assertEqual(resolve_video_encoders(binary, options), ('nvenc',))
+                with self.assertRaisesRegex(RuntimeError, 'no device'):
+                    resolve_video_encoders(binary, dict(options, encoder_fallback=False))
+
+    def test_hybrid_selection_reuses_available_encoder_and_releases_on_error(self):
+        from model.MediaEncoding import encoder_slot
+
+        pairs = ('nvenc', 'qsv')
+        with encoder_slot(pairs) as first:
+            self.assertEqual(first, 'nvenc')
+            with self.assertRaisesRegex(RuntimeError, 'test'):
+                with encoder_slot(pairs) as second:
+                    self.assertEqual(second, 'qsv')
+                    raise RuntimeError('test')
+            with encoder_slot(pairs) as second:
+                self.assertEqual(second, 'qsv')
+        with encoder_slot(pairs) as next_encoder:
+            self.assertEqual(next_encoder, 'nvenc')
 
 
 if __name__=='__main__':unittest.main()

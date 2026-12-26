@@ -2,6 +2,8 @@
 /config.json
 /config[0-9]*.json
 /storage_bootstrap.json
+/storage_profiles.json
+/.storage_profiles.lock
 /AssistantToolData/
 /.AssistantToolData-migration-*/
 .~lock.*#
@@ -28,6 +30,7 @@
 /DeliveryTodos.sqlite3*
 /VideoUploadHistory.json
 /DailyQuantityStats.json
+/DailyQuantityStats.sqlite3*
 /DailyLinkArchive.json
 /DailyLinkArchive.json.bak
 /VideoUploadHistoryArchives/
@@ -46,6 +49,7 @@
 
 # Standard FFmpeg runtime is downloaded and checksum-verified at build time.
 /runtime/ffmpeg/
+/runtime/av-source-eval/
 /CookingAssistant/
 /AIModelClient/
 /DailyQuantityCategories.json
@@ -53,6 +57,7 @@
 /config/
 /本地分发/
 /TaskReferenceDownloadState.json
+/TaskColorMarks.json
 /人脸数据库/
 /logs/
 
@@ -81,6 +86,7 @@ Thumbs.db
 /dist/
 /dist_final/
 /test-results/
+/PYUI/lex_assets/vendor/
 /*.spec
 
 # Pinned third-party player binaries are fetched by packaging/fetch_mpv.py

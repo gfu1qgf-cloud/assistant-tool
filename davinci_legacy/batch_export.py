@@ -797,7 +797,8 @@ def execute_export(project, timeline, settings, ui=None):
             {
                 "SelectAllFrames": False,
                 "MarkIn": start,
-                "MarkOut": end,
+                # TimelineItem.GetEnd() is exclusive. Resolve's render range is inclusive.
+                "MarkOut": end - 1,
                 "TargetDir": output_dir,
                 "CustomName": custom_name,
             }

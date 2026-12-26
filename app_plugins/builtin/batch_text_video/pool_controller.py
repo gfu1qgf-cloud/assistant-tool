@@ -29,13 +29,6 @@ class PoolController(CustomPoolController, MattingController):
         self.resources.addTab(music_page, "音乐")
         self.video_pool.setAcceptDrops(True)
         self.video_pool.filesDropped.connect(lambda paths: self.add_files(paths, background=True))
-        self.new_pool_button = QtWidgets.QToolButton()
-        self.new_pool_button.setText("＋")
-        self.new_pool_button.setToolTip("新建资源池")
-        self.new_pool_button.setAccessibleName("新建资源池")
-        self.new_pool_button.clicked.connect(self.new_resource_pool)
-        from .pool_order_ui import install
-        install(self)
         for page, key in ((self.video_pool, "backgrounds"), (self.copy_pool, "copy_pool"),
                           (self.image_pool, "image_pool"), (music_page, "music")):
             page.setProperty("resource_key", key)
@@ -47,6 +40,7 @@ class PoolController(CustomPoolController, MattingController):
         self.image_pool.setIconSize(QtCore.QSize(48, 48))
         self.copy_pool.currentCellChanged.connect(self.select_copy)
         self.video_pool.currentCellChanged.connect(self.select_video)
+        self.video_pool.itemDoubleClicked.connect(self.open_background_file)
         for table, key in ((self.video_pool, "backgrounds"), (self.copy_pool, "copy_pool"),
                            (self.image_pool, "image_pool"), (self.music, "music"), (self.jobs, "jobs")):
             if key != 'jobs':
@@ -92,6 +86,13 @@ class PoolController(CustomPoolController, MattingController):
             if shortcut:
                 action.setShortcut(shortcut)
         resources.addSeparator()
+        use_menu = resources.addMenu('使用当前池素材')
+
+        def rebuild_use_menu():
+            use_menu.clear()
+            self.add_pool_use_actions(use_menu, self.visible_pool_key())
+
+        use_menu.aboutToShow.connect(rebuild_use_menu)
         order_menu = resources.addMenu("当前池使用顺序")
         from .pool_order_ui import add_actions as order_actions
         def rebuild_order_menu():
@@ -306,8 +307,22 @@ class PoolController(CustomPoolController, MattingController):
         self.update_preview()
         self.refresh_editor_baseline()
 
+    def open_background_file(self, item):
+        path = item.data(QtCore.Qt.ItemDataRole.UserRole)
+        try:
+            target = Path(path) if path else None
+            if target is None or not target.is_file():
+                self.status.setText("原文件已移动或不存在：" + (path or ""))
+                return
+            if QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(target.resolve()))):
+                return
+        except (OSError, RuntimeError, ValueError) as error:
+            self._log("打开背景素材失败：" + str(error))
+        self.status.setText("无法打开背景素材：" + path)
+
     def clear_editor(self):
         self.preview.composite_planes = []
+        self.preview.set_drag_frame(None)
         self.invalidate_playback()
         self._loading = True
         self.title.clear()
@@ -426,13 +441,18 @@ class PoolController(CustomPoolController, MattingController):
         self.refresh_tables()
 
     def compose_queue(self):
-        if self.is_batch_busy() or not self.persist():
+        if self.is_batch_busy():
+            return False
+        if (self.edit_timer.isActive() or self.render_settings_timer.isActive()) and not self.persist_editor():
             return False
         key = self.active_resource() or ""
         video_pool = get_pool(self.state, key[5:]) if key.startswith("pool:") else None
         selected_pool = video_pool["id"] if video_pool and video_pool["kind"] in {"video", "image", "visual"} else ""
-        selected_videos = ([item["path"] for item in video_pool["items"] if item["id"] in self.table_for(key).identifiers()]
-                           if selected_pool else self.video_pool.identifiers())
+        if selected_pool:
+            selected_items = set(self.table_for(key).identifiers())
+            selected_videos = [item['path'] for item in video_pool['items'] if item['id'] in selected_items]
+        else:
+            selected_videos = self.video_pool.identifiers()
         dialog = PairingDialog(self.state["copy_pool"], self.state["backgrounds"],
                                self.copy_pool.identifiers(), selected_videos, self,
                                state=self.state, selected_pool=selected_pool,
@@ -449,13 +469,14 @@ class PoolController(CustomPoolController, MattingController):
             self.controls["music_enabled"].setChecked(dialog.music_enabled.isChecked())
             if any(pair.get("voice_path") or (pair.get("copy") or {}).get("voice_path") for pair in dialog.pairs):
                 self.controls["use_voice"].setChecked(True)
-            if not self.persist():
+            if not self.persist_editor(stage_queue=True):
                 return False
-            self.refresh_tables()
-            self.open_global_queue()
+            self.refresh_queue_tables()
+            self.open_global_queue(refreshed=True)
             self._active_resource_key = 'jobs'
             if self.jobs.rowCount():
-                self.jobs.setCurrentCell(0, 0)
+                with QtCore.QSignalBlocker(self.jobs):
+                    self.jobs.setCurrentCell(0, 0)
                 self._selection_changed(0)
             self.status.setText(f"队列新增{added}个、更新{updated}个；重复搭配自动复用。可核对后批量生成。")
             return True
@@ -607,20 +628,14 @@ class PoolController(CustomPoolController, MattingController):
         host_rendering = self.state['active_profile'] in self._host_plans
         if self.is_batch_busy() and not host_rendering:
             return
-        if not self.save_render_settings():
-            return
         self.preview.cancel_drag()
-        if not host_rendering and not self.persist():
-            from .export_results_ui import show_action_error
-            show_action_error(self,'未切换项目',self.status.text())
-            return
         try:
-            # The running profile is already saved and its controls are locked.
-            # Use its latest committed state so switching does not overwrite a
-            # progress commit made by the background worker.
-            state = self.store.load() if host_rendering else self.state
-            self.state = self.store.select_profile(state, identifier)
-            self.apply_profile_widgets()
+            if not self.persist_editor(switch_to=identifier, stage_queue=identifier not in self._host_plans,
+                                       preserve_project=host_rendering):
+                from .export_results_ui import show_action_error
+                show_action_error(self, '未切换项目', self.status.text())
+                return
+            self.apply_profile_widgets(synchronize=False)
             self._set_work_controls(self.is_batch_busy())
             values = self._render_progress.get(identifier, {})
             self.progress_bar.setValue(int(sum(values.values()) / len(values)) if values else 0)
@@ -700,11 +715,10 @@ class PoolController(CustomPoolController, MattingController):
             from .export_results_ui import show_action_error
             show_action_error(self,'未删除项目',error)
 
-    def apply_profile_widgets(self):
+    def apply_profile_widgets(self, *, synchronize=True):
         self._batch_after_preview = None
         self.invalidate_playback()
         self.edit_timer.stop()
-        self.geometry_preview_timer.stop()
         self._loading = True
         self.preview.cancel_drag()
         self.current_id = self.current_copy_id = self.preview_video = ""
@@ -729,6 +743,9 @@ class PoolController(CustomPoolController, MattingController):
         self.layer_panel.set_background(settings)
         self.layer_panel.units.setCurrentIndex(max(0, self.layer_panel.units.findData(settings["geometry_units"])))
         self.layer_panel.set_layers(settings["layers"])
+        if hasattr(self, "audio_inspector"):
+            self.audio_inspector.set_track_fx_values(settings.get("audio_track_fx"))
+            self.audio_inspector.set_extra_tracks_values(settings.get("extra_audio_tracks"))
         self.tint_preset.setCurrentIndex(0)
         for table in (self.jobs,self.music,self.video_pool,self.copy_pool,self.image_pool):
             table.clearSelection()
@@ -737,7 +754,7 @@ class PoolController(CustomPoolController, MattingController):
         self.clear_editor()
         from .canvas_ui import refresh_summary
         refresh_summary(self)
-        self.refresh_tables()
+        self.refresh_tables(synchronize=synchronize)
         self.tabs.setCurrentWidget(self.resources)
         self.apply_profile_title()
         self.status.setText("已切换配置；资源池、队列和轮换进度均相互独立。")

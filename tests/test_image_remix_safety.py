@@ -21,13 +21,19 @@ from test_image_remix import FakeClient, png, spec
 BLOCK = {'code': 'moderation_blocked', 'type': 'image_generation_user_error',
          'message': 'Rejected by the safety system; violence.',
          'moderation_details': {'stage': 'input'}}
+FAILED_PROMPT = '耶稣在十字架上，近景突出伤口细节，远处是山丘。'
+REVISED_PROMPT = '耶稣在十字架上，远处是山丘。'
 
 
-def reply(index, prompt=None):
+def reply(index, prompt=None, *, fragments=None):
+    variant = {'index': index + 1}
+    if prompt is not None:
+        variant['prompt'] = prompt
+    else:
+        variant['remove'] = ['近景突出伤口细节，'] if fragments is None else fragments
     return {'id': 'resp_safe', 'status': 'completed', 'usage': {'total_tokens': 100},
             'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps({
-                'variants': [{'index': index + 1, 'prompt': prompt if prompt is not None else
-                    f'安全主题{index + 1}：衣着完整的人物在宁静花园中祈祷，画面表达关怀与希望，无血腥的温和场景。'}]}, ensure_ascii=False)}]}]}
+                'variants': [variant]}, ensure_ascii=False)}]}]}
 
 
 class SafetyClient(FakeClient):
@@ -67,6 +73,7 @@ class SafetyTests(unittest.TestCase):
         self.client = SafetyClient(); self.shared = Service(self.store, self.client)
 
     def create(self, **values):
+        values.setdefault('prompt', FAILED_PROMPT)
         return self.store.create(spec(self.root, auto_safety_repair=True, **values), 'original-key')
 
     def reload(self, job): return self.store.get(job['id'])
@@ -92,14 +99,14 @@ class SafetyTests(unittest.TestCase):
         self.shared.advance(job)
         return self.reload(job)
 
-    def finish_text(self, job, *, bad_index=None, unchanged=False):
+    def finish_text(self, job, *, bad_index=None, fragments=None):
         batch = job['safety_repair']['planning']['batches'][-1]
         cloud = self.client.clouds[batch['batch_id']]
         cloud.update(status='completed', output_file_id='file-safety')
         rows = []
         for chunk in job['safety_repair']['planning']['chunks']:
             index = chunk['indices'][0]
-            body = reply(index, job['items'][index]['safety_repair']['original_prompt'] if unchanged else None)
+            body = reply(index, fragments=fragments)
             if index == bad_index:
                 body['output'][0]['content'] = [{'type': 'refusal', 'refusal': 'No safe alternative'}]
             rows.append({'custom_id': batch['token'] + ':' + chunk['id'], 'response': {'status_code': 200, 'body': body}})
@@ -131,9 +138,13 @@ class SafetyTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         body = rows[0]['body']; content = json.loads(body['input'][1]['content'][0]['text'])
         self.assertEqual(content['requested_variants'][0]['moderation_error']['code'], 'moderation_blocked')
-        self.assertIn('实质性修改', body['input'][0]['content'])
+        self.assertEqual(content['requested_variants'][0]['failed_prompt'], FAILED_PROMPT)
+        self.assertIn('保留其余原文及原有顺序', body['input'][0]['content'])
         self.assertIn('不能仅改同义词', body['input'][0]['content'])
         self.assertIn('安全要求优先', body['input'][0]['content'])
+        variant = body['text']['format']['schema']['properties']['variants']['items']
+        self.assertEqual(variant['required'], ['index', 'remove'])
+        self.assertNotIn('prompt', variant['properties'])
         self.assertFalse(self.client.rewrites)
 
     def test_accepted_revision_automatically_generates_only_failed_items(self):
@@ -144,7 +155,8 @@ class SafetyTests(unittest.TestCase):
         self.assertEqual(len(job['attempts'][-1]['item_ids']), 2)
         for item in job['items'][1:]:
             self.assertEqual(item['safety_repair']['state'], 'done')
-            self.assertIn('安全主题', item['prompt']); self.assertTrue(item['failure_history'])
+            self.assertEqual(item['prompt'].splitlines()[-1], REVISED_PROMPT)
+            self.assertTrue(item['failure_history'])
         job = self.finish_images(job, blocked=())
         self.assertEqual(job['status'], 'done')
         self.assertEqual(len(self.client.creates), 3)
@@ -165,10 +177,11 @@ class SafetyTests(unittest.TestCase):
         self.assertEqual(job['items'][1]['safety_repair']['state'], 'failed')
         self.assertEqual(job['items'][1]['status'], 'failed')
 
-    def test_unchanged_prompts_are_not_billed_for_regeneration(self):
-        job = self.finish_text(self.start_text(self.blocked_job()), unchanged=True)
+    def test_empty_deletion_list_finishes_without_regeneration(self):
+        job = self.finish_text(self.start_text(self.blocked_job()), fragments=[])
         self.assertEqual(len(self.client.creates), 2)
         self.assertEqual(job['status'], 'partial'); self.assertEqual(job['safety_repair']['state'], 'failed')
+        self.assertIn('已自动结束此项', job['items'][1]['safety_repair']['error'])
 
     def test_reading_results_again_does_not_duplicate_text_or_images(self):
         job = self.start_text(self.blocked_job())
@@ -259,6 +272,25 @@ class SafetyTests(unittest.TestCase):
         self.client.text_reply = {'status': 'completed', 'output': [{'type': 'message', 'content': [{'type': 'refusal'}]}]}
         job = direct.advance(self.reload(job)); self.assertEqual(job['status'], 'failed')
         self.assertEqual(len(self.client.calls), 1); self.assertEqual(len(self.client.rewrites), 1)
+
+    def test_instant_repair_with_added_clothing_does_not_submit_image(self):
+        job = self.create(mode='instant', count=1)
+        direct = InstantService(self.store, self.client, self.shared)
+        self.client.image_error = APIError('moderation', definite=True, details=BLOCK)
+        job = direct.advance(job)
+        self.client.image_error = None
+        self.client.text_reply = reply(0, '耶稣穿着长袍在十字架上，远处是山丘。')
+        job = direct.advance(self.reload(job))
+        self.assertEqual(job['status'], 'failed')
+        self.assertIn('只接受原文片段', job['items'][0]['safety_repair']['error'])
+        self.assertEqual(len(self.client.calls), 1)
+
+    def test_exact_fragments_are_removed_without_rewriting_existing_description(self):
+        original = '保留原有服饰，伤口细节，耶稣在十字架上，伤口细节，远处是山丘。'
+        self.assertEqual(safety_repair.remove_fragments(original, ['伤口细节，']),
+                         '保留原有服饰，耶稣在十字架上，远处是山丘。')
+        with self.assertRaisesRegex(ValueError, '与原文不匹配'):
+            safety_repair.remove_fragments(original, ['新加长袍'])
 
     def test_instant_saved_revision_receipt_replays_without_second_text_charge(self):
         job = self.create(mode='instant', count=1); direct = InstantService(self.store, self.client, self.shared)

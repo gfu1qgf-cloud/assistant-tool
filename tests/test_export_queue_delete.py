@@ -1,8 +1,9 @@
 import copy
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from qt_compat import QtCore, QtWidgets, QtTest
+from qt_test_support import mock_menu_exec
 from app_plugins.builtin.batch_text_video.queue_selection import remove_jobs
 from app_plugins.builtin.batch_text_video.store import fresh_state, ProfileStore
 from test_export_total_list import TotalListTests, job
@@ -118,7 +119,8 @@ class DeleteUiTests(TotalListTests):
 
     def test_context_menu_has_enabled_delete_and_compact_controls_fit(self):
         self.flat.table.setCurrentCell(0,0);self.app.processEvents()
-        with patch.object(QtWidgets.QMenu,'exec') as show:
+        show = Mock()
+        with mock_menu_exec(lambda *_args: show()):
             self.flat.menu(self.flat.table.visualItemRect(self.flat.table.item(0,0)).center())
             show.assert_called_once()
         menus=self.flat.findChildren(QtWidgets.QMenu)

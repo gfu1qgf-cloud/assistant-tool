@@ -74,6 +74,67 @@ class ChromeProfileGroupTests(unittest.TestCase):
                 "工作组",
             )
 
+    def test_previous_and_next_share_the_saved_cursor_across_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            first = self.create_dialog(config_path)
+            self.addCleanup(first.deleteLater)
+            first.profile_groups = [{
+                "id": "group-a", "name": "测试组",
+                "profile_directories": ["Profile 1", "Profile 2", "Profile 3"],
+            }]
+            first.selected_group_id = "group-a"
+            first.launch_profile = MagicMock(return_value=(True, None))
+            first.start_group_iterator()
+            self.assertEqual(first.launch_next_profile()["directory"], "Profile 2")
+
+            restored = self.create_dialog(config_path)
+            self.addCleanup(restored.deleteLater)
+            restored.launch_profile = MagicMock(return_value=(True, None))
+            restored.chrome_list_widget.clearSelection()
+            restored.chrome_list_widget.item(2).setSelected(True)
+            restored.previous_iterator_btn.click()
+            self.assertEqual(restored.launch_profile.call_args.args[0]["directory"], "Profile 1")
+            restored.next_iterator_btn.click()
+            self.assertEqual(restored.launch_profile.call_args.args[0]["directory"], "Profile 2")
+            self.assertEqual(restored.active_iterator_group_id, "group-a")
+            self.assertEqual(restored.launch_previous_profile()["directory"], "Profile 1")
+            self.assertEqual(restored.launch_previous_profile()["directory"], "Profile 3")
+
+    def test_previous_skips_reverse_and_failed_launch_preserves_cursor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dialog = self.create_dialog(Path(directory) / "config.json")
+            self.addCleanup(dialog.deleteLater)
+            dialog.iterator_profile_directories = ["Profile 1", "Profile 2", "Profile 3"]
+            dialog.next_profile_index = 0
+            dialog._last_iterator_directory = "Profile 3"
+            dialog.profile_availability = MagicMock()
+            dialog.profile_availability.disabled.return_value = {"Profile 2"}
+            dialog.launch_profile = MagicMock(return_value=(False, "test failure"))
+            with patch("PYUI.chrome_runner_pyui.QMessageBox.critical"):
+                self.assertIsNone(dialog.launch_previous_profile())
+            self.assertEqual(dialog.launch_profile.call_args.args[0]["directory"], "Profile 1")
+            dialog.profile_availability.disabled.assert_called_once_with()
+            self.assertEqual(dialog.next_profile_index, 0)
+            self.assertEqual(dialog._last_iterator_directory, "Profile 3")
+            dialog.launch_profile.return_value = (True, None)
+            self.assertEqual(dialog.launch_previous_profile()["directory"], "Profile 1")
+            self.assertEqual(dialog.launch_next_profile()["directory"], "Profile 3")
+            dialog.launch_profile.reset_mock()
+            dialog.profile_availability.disabled.return_value = {"Profile 1", "Profile 2"}
+            self.assertIsNone(dialog.launch_previous_profile())
+            dialog.launch_profile.assert_not_called()
+
+    def test_previous_without_saved_last_uses_position_before_next(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dialog = self.create_dialog(Path(directory) / "config.json")
+            self.addCleanup(dialog.deleteLater)
+            dialog.iterator_profile_directories = ["Profile 1", "Profile 2"]
+            dialog.launch_profile = MagicMock(return_value=(True, None))
+            self.assertEqual(dialog.launch_previous_profile()["directory"], "Profile 2")
+            dialog.reset_iterator()
+            self.assertEqual(dialog.launch_next_profile()["directory"], "Profile 1")
+
     def test_manual_iterator_clears_group_source_without_deleting_group(self):
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "config.json"

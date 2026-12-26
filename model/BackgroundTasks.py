@@ -19,8 +19,45 @@ from model.SensitiveData import redact_sensitive_text
 from model.BackgroundTaskSettings import MAX_PARALLEL
 
 
-ACTIVE = {"queued", "running", "canceling"}
+ACTIVE = {"queued", "paused", "running", "canceling"}
 TERMINAL = {"succeeded", "failed", "canceled", "interrupted"}
+
+
+def _migrate_history_v1(conn):
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS background_tasks (
+            id TEXT PRIMARY KEY,
+            owner TEXT NOT NULL,
+            title TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            execution TEXT NOT NULL,
+            status TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            percent INTEGER,
+            created_at REAL NOT NULL,
+            started_at REAL,
+            finished_at REAL,
+            paths_json TEXT NOT NULL DEFAULT '[]',
+            checkpoint_json TEXT,
+            error TEXT NOT NULL DEFAULT '',
+            traceback TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_background_tasks_created_at ON background_tasks(created_at)"
+    )
+
+
+def _migrate_history_v2(conn):
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS background_tasks_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    )
+
+
+def _is_sqlite_path(path):
+    return path is not None and Path(path).suffix.lower() in {".sqlite3", ".sqlite", ".db"}
 
 
 class BackgroundTaskCanceled(Exception):
@@ -76,12 +113,25 @@ class TaskCancellationToken:
 
 
 class TaskRunContext:
-    def __init__(self, canceled, report, log, item_report=None, item_stage=None):
+    def __init__(self, canceled, report, log, item_report=None, item_stage=None,
+                 *, checkpoint=None, save_checkpoint=None):
         self._canceled = canceled
         self._report = report
         self._log = log
         self._item_report = item_report
         self._item_stage = item_stage
+        self._checkpoint = copy.deepcopy(checkpoint)
+        self._save_checkpoint = save_checkpoint
+
+    @property
+    def checkpoint(self):
+        return copy.deepcopy(self._checkpoint)
+
+    def save_checkpoint(self, data):
+        snapshot = copy.deepcopy(data)
+        self._checkpoint = snapshot
+        if self._save_checkpoint is not None:
+            self._save_checkpoint(snapshot)
 
     def is_canceled(self):
         return self._canceled.is_set()
@@ -172,15 +222,17 @@ class _TaskWorker(QtCore.QThread):
     progress = QtCore.pyqtSignal(str, str, object)
     itemProgress = QtCore.pyqtSignal(str, str, int)
     itemStage = QtCore.pyqtSignal(str, str, str)
+    checkpointSaved = QtCore.pyqtSignal(str, object)
     outcome = QtCore.pyqtSignal(str, object)
     message = QtCore.pyqtSignal(str, str)
 
-    def __init__(self, task_id, runner, payload, canceled, parent):
+    def __init__(self, task_id, runner, payload, canceled, parent, *, checkpoint=None):
         super().__init__(parent)
         self.task_id = task_id
         self.runner = runner
         self.payload = payload
         self.canceled = canceled
+        self.checkpoint = checkpoint
 
     def run(self):
         context = TaskRunContext(
@@ -189,22 +241,27 @@ class _TaskWorker(QtCore.QThread):
             lambda text: self.message.emit(self.task_id, text),
             lambda identifier, percent: self.itemProgress.emit(self.task_id, identifier, percent),
             lambda identifier, stage: self.itemStage.emit(self.task_id, identifier, stage),
+            checkpoint=self.checkpoint,
+            save_checkpoint=lambda data: self.checkpointSaved.emit(self.task_id, data),
         )
         try:
             context.check_canceled()
             result = _normalize_result(self.runner(self.payload, context))
-            outcome = {"status": "canceled" if context.is_canceled() else "succeeded", "result": result}
+            outcome = {"status": "canceled" if context.is_canceled() else "succeeded", "result": result,
+                       "checkpoint": context.checkpoint}
         except BackgroundTaskCanceled:
-            outcome = {"status": "canceled", "error": "操作已取消。"}
+            outcome = {"status": "canceled", "error": "操作已取消。", "checkpoint": context.checkpoint}
         except BackgroundTaskResultError as error:
             outcome = {"status": "canceled" if context.is_canceled() else "failed", "result": error.result,
                        "error": redact_sensitive_text(str(error)),
-                       "traceback": redact_sensitive_text(traceback.format_exc())}
+                       "traceback": redact_sensitive_text(traceback.format_exc()),
+                       "checkpoint": context.checkpoint}
         except Exception as error:
             outcome = {
                 "status": "canceled" if context.is_canceled() else "failed",
                 "error": redact_sensitive_text(f"{type(error).__name__}: {error}"),
                 "traceback": redact_sensitive_text(traceback.format_exc()),
+                "checkpoint": context.checkpoint,
             }
         self.outcome.emit(self.task_id, outcome)
 
@@ -214,13 +271,24 @@ class BackgroundTaskManager(QtCore.QObject):
     idle = QtCore.pyqtSignal()
 
     def __init__(self, parent=None, history_path=None, logger=None, max_parallel=3,
-                 kind_limits=None):
+                 kind_limits=None, legacy_json_path=None):
         super().__init__(parent)
         self.max_parallel = max(1, min(MAX_PARALLEL, int(max_parallel)))
         self.kind_limits = {"network": 2, "media": 2, "cpu": 1, "model": 1}
         self.kind_limits.update(kind_limits or {})
         self._logger = logger
         self._history_path = Path(history_path) if history_path else None
+        self._legacy_json_path = Path(legacy_json_path) if legacy_json_path else None
+        self._sqlite_store = None
+        if _is_sqlite_path(self._history_path):
+            from model.SqliteStore import Migration, SqliteStore
+            self._sqlite_store = SqliteStore(
+                self._history_path,
+                migrations=(
+                    Migration(1, "create_background_tasks", _migrate_history_v1),
+                    Migration(2, "create_background_tasks_meta", _migrate_history_v2),
+                ),
+            )
         self._records = {}
         self._specs = {}
         self._handles = {}
@@ -228,14 +296,21 @@ class BackgroundTaskManager(QtCore.QObject):
         self._outcomes = {}
         self._notifying = set()
         self._queue = []
+        self._queue_paused = False
         self._closing = False
         self._canceling_all = False
         self._temporary = data_io.TemporaryDirectory(prefix="lzx_background_")
         self.work_root = Path(self._temporary.name)
+        self._persist_lock = threading.Lock()
+        self._persist_write_lock = threading.Lock()
+        self._persist_generation = 0
+        self._pending_persist = None
+        self._persist_waiters = []
+        self._persist_thread = None
         self._persist_timer = QtCore.QTimer(self)
         self._persist_timer.setSingleShot(True)
         self._persist_timer.setInterval(500)
-        self._persist_timer.timeout.connect(self.flush_history)
+        self._persist_timer.timeout.connect(self._flush_history_async)
         self._load_history()
 
     def _assert_main_thread(self):
@@ -272,7 +347,8 @@ class BackgroundTaskManager(QtCore.QObject):
         return options
 
     def submit(self, *, owner, title, runner, payload=None, kind="cpu",
-               execution="parallel", resources=(), dedup_key="", retryable=False):
+               execution="parallel", resources=(), dedup_key="", retryable=False,
+               isolated=False, checkpoint=None):
         self._assert_main_thread()
         from model.AppDataStorage import application_storage
         storage = application_storage()
@@ -290,7 +366,8 @@ class BackgroundTaskManager(QtCore.QObject):
                 raise RuntimeError(str(error)) from error
         if execution not in {"parallel", "exclusive"}:
             raise ValueError("execution 必须为 parallel 或 exclusive。")
-        if not callable(runner) or not str(title).strip():
+        valid_runner = callable(runner) or (bool(isolated) and isinstance(runner, str) and ":" in runner)
+        if not valid_runner or not str(title).strip():
             raise ValueError("后台任务需要名称和运行函数。")
         for task_id, spec in self._specs.items():
             if dedup_key and spec["owner"] == owner and spec["dedup_key"] == dedup_key \
@@ -299,18 +376,23 @@ class BackgroundTaskManager(QtCore.QObject):
         # Never send live widgets/model/config objects as payload. The runner
         # receives an isolated copy of the submission-time inputs.
         self._reject_qobjects(payload)
+        if checkpoint is not None:
+            self._reject_qobjects(checkpoint)
         snapshot = copy.deepcopy(payload)
+        checkpoint_snapshot = copy.deepcopy(checkpoint)
         task_id = uuid4().hex
         spec = {"owner": str(owner), "title": str(title), "runner": runner,
                 "payload": snapshot, "kind": str(kind), "execution": execution,
                 "resources": frozenset(str(value) for value in resources if str(value)),
-                "dedup_key": str(dedup_key), "retryable": bool(retryable)}
+                "dedup_key": str(dedup_key), "retryable": bool(retryable),
+                "isolated": bool(isolated), "checkpoint": checkpoint_snapshot}
         self._specs[task_id] = spec
         self._records[task_id] = {
             "id": task_id, "owner": str(owner), "title": str(title),
             "kind": str(kind), "execution": execution, "status": "queued",
             "stage": "排队中", "percent": 0, "created_at": time.time(),
-            "finished_at": None, "paths": [], "error": "", "traceback": "",
+            "finished_at": None, "paths": [], "checkpoint": checkpoint_snapshot,
+            "error": "", "traceback": "",
         }
         handle = BackgroundTaskHandle(self, task_id)
         self._handles[task_id] = handle
@@ -353,12 +435,67 @@ class BackgroundTaskManager(QtCore.QObject):
         """Also wait for result callbacks that may submit follow-up work."""
         return not self.is_busy() and not self._notifying
 
+    def is_owner_settled(self, owner):
+        """Plugin-scoped drain check, without blocking on unrelated jobs."""
+        self._assert_main_thread()
+        return not any(self._records[key]["owner"] == owner
+                       for key in (*self._queue, *self._workers, *self._notifying))
+
     def completion_states(self):
         """Lightweight main-thread status view, without copied logs/payloads."""
         self._assert_main_thread()
         return {key: row['status'] for key, row in self._records.items() if not row.get('discarded')}
 
+    def active_progress(self):
+        """Lightweight display snapshot; never scans completed jobs or copies logs."""
+        self._assert_main_thread()
+        fields = ("id", "title", "status", "stage", "percent")
+        return tuple({field: self._records[key][field] for field in fields}
+                     for key in (*self._workers, *self._queue) if self._records[key]["status"] in ACTIVE)
+
+    def pause_queue(self):
+        self._assert_main_thread()
+        if not self._queue_paused:
+            self._queue_paused = True
+            self.changed.emit("")
+
+    def resume_queue(self):
+        self._assert_main_thread()
+        if self._queue_paused:
+            self._queue_paused = False
+            self.changed.emit("")
+            if not self._closing:
+                QtCore.QTimer.singleShot(0, self._dispatch)
+
+    def is_queue_paused(self):
+        return self._queue_paused
+
+    def pause(self, task_id):
+        self._assert_main_thread()
+        row = self._records.get(task_id)
+        if not row or row["status"] != "queued":
+            return False
+        row.update(status="paused", stage="已暂停")
+        self._touch(task_id)
+        return True
+
+    def resume(self, task_id):
+        self._assert_main_thread()
+        row = self._records.get(task_id)
+        if not row or row["status"] != "paused":
+            return False
+        row.update(status="queued", stage="排队中")
+        self._touch(task_id)
+        if not self._closing:
+            QtCore.QTimer.singleShot(0, self._dispatch)
+        return True
+
     def waiting_reason(self, task_id):
+        row = self._records.get(task_id)
+        if row and row["status"] == "paused":
+            return "任务已暂停"
+        if self._queue_paused:
+            return "任务队列已暂停，恢复队列后继续调度"
         spec = self._specs.get(task_id)
         if not spec:
             return "排队中"
@@ -380,11 +517,13 @@ class BackgroundTaskManager(QtCore.QObject):
 
     @QtCore.pyqtSlot()
     def _dispatch(self):
-        if self._canceling_all:
+        if self._canceling_all or self._queue_paused:
             return
         if any(self._specs[key]["execution"] == "exclusive" for key in self._workers):
             return
         for task_id in list(self._queue):
+            if self._records[task_id]["status"] == "paused":
+                continue
             if len(self._workers) >= self.max_parallel:
                 break
             spec = self._specs[task_id]
@@ -403,13 +542,25 @@ class BackgroundTaskManager(QtCore.QObject):
     def _start(self, task_id):
         spec = self._specs[task_id]
         self._queue.remove(task_id)
-        worker = _TaskWorker(task_id, spec["runner"], copy.deepcopy(spec["payload"]), threading.Event(), self)
+        checkpoint = copy.deepcopy(self._records[task_id].get("checkpoint"))
+        if spec.get("isolated"):
+            from model.ProcessTaskWorker import ProcessTaskWorker
+            worker = ProcessTaskWorker(
+                task_id, spec["runner"], copy.deepcopy(spec["payload"]),
+                threading.Event(), self, checkpoint=checkpoint,
+            )
+        else:
+            worker = _TaskWorker(
+                task_id, spec["runner"], copy.deepcopy(spec["payload"]),
+                threading.Event(), self, checkpoint=checkpoint,
+            )
         self._workers[task_id] = worker
         row = self._records[task_id]
         row.update(status="running", stage="正在启动", started_at=time.time(), percent=None)
         worker.progress.connect(self._on_progress)
         worker.itemProgress.connect(self._on_item_progress)
         worker.itemStage.connect(self._on_item_stage)
+        worker.checkpointSaved.connect(self._on_checkpoint)
         worker.outcome.connect(self._on_outcome)
         worker.message.connect(self._on_message)
         worker.finished.connect(self._on_finished)
@@ -438,6 +589,15 @@ class BackgroundTaskManager(QtCore.QObject):
             stage = redact_sensitive_text(stage)
             handle.item_stages[identifier] = stage
             handle.itemStage.emit(identifier, stage)
+
+    @QtCore.pyqtSlot(str, object)
+    def _on_checkpoint(self, task_id, data):
+        row = self._records.get(task_id)
+        if row is not None and row["status"] in ACTIVE:
+            row["checkpoint"] = copy.deepcopy(data)
+            if task_id in self._specs:
+                self._specs[task_id]["checkpoint"] = copy.deepcopy(data)
+            self._touch(task_id)
 
     @QtCore.pyqtSlot(str, object)
     def _on_outcome(self, task_id, outcome):
@@ -476,6 +636,9 @@ class BackgroundTaskManager(QtCore.QObject):
         row = self._records[task_id]
         row.update(status=outcome["status"], finished_at=time.time(),
                    error=outcome.get("error", ""), traceback=outcome.get("traceback", ""))
+        if "checkpoint" in outcome and outcome["checkpoint"] is not None:
+            row["checkpoint"] = copy.deepcopy(outcome["checkpoint"])
+            self._specs[task_id]["checkpoint"] = copy.deepcopy(outcome["checkpoint"])
         if isinstance(result, dict):
             row["paths"] = [str(path) for path in result.get("paths", [])]
         row["stage"] = {"succeeded": "已完成", "failed": "失败", "canceled": "已取消"}.get(row["status"], "结束")
@@ -503,13 +666,14 @@ class BackgroundTaskManager(QtCore.QObject):
         self.changed.emit(task_id)
         self._dispatch()
         if not self.is_busy():
-            self.flush_history()
+            self._persist_timer.stop()
+            self._flush_history_async()
             self.idle.emit()
 
     def cancel(self, task_id):
         self._assert_main_thread()
         row = self._records[task_id]
-        if row["status"] == "queued":
+        if row["status"] in {"queued", "paused"}:
             self._notifying.add(task_id)
             self._queue.remove(task_id)
             row.update(status="canceled", stage="已取消", error="操作已取消。", finished_at=time.time())
@@ -553,7 +717,10 @@ class BackgroundTaskManager(QtCore.QObject):
         spec = self._specs.get(task_id)
         if not spec or not spec["retryable"] or self._records[task_id]["status"] not in {"failed", "canceled"}:
             raise ValueError("这个任务不支持直接重试，请回到插件重新提交。")
-        return self.submit(**spec)
+        retry_spec = dict(spec)
+        if self._records[task_id].get("checkpoint") is not None:
+            retry_spec["checkpoint"] = copy.deepcopy(self._records[task_id]["checkpoint"])
+        return self.submit(**retry_spec)
 
     def can_retry(self, task_id):
         spec = self._specs.get(task_id)
@@ -601,35 +768,96 @@ class BackgroundTaskManager(QtCore.QObject):
         if self._history_path:
             self._persist_timer.start()
 
+    def _normalize_loaded_rows(self, rows):
+        cutoff = time.time() - 7 * 86400
+        for row in rows[-300:]:
+            if not isinstance(row, dict) or row.get("discarded") or not row.get("id") or float(row.get("finished_at") or row.get("created_at", 0)) < cutoff:
+                continue
+            if row.get("status") in ACTIVE:
+                row.update(status="interrupted", stage="上次程序退出时未完成，请回插件重新提交", finished_at=time.time())
+            if row.get("status") not in TERMINAL:
+                continue
+            defaults = {"owner": "unknown", "title": "后台任务", "kind": "cpu", "execution": "parallel",
+                        "stage": "已结束", "percent": 0, "paths": [], "checkpoint": None,
+                        "error": "", "traceback": "", "finished_at": None}
+            normalized = {**defaults, **row}
+            for key in ("id", "owner", "title", "kind", "execution", "stage", "error", "traceback"):
+                normalized[key] = str(normalized[key])
+            normalized["created_at"] = float(normalized["created_at"])
+            if normalized["finished_at"] is not None:
+                normalized["finished_at"] = float(normalized["finished_at"])
+            if normalized["percent"] is not None:
+                normalized["percent"] = max(0, min(100, int(normalized["percent"])))
+            if not isinstance(normalized["paths"], list):
+                raise ValueError("后台任务结果路径必须为列表")
+            normalized["paths"] = [str(path) for path in normalized["paths"]]
+            self._records[normalized["id"]] = normalized
+
+    def _mark_legacy_imported(self):
+        try:
+            with self._sqlite_store.transaction() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO background_tasks_meta (key, value) VALUES ('legacy_json_imported', '1')"
+                )
+        except Exception:
+            logging.getLogger("assistant_tool").exception("记录后台任务历史迁移标记失败")
+
+    def _load_history_from_sqlite(self):
+        try:
+            self._sqlite_store.ensure_migrated()
+            conn = self._sqlite_store.connect(write=False)
+            try:
+                db_rows = conn.execute(
+                    "SELECT * FROM background_tasks ORDER BY created_at ASC"
+                ).fetchall()
+                meta_row = conn.execute(
+                    "SELECT value FROM background_tasks_meta WHERE key = 'legacy_json_imported'"
+                ).fetchone()
+            finally:
+                conn.close()
+            legacy_imported = bool(meta_row and meta_row["value"] == "1")
+            if db_rows:
+                loaded = []
+                for db_row in db_rows:
+                    paths = json.loads(db_row["paths_json"] or "[]")
+                    checkpoint = json.loads(db_row["checkpoint_json"]) if db_row["checkpoint_json"] else None
+                    loaded.append({
+                        "id": db_row["id"], "owner": db_row["owner"], "title": db_row["title"],
+                        "kind": db_row["kind"], "execution": db_row["execution"], "status": db_row["status"],
+                        "stage": db_row["stage"], "percent": db_row["percent"],
+                        "created_at": db_row["created_at"], "started_at": db_row["started_at"],
+                        "finished_at": db_row["finished_at"], "paths": paths, "checkpoint": checkpoint,
+                        "error": db_row["error"], "traceback": db_row["traceback"],
+                    })
+                self._normalize_loaded_rows(loaded)
+                if not legacy_imported:
+                    self._mark_legacy_imported()
+                return
+            if legacy_imported:
+                return
+            legacy = self._legacy_json_path or self._history_path.with_suffix(".json")
+            if legacy and legacy.is_file():
+                rows = json.loads(data_file(legacy).read_text(encoding="utf-8"))
+                if isinstance(rows, list):
+                    self._normalize_loaded_rows(rows)
+                    if self._records:
+                        self.flush_history()
+                        return
+            self._mark_legacy_imported()
+        except Exception:
+            logging.getLogger("assistant_tool").exception("后台任务 SQLite 历史读取失败")
+
     def _load_history(self):
+        if self._sqlite_store is not None:
+            self._load_history_from_sqlite()
+            return
         if not self._history_path or not self._history_path.is_file():
             return
         try:
             rows = json.loads(data_file(self._history_path).read_text(encoding="utf-8"))
             if not isinstance(rows, list):
                 raise ValueError("任务记录必须为列表")
-            cutoff = time.time() - 7 * 86400
-            for row in rows[-300:]:
-                if not isinstance(row, dict) or row.get("discarded") or not row.get("id") or float(row.get("finished_at") or row.get("created_at", 0)) < cutoff:
-                    continue
-                if row.get("status") in ACTIVE:
-                    row.update(status="interrupted", stage="上次程序退出时未完成，请回插件重新提交", finished_at=time.time())
-                if row.get("status") not in TERMINAL:
-                    continue
-                defaults = {"owner": "unknown", "title": "后台任务", "kind": "cpu", "execution": "parallel",
-                            "stage": "已结束", "percent": 0, "paths": [], "error": "", "traceback": "", "finished_at": None}
-                normalized = {**defaults, **row}
-                for key in ("id", "owner", "title", "kind", "execution", "stage", "error", "traceback"):
-                    normalized[key] = str(normalized[key])
-                normalized["created_at"] = float(normalized["created_at"])
-                if normalized["finished_at"] is not None:
-                    normalized["finished_at"] = float(normalized["finished_at"])
-                if normalized["percent"] is not None:
-                    normalized["percent"] = max(0, min(100, int(normalized["percent"])))
-                if not isinstance(normalized["paths"], list):
-                    raise ValueError("后台任务结果路径必须为列表")
-                normalized["paths"] = [str(path) for path in normalized["paths"]]
-                self._records[normalized["id"]] = normalized
+            self._normalize_loaded_rows(rows)
         except (OSError, ValueError, TypeError):
             logging.getLogger("assistant_tool").exception("后台任务历史读取失败")
             backup = self._history_path.with_name(self._history_path.name + ".invalid-" + uuid4().hex)
@@ -640,31 +868,135 @@ class BackgroundTaskManager(QtCore.QObject):
                 self._history_path = None
                 logging.getLogger("assistant_tool").exception("无法备份损坏任务记录；本次禁用历史写入")
 
-    @QtCore.pyqtSlot()
-    def flush_history(self):
-        if not self._history_path:
-            return True
+    def _snapshot_safe_rows(self):
         cutoff = time.time() - 7 * 86400
         rows = [row for row in self._records.values() if not row.get("discarded") and (row["status"] in ACTIVE
                 or float(row.get("finished_at") or row["created_at"]) >= cutoff)]
         rows = sorted(rows, key=lambda row: row["created_at"])[-300:]
-        temporary = self._history_path.with_name(self._history_path.name + ".tmp")
+        # Metadata only: never persist runner, payload, cookies or keys.
+        safe_rows = []
+        for row in rows:
+            safe = {key: redact_sensitive_text(value) if isinstance(value, str) else value
+                    for key, value in row.items()}
+            safe["paths"] = [redact_sensitive_text(str(path)) for path in row.get("paths", [])]
+            safe["traceback"] = safe.get("traceback", "")[:20000]
+            safe_rows.append(safe)
+        return safe_rows
+
+    def _write_history_snapshot(self, safe_rows):
+        with self._persist_write_lock:
+            if self._sqlite_store is not None:
+                try:
+                    with self._sqlite_store.transaction() as conn:
+                        conn.execute("DELETE FROM background_tasks")
+                        for safe in safe_rows:
+                            ckpt = safe.get("checkpoint")
+                            ckpt_json = json.dumps(ckpt, ensure_ascii=False) if ckpt is not None else None
+                            conn.execute(
+                                """
+                                INSERT OR REPLACE INTO background_tasks (
+                                    id, owner, title, kind, execution, status, stage, percent,
+                                    created_at, started_at, finished_at, paths_json, checkpoint_json,
+                                    error, traceback
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                (
+                                    safe["id"], safe["owner"], safe["title"], safe["kind"], safe["execution"],
+                                    safe["status"], safe["stage"], safe.get("percent"),
+                                    float(safe["created_at"]), safe.get("started_at"), safe.get("finished_at"),
+                                    json.dumps(safe.get("paths", []), ensure_ascii=False), ckpt_json,
+                                    safe.get("error", ""), safe.get("traceback", ""),
+                                ),
+                            )
+                        conn.execute(
+                            "INSERT OR REPLACE INTO background_tasks_meta (key, value) VALUES ('legacy_json_imported', '1')"
+                        )
+                    return True
+                except Exception:
+                    logging.getLogger("assistant_tool").exception("后台任务 SQLite 历史保存失败")
+                    return False
+            if not self._history_path:
+                return True
+            temporary = self._history_path.with_name(self._history_path.name + ".tmp")
+            try:
+                data_directory(self._history_path.parent).ensure(parents=True, exist_ok=True)
+                data_file(temporary).write_text_direct(json.dumps(safe_rows, ensure_ascii=False, indent=2), encoding="utf-8")
+                data_io.replace(temporary, self._history_path)
+                return True
+            except (OSError, TypeError):
+                logging.getLogger("assistant_tool").exception("后台任务历史保存失败")
+                return False
+
+    def has_pending_history_write(self):
+        with self._persist_lock:
+            return (
+                self._pending_persist is not None
+                or (self._persist_thread is not None and self._persist_thread.is_alive())
+            )
+
+    def _drain_persist_queue(self):
         try:
-            data_directory(self._history_path.parent).ensure(parents=True, exist_ok=True)
-            # Metadata only: never persist runner, payload, cookies or keys.
-            safe_rows = []
-            for row in rows:
-                safe = {key: redact_sensitive_text(value) if isinstance(value, str) else value
-                        for key, value in row.items()}
-                safe["paths"] = [redact_sensitive_text(str(path)) for path in row.get("paths", [])]
-                safe["traceback"] = safe.get("traceback", "")[:20000]
-                safe_rows.append(safe)
-            data_file(temporary).write_text_direct(json.dumps(safe_rows, ensure_ascii=False, indent=2), encoding="utf-8")
-            data_io.replace(temporary, self._history_path)
+            while True:
+                with self._persist_lock:
+                    item = self._pending_persist
+                    self._pending_persist = None
+                    if item is None:
+                        self._persist_thread = None
+                        return
+                    gen, rows = item
+                    if gen < self._persist_generation:
+                        continue
+                ok = self._write_history_snapshot(rows)
+                with self._persist_lock:
+                    remaining = []
+                    for target_gen, event, outcome in self._persist_waiters:
+                        if gen >= target_gen:
+                            outcome[0] = ok
+                            event.set()
+                        else:
+                            remaining.append((target_gen, event, outcome))
+                    self._persist_waiters = remaining
+        except Exception:
+            logging.getLogger("assistant_tool").exception("后台任务历史写入队列异常退出")
+            with self._persist_lock:
+                self._persist_thread = None
+                for _target_gen, event, outcome in self._persist_waiters:
+                    outcome[0] = False
+                    event.set()
+                self._persist_waiters = []
+
+    def _enqueue_history_snapshot(self, safe_rows, *, wait=False):
+        done = threading.Event() if wait else None
+        outcome = [False] if wait else None
+        with self._persist_lock:
+            self._persist_generation += 1
+            gen = self._persist_generation
+            self._pending_persist = (gen, safe_rows)
+            if wait:
+                self._persist_waiters.append((gen, done, outcome))
+            if self._persist_thread is None or not self._persist_thread.is_alive():
+                self._persist_thread = threading.Thread(target=self._drain_persist_queue, daemon=True)
+                self._persist_thread.start()
+        if wait:
+            done.wait()
+            return outcome[0]
+        return True
+
+    @QtCore.pyqtSlot()
+    def _flush_history_async(self):
+        if not self._history_path and self._sqlite_store is None:
+            return
+        safe_rows = self._snapshot_safe_rows()
+        self._enqueue_history_snapshot(safe_rows, wait=False)
+
+    @QtCore.pyqtSlot()
+    def flush_history(self):
+        if not self._history_path and self._sqlite_store is None:
             return True
-        except (OSError, TypeError):
-            logging.getLogger("assistant_tool").exception("后台任务历史保存失败")
-            return False
+        if QtCore.QThread.currentThread() == self.thread():
+            self._persist_timer.stop()
+        safe_rows = self._snapshot_safe_rows()
+        return self._enqueue_history_snapshot(safe_rows, wait=True)
 
     def shutdown(self):
         self._assert_main_thread()
@@ -674,5 +1006,9 @@ class BackgroundTaskManager(QtCore.QObject):
             return False
         self._persist_timer.stop()
         self.flush_history()
+        with self._persist_lock:
+            thread = self._persist_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
         self._temporary.cleanup()
         return True

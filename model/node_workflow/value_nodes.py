@@ -105,13 +105,15 @@ def convert_number(inputs, params, _context):
 
 def register_value_nodes(registry):
     def add(kind, title, **kwargs):
-        registry.register('core', NodeDefinition('core.' + kind, title, **kwargs))
-    numeric = lambda key, title: NodePort(key, title + ' · 可覆盖参数', 'number', required=False)
+        registry.register('core', NodeDefinition('core.' + kind, title, pure_function=True, **kwargs))
+    numeric = lambda key, title: NodePort.bound(key, title + ' · 可覆盖参数', 'number')
     add('integer', '整数', category='Python 原生/数据与转换',
+        keywords=('常量', '固定数字'),
         outputs=(NodePort('number', '整数', 'integer'),),
         parameters=(NodeParameter('value', '整数', 'integer', 0, -1000000000, 1000000000),),
         build=lambda _i, p, _c: {'number': p['value']})
     add('float', '浮点数', category='Python 原生/数据与转换',
+        keywords=('常量', '固定数字'),
         outputs=(NodePort('number', '浮点数', 'float'),),
         parameters=(NodeParameter('value', '浮点数', 'number', 0., -1e12, 1e12),),
         build=lambda _i, p, _c: {'number': float(finite_number(p['value']))})
@@ -140,14 +142,16 @@ def register_value_nodes(registry):
         description='显示参考 sRGB，不是线性光颜色。Alpha 与 RGB 使用相同单位；255 模式的不透明 Alpha 应填255。')
     add('color_split', '拆分 RGBA', category='颜色', inputs=(NodePort('color', '颜色', 'color'),),
         outputs=tuple(NodePort(key, title, 'number') for key, title in channels), parameters=(unit,), build=split_color)
-    add('color_from_hex', '十六进制转颜色', category='颜色', inputs=(NodePort('text', '#RRGGBB / #RRGGBBAA', 'text', required=False),),
+    add('color_from_hex', '十六进制转颜色', category='颜色', inputs=(NodePort.bound('text', '#RRGGBB / #RRGGBBAA', 'text', 'value'),),
         outputs=(NodePort('color', '颜色', 'color'),), parameters=(NodeParameter('value', '颜色', 'color', '#ffffff'),),
         build=lambda i, p, _c: {'color': ColorValue.from_hex(i['text'] if i.get('text') is not None else p['value'])})
     add('color_to_hex', '颜色转十六进制', category='颜色', inputs=(NodePort('color', '颜色', 'color'),),
         outputs=(NodePort('text', '#RRGGBBAA', 'text'),), build=color_hex)
     add('random', '通用随机', category='Python 原生/随机',
-        inputs=(numeric('minimum', '下限'), numeric('maximum', '上限'), NodePort('items', '随机列表', 'list', required=False),
-                NodePort('seed', '种子', 'text', required=False), numeric('iteration', '循环次数')),
+        inputs=(NodePort.bound('minimum', '下限', 'number', when=('mode', ('integer', 'float'))),
+                NodePort.bound('maximum', '上限', 'number', when=('mode', ('integer', 'float'))),
+                NodePort('items', '随机列表', 'list', required=False),
+                NodePort.bound('seed', '种子', 'text'), NodePort('iteration', '循环次数', 'number', required=False)),
         output_factory=random_ports,
         parameters=(NodeParameter('mode', '随机类型', 'choice', 'integer', choices=(('integer', '整数 · 两端包含'),
             ('float', '浮点'), ('choice', '列表随机选一项'), ('shuffle', '列表洗牌'))),

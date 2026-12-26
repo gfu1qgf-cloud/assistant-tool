@@ -61,7 +61,7 @@ class PropertyAndTableTests(unittest.TestCase):
             for align in ("left","center","right"):
                 title.update(vertical=vertical,align=align)
                 image,_ = render_overlay("Test","",360,640,{**DEFAULTS,"layers":layers,"darkness":0})
-                images.add(bytes(image.constBits().asstring(image.sizeInBytes())))
+                images.add(bytes(image.constBits()))
         self.assertEqual(len(images),9)
         reference,_ = render_overlay("Test","",360,640,{**DEFAULTS,"layers":layers})
         changed,_ = render_overlay("Test","",360,640,{**DEFAULTS,"layers":layers,"font":"nonexistent",
@@ -189,12 +189,21 @@ class PropertyAndTableTests(unittest.TestCase):
             sheet.addElement(row)
             doc.save(str(path))
             before = path.read_bytes()
-            task = SimpleNamespace(task_id="1000",task_type="reels",source_row=2,
-                                   _full_task_name="flattened",task_audio_text="flattened")
-            report = {"sheet_name":"Sheet1","headers":headers,
-                      "matched_headers":{"task_name":["任务名称"],"task_audio_text":["任务语音"]}}
-            with patch("model.OdsHelper.ReadTaskOds2",return_value=([task],report)):
-                records,_ = read_sheet_records(path)
+            from model import OdsHelper
+            from model.TaskTableSchema import normalize_task_table_schema
+            schema = normalize_task_table_schema({'fields': {
+                field: {'aliases': [header]} for field, header in
+                zip(('task_name', 'task_type', 'task_audio_text', 'task_id'), headers)
+            }})
+            with patch('model.TaskTableSchema.load_task_table_schema', return_value=schema), \
+                 patch.object(OdsHelper, 'load', wraps=OdsHelper.load) as load:
+                records, _ = read_sheet_records(path, selection_keys={('reels', '1000')})
+                self.assertEqual(read_sheet_records(path)[0], records)
+                load.assert_called_once()
+                # The same bytes with a changed alias map use a fresh parse.
+                schema['fields']['task_audio_text']['aliases'] = ['任务名称']
+                self.assertEqual(read_sheet_records(path)[0][0]['task_audio_text'], "中文标题\n中文正文")
+                self.assertEqual(load.call_count, 2)
             self.assertEqual(records[0]["task_audio_text"],"Title\nBody\nBody")
             self.assertEqual(entry_from_record(records[0])["body"],"Body\nBody")
             self.assertEqual(entry_from_record(records[0],"task_name")["title"],"中文标题")

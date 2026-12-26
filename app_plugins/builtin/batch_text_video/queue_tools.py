@@ -1,5 +1,6 @@
 """Find and select jobs without editing the project or reading media files."""
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .component_ui import Combo
 
 TERMINAL = {'已完成', '需处理', '已取消', '已结束'}
@@ -37,6 +38,10 @@ class QueueTools(QtWidgets.QWidget):
         row.addWidget(self.jump_button)
         layout.addLayout(row)
         row = QtWidgets.QHBoxLayout()
+        self.check_selected_button = QtWidgets.QPushButton('勾选所选')
+        self.check_selected_button.setAutoDefault(False)
+        self.check_selected_button.setToolTip('勾选当前选中的任务（含已完成任务，可直接重新渲染）；不影响其他行的勾选状态。')
+        self.check_selected_button.clicked.connect(lambda: self.set_checks('selected'))
         self.unfinished_button = QtWidgets.QPushButton('勾选未完成')
         self.unfinished_button.setAutoDefault(False)
         self.unfinished_button.setToolTip('仅在当前项目勾选未完成／需处理任务，取消已完成任务的勾选；不删除记录或成品。')
@@ -45,16 +50,20 @@ class QueueTools(QtWidgets.QWidget):
         self.selection_button.setText('批量勾选')
         self.selection_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QtWidgets.QMenu(self.selection_button)
-        for text, key in (('勾选全部任务', 'all'), ('取消全部勾选', 'none'), ('仅勾选筛选结果', 'visible')):
-            menu.addAction(text, lambda _=False, k=key: self.set_checks(k))
+        self.selection_actions = {}
+        for text, key in (('勾选所选任务', 'selected'), ('仅勾选所选任务', 'only_selected'),
+                          ('取消所选勾选', 'uncheck_selected'), ('勾选全部任务', 'all'),
+                          ('取消全部勾选', 'none'), ('仅勾选筛选结果', 'visible')):
+            self.selection_actions[key] = menu.addAction(text, lambda _=False, k=key: self.set_checks(k))
         self.selection_button.setMenu(menu)
         self.result_count = QtWidgets.QLabel()
+        row.addWidget(self.check_selected_button)
         row.addWidget(self.unfinished_button)
         row.addWidget(self.selection_button)
         row.addStretch()
         row.addWidget(self.result_count)
         layout.addLayout(row)
-        self.detail = QtWidgets.QLabel()
+        self.detail = WrappedHint(tooltip_on_overflow=True)
         self.detail.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.detail.setWordWrap(True)
         self.detail.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -62,7 +71,7 @@ class QueueTools(QtWidgets.QWidget):
         self.empty_hint = QtWidgets.QWidget()
         empty_row = QtWidgets.QHBoxLayout(self.empty_hint)
         empty_row.setContentsMargins(0, 0, 0, 0)
-        self.empty_text = QtWidgets.QLabel('当前筛选没有任务。')
+        self.empty_text = WrappedHint('当前筛选没有任务。')
         self.clear_filter_button = QtWidgets.QPushButton('显示全部任务')
         self.clear_filter_button.setAutoDefault(False)
         self.clear_filter_button.clicked.connect(self.show_all)
@@ -73,6 +82,7 @@ class QueueTools(QtWidgets.QWidget):
         self.search.textChanged.connect(self.refresh)
         owner.jobs.itemChanged.connect(self._item_changed)
         owner.jobs.currentCellChanged.connect(self.refresh_detail)
+        owner.jobs.itemSelectionChanged.connect(self._update_selected_controls)
 
     def status(self, row):
         item = self.owner.jobs.item(row, 1)
@@ -126,15 +136,29 @@ class QueueTools(QtWidgets.QWidget):
         self.detail.setText(f'{item.text()} · {self.status(row)}' if item else '')
         self.detail.setVisible(item is not None)
 
+    def selected_rows(self):
+        table = self.owner.jobs
+        return {index.row() for index in table.selectedIndexes() if not table.isRowHidden(index.row())}
+
+    def _update_selected_controls(self):
+        editable = not self.owner.is_batch_busy()
+        has_selected = editable and bool(self.selected_rows())
+        self.check_selected_button.setEnabled(has_selected)
+        for key in ('selected', 'only_selected', 'uncheck_selected'):
+            action = self.selection_actions.get(key)
+            if action is not None:
+                action.setEnabled(has_selected)
+
     def set_editable(self, editable):
         has_jobs = self.owner.jobs.rowCount() > 0
         self.unfinished_button.setEnabled(editable and has_jobs)
         self.selection_button.setEnabled(editable and has_jobs)
         self.jump_button.setEnabled(has_jobs)
+        self._update_selected_controls()
 
     def refresh_empty_hint(self):
         has_jobs = self.owner.jobs.rowCount() > 0
-        self.empty_text.setText('当前筛选没有任务。' if has_jobs else '还没有任务：添加素材后，点击顶部“批量搭配…”。')
+        self.empty_text.setText('当前筛选没有任务。' if has_jobs else '尚无任务，可从「批量」菜单批量搭配。')
         self.empty_text.setWordWrap(True)
         self.clear_filter_button.setVisible(has_jobs)
         self.empty_hint.setVisible(not self.visible_rows)
@@ -158,13 +182,26 @@ class QueueTools(QtWidgets.QWidget):
     def set_checks(self, mode):
         owner = self.owner
         if owner.is_batch_busy() or owner._loading: return
+        selected = self.selected_rows()
+        if mode in ('selected', 'only_selected', 'uncheck_selected') and not selected:
+            owner.status.setText('请先在列表中选中要操作的任务，现有勾选保持不变。')
+            return
         if mode == 'visible' and not self.visible_rows:
             owner.status.setText('没有筛选结果，现有勾选保持不变。')
             return
         previous = {job['id']: (job.get('render_checked'), 'render_checked' in job) for job in owner.state['jobs']}
         for row, job in enumerate(owner.state['jobs']):
-            job['render_checked'] = (mode == 'all' or mode == 'unfinished' and self.status(row) != '已完成'
-                                     or mode == 'visible' and row in self.visible_rows)
+            if mode == 'selected':
+                if row in selected:
+                    job['render_checked'] = True
+            elif mode == 'uncheck_selected':
+                if row in selected:
+                    job['render_checked'] = False
+            elif mode == 'only_selected':
+                job['render_checked'] = row in selected
+            else:
+                job['render_checked'] = (mode == 'all' or mode == 'unfinished' and self.status(row) != '已完成'
+                                         or mode == 'visible' and row in self.visible_rows)
         if not owner.persist():
             for job in owner.state['jobs']:
                 value, existed = previous[job['id']]

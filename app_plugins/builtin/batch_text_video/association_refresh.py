@@ -112,6 +112,5 @@ def finish(owner,worker):
         owner.status.setText('刷新失败：'+str(error))
         QtWidgets.QMessageBox.warning(owner,'关联资料未刷新',str(error))
     finally:
-        # Restoring a hidden dialog must not start another preview during shutdown.
-        if not owner.isVisible():owner.jobs.set_read_only(False)
-        owner._set_work_controls(owner.is_batch_busy())
+        # The preview can be showing a pool copy even when the queue has a current row.
+        owner._set_work_controls(owner.is_batch_busy(), restore_queue_selection=False)

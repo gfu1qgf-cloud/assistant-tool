@@ -7,10 +7,13 @@ import subprocess
 import threading
 import time
 import traceback
+from functools import partial
+from weakref import WeakMethod
 from model.BackgroundTasks import BackgroundTaskHandle
 from .background import batch_resources, execute_batch, run_batch_video_job
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .engine import AUDIO_SUFFIXES, VIDEO_SUFFIXES, Cancelled, RENDERERS, output_size, probe, resolve_tools
 from .layout import ensure_fonts, render_preview_overlay
 from .store import SCHEMES, Store, add_paths, file_identity
@@ -62,7 +65,9 @@ class OverlayWorker(QtCore.QThread):
             from .caption_follow_preview import prepare as prepare_follow_preview
             settings,follow_notices=prepare_follow_preview(settings,self.design_job,self.directory,self.cancel)
             notices=source_notices+list(notices)+follow_notices
-            image, info = render_preview_overlay(title, body, width, height, settings, self.cache)
+            from .preview_drag_frame import DragFrame
+            drag_frame = DragFrame(width, height)
+            image, info = render_preview_overlay(title, body, width, height, settings, self.cache, drag_frame=drag_frame)
             from .visual_media import needs_plane, preview_planes
             layers, _ = resolve_sources(settings["layers"], title, body)
             planes = preview_planes(title, body, width, height, settings, self.cache) if any(
@@ -70,7 +75,7 @@ class OverlayWorker(QtCore.QThread):
             from .face_anchor import enabled as face_enabled, cached as face_cached
             faces = {v['id']: face_cached(v) for v in layers if face_enabled(v) and v.get('enabled')}
             self.ready.emit({"request": self.request, "image": image, "info": info, "planes": planes,
-                             'design_notices': notices, 'face_layouts': faces})
+                             'design_notices': notices, 'face_layouts': faces, 'drag_frame': drag_frame})
         except Exception as error:
             self.ready.emit({"request": self.request, "error": str(error), "traceback": traceback.format_exc()})
 
@@ -216,7 +221,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         protect_numeric_wheels(self)
         ensure_fonts()
         self.context, self.store = context, store or Store()
-        if not callable(getattr(self.store,'sync_render_selection',None)):
+        if not callable(getattr(self.store, 'commit_editor', None)):
             raise RuntimeError('文案视频源码已更新，当前运行仍是旧存储模块；请方便时正常重启后使用新面板，现有任务未修改。')
         self.state = self.store.load()
         from .render_slots import configure
@@ -279,10 +284,8 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self.jobs.cellDoubleClicked.connect(self.open_result)
         music_page = QtWidgets.QWidget()
         music_layout = QtWidgets.QVBoxLayout(music_page)
-        note = QtWidgets.QLabel("按列表分配音乐并记住播放位置。\n原生任务编码前固定分配，失败重试沿用；箭头表示下一份可分配位置。")
-        note.setWordWrap(True)
-        music_layout.addWidget(note)
         self.music = ResourceTable(["音乐", "续用位置", "上次使用"])
+        self.music.setToolTip('箭头表示下一份可分配位置。音乐按顺序续播，失败重试沿用原分配。')
         self.music.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         self.music.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.music.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
@@ -299,13 +302,16 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self.left_column.addWidget(self.resource_pane)
         self.splitter.addWidget(self.left_column)
         preview_page = QtWidgets.QWidget()
+        self.preview_page = preview_page
         preview_layout = QtWidgets.QVBoxLayout(preview_page)
         self.preview = Preview()
         self.init_playback(preview_layout)
-        self.preview_status = QtWidgets.QLabel("预览使用导出时相同的排版，视频背景暂显示首帧。")
+        self.preview_status = WrappedHint()
+        self.preview.setToolTip('设计预览使用导出排版；视频背景显示首帧，播放预览可查看实际效果。')
         self.preview_status.setWordWrap(True)
         preview_layout.addWidget(self.preview_status)
-        self.duration_status = QtWidgets.QLabel("成品长度按“时长适配”设置；启用人声时跟随人声。")
+        self.duration_status = WrappedHint()
+        self.duration_status.setToolTip('项目设置 → 时长')
         self.duration_status.setWordWrap(True)
         preview_layout.addWidget(self.duration_status)
         self.refresh_preview_button = QtWidgets.QPushButton("刷新关联 / 预览")
@@ -326,7 +332,18 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         preview_tools.addWidget(self.snap_checkbox)
         preview_tools.addWidget(self.refresh_preview_button,1)
         preview_layout.addLayout(preview_tools)
-        self.splitter.addWidget(preview_page)
+        from .audio_timeline_ui import AudioTimelinePanel
+        self.audio_timeline = AudioTimelinePanel(self)
+        self.audio_timeline.attach_animation_timeline(self.animation_timeline)
+        self.audio_timeline.playheadScrubbed.connect(self._on_timeline_playhead_scrubbed)
+        self.animation_timeline.timeChanged.connect(self._sync_playhead_from_animation)
+        self.center_splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
+        self.center_splitter.addWidget(preview_page)
+        self.center_splitter.addWidget(self.audio_timeline)
+        self.center_splitter.setStretchFactor(0, 1)
+        self.center_splitter.setStretchFactor(1, 0)
+        self.center_splitter.setSizes([560, 200])
+        self.splitter.addWidget(self.center_splitter)
         editor_page = QtWidgets.QGroupBox('当前任务文案')
         self.task_text_panel = editor_page
         editor_layout = QtWidgets.QVBoxLayout(editor_page)
@@ -342,7 +359,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             editor_layout.addWidget(QtWidgets.QLabel(label))
             editor_layout.addWidget(widget)
         voice_row = QtWidgets.QHBoxLayout()
-        self.voice_label = QtWidgets.QLabel("当前任务人声：无")
+        self.voice_label = WrappedHint("当前任务人声：无")
         self.voice_label.setWordWrap(True)
         voice_row.addWidget(self.voice_label, 1)
         replace_voice = QtWidgets.QPushButton("更换…")
@@ -406,15 +423,19 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         render_form.addRow(check)
         cache_check = QtWidgets.QCheckBox('保留媒体缓存（加快重复预览和导出）')
         cache_check.setChecked(self.state['settings']['keep_media_cache'])
-        cache_check.setToolTip('所有项目共用，默认开启。关闭后，新任务的背景循环和音乐中间缓存仅在本批内共用，整批结束、取消或失败后清理；播放预览返回编辑或关闭时清理。字幕时间戳和已保存抠像结果保留。')
+        cache_check.setToolTip('所有项目共用。背景循环缓存始终在本批结束后清理。关闭后，音乐缓存也在本批结束后清理，播放预览在返回编辑或关闭时清理。')
         self.controls['keep_media_cache'] = cache_check
         render_form.addRow(cache_check)
-        note = QtWidgets.QLabel("点击画布或左侧图层选择控件，在右侧“控件属性”中修改字体、颜色、位置和动画。")
-        note.setWordWrap(True)
-        form.addRow(note)
-        component_button = QtWidgets.QPushButton("设置文字组件…")
-        component_button.clicked.connect(self.edit_text_components)
-        form.addRow(component_button)
+        cache_directory = QtWidgets.QLineEdit(self.state['settings']['media_cache_directory'])
+        cache_directory.setPlaceholderText('自动（优先非系统盘）')
+        cache_directory.setToolTip('所有项目共用。用于循环叠化、音乐和播放预览的缓存。')
+        self.controls['media_cache_directory'] = cache_directory
+        cache_picker = QtWidgets.QPushButton('选择…')
+        cache_picker.clicked.connect(self.choose_media_cache_directory)
+        cache_row = QtWidgets.QHBoxLayout()
+        cache_row.addWidget(cache_directory, 1)
+        cache_row.addWidget(cache_picker)
+        render_form.addRow('媒体缓存目录', cache_row)
         self.ffmpeg = QtWidgets.QLineEdit(self.state["settings"]["ffmpeg_path"])
         self.ffmpeg.setPlaceholderText("留空使用随程序提供的标准FFmpeg")
         from model.MediaEncoding import ENCODERS, EXPORT_QUALITIES, MAX_EXPORT_WORKERS
@@ -430,12 +451,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self.controls['encoder_fallback'] = fallback
         render_form.addRow(fallback)
         render_form.addRow('FFmpeg（可选）', self.ffmpeg)
-        encode_note = QtWidgets.QLabel('所有项目共用；新提交的任务采用当前设置。显卡用于最终H.264编码，合成和字幕仍按原画质处理。')
-        encode_note.setWordWrap(True)
-        render_form.addRow(encode_note)
-        from .property_sections import PropertySections
-        self.project_sections = PropertySections()
-        self.project_sections.add_section('canvas','画布与背景',settings_widget,expanded=True)
+        self.controls['video_encoder'].setToolTip('全项目共用，用于新提交任务的 H.264 编码。')
         voice_widget = QtWidgets.QWidget()
         voice_form = QtWidgets.QFormLayout(voice_widget)
         voice_check = QtWidgets.QCheckBox("使用已分配人声，成品长度跟随人声")
@@ -459,11 +475,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         voice_form.addRow("混合最低速度", self._spin("min_speed", 0.1, 1, floating=True))
         self._combo(voice_form, "slow_interpolation", "减速补帧", [("帧采样（重复帧，快）", "repeat"), ("帧混合", "blend"), ("运动补偿（较慢）", "motion")])
         self.controls["slow_interpolation"].setToolTip("运动补偿使用FFmpeg运动估计插帧，并不等同于达芬奇光流算法。运动较大时可能产生扭曲，建议先生成一个样片。")
-        note = QtWidgets.QLabel("图片背景始终使用上方时长；视频选择固定时长后，长素材截短、短素材按背景适配补足。\n"
-            "启用人声后仍跟随人声，不用固定时长截断朗读。人声不足视频长度时截短背景；已有任务人声时忽略背景原声。\n"
-            "保留背景原声时会跟随背景变速／循环；原声不参与视频循环交界的叠化。")
-        note.setWordWrap(True)
-        voice_form.addRow(note)
+        duration_spin.setToolTip('用于图片背景及固定时长模式。长视频截短，短视频按背景适配方式补足。启用人声时跟随人声。')
         mix_widget = QtWidgets.QWidget()
         mix_form = QtWidgets.QFormLayout(mix_widget)
         self.controls["music_pool_id"] = Combo()
@@ -473,11 +485,13 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         for key,label,low,high in (("silence_seconds","最短静音 秒",.1,5),
                                    ("fade_seconds","音乐淡入淡出 秒",0,5)):
             mix_form.addRow(label,self._spin(key,low,high,floating=True))
-        for key,label in (("skip_silence","自动跳过音乐静音"),("keep_audio","保留底层背景原声")):
-            check = QtWidgets.QCheckBox(label)
-            check.setChecked(self.state["settings"][key])
-            self.controls[key] = check
-            mix_form.addRow(check)
+        skip_check = QtWidgets.QCheckBox("自动跳过音乐静音")
+        skip_check.setChecked(self.state["settings"]["skip_silence"])
+        self.controls["skip_silence"] = skip_check
+        mix_form.addRow(skip_check)
+        keep_audio_check = QtWidgets.QCheckBox("保留底层背景原声")
+        keep_audio_check.setChecked(self.state["settings"]["keep_audio"])
+        self.controls["keep_audio"] = keep_audio_check
         self.controls["silence_db"].setToolTip("默认-50dB，仅跳过明显无声部分。修改后该音乐从新的有效内容起点计位置。")
         for key, label, low, high in (("voice_music_volume", "有人声时音乐 %", 0, 100),
                                      ("eq_frequency", "音乐EQ中心 Hz", 300, 6000), ("eq_gain", "音乐EQ衰减 dB", -24, 0),
@@ -490,9 +504,6 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             check.setChecked(self.state["settings"][key])
             self.controls[key] = check
             mix_form.addRow(check)
-        audio_widget = QtWidgets.QWidget()
-        audio_layout = QtWidgets.QVBoxLayout(audio_widget)
-        audio_layout.setContentsMargins(5, 5, 5, 5)
         music_enabled = QtWidgets.QCheckBox("启用")
         music_enabled.setChecked(self.state["settings"]["music_enabled"])
         self.controls["music_enabled"] = music_enabled
@@ -510,47 +521,54 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         for label, scope in (("当前条目跟随控件", "current"), ("选中队列跟随控件", "selected"),
                              ("全部队列跟随控件", "all")):
             voice_card.menu.addAction(label, lambda _checked=False, s=scope: self.follow_voice_card(s))
-        for card in self.audio_cards.values():
-            audio_layout.addWidget(card)
-        note = QtWidgets.QLabel("逐行指定优先；人声卡片 ... 可恢复跟随控件。")
-        note.setToolTip("直接选择自建池即可绑定。预览与导出共用来源；音频控件不占画布。")
-        note.setWordWrap(True)
-        audio_layout.addWidget(note)
-        audio_layout.addStretch()
-        self.mix_toggle = QtWidgets.QToolButton()
-        self.mix_toggle.setText("混音细节")
+        voice_card.menu_button.setToolTip('逐行指定优先。可从此菜单恢复跟随人声控件。')
+        from .audio_timeline_ui import AudioInspectorPanel
+        from .audio_track_fx import AudioTrackPresetStore
+        self.audio_preset_store = AudioTrackPresetStore(self.store.directory)
+        self.audio_inspector = AudioInspectorPanel(
+            self.audio_cards["voice"], self.audio_cards["music"], mix_widget, keep_audio_check,
+            preset_store=self.audio_preset_store,
+            initial_fx=self.state["settings"].get("audio_track_fx"),
+            initial_extra_tracks=self.state["settings"].get("extra_audio_tracks"),
+        )
+        self.mix_toggle = QtWidgets.QToolButton(self.audio_inspector)
         self.mix_toggle.setCheckable(True)
-        self.mix_toggle.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.mix_toggle.setArrowType(QtCore.Qt.ArrowType.RightArrow)
-        mix_widget.setVisible(False)
-        self.mix_toggle.toggled.connect(mix_widget.setVisible)
-        self.mix_toggle.toggled.connect(lambda opened: self.mix_toggle.setArrowType(
-            QtCore.Qt.ArrowType.DownArrow if opened else QtCore.Qt.ArrowType.RightArrow))
-        audio_layout.insertWidget(audio_layout.count()-1, self.mix_toggle)
-        audio_layout.insertWidget(audio_layout.count()-1, mix_widget)
-        for key, widget, label in (('audio',audio_widget,'音频设置'),('duration',voice_widget,'时长适配')):
-            self.project_sections.add_section(key,label,widget)
-        self.layer_panel = LayerPanel(self.state["settings"]["layers"], self.store.directory,settings=self.state["settings"], services=self.context)
+        self.mix_toggle.setChecked(True)
+        self.mix_toggle.hide()
+        self.audio_timeline.trackSelected.connect(self._on_audio_track_selected)
+        self.audio_timeline.trackToggled.connect(self._on_audio_track_toggled)
+        self.audio_timeline.addFileRequested.connect(self._on_audio_track_add_file)
+        self.audio_timeline.filesDropped.connect(self._on_audio_track_files_dropped)
+        self.audio_timeline.addTrackRequested.connect(self._on_audio_track_add_new)
+        self.audio_timeline.deleteTrackRequested.connect(self._on_audio_track_delete)
+        self.audio_inspector.trackFocusChanged.connect(lambda k: self.audio_timeline.select_track(k, emit=False))
+        self.audio_inspector.trackFxChanged.connect(self._on_audio_track_fx_changed)
+        self.audio_inspector.extraTracksChanged.connect(self._on_audio_track_fx_changed)
+        self.audio_inspector.addTrackRequested.connect(self._on_audio_track_add_new)
+        self.audio_inspector.deleteTrackRequested.connect(self._on_audio_track_delete)
+        from .settings_tabs import SettingsTabs
+        for panel_form in (form, voice_form, mix_form):
+            panel_form.setRowWrapPolicy(QtWidgets.QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.project_tabs = SettingsTabs({
+            'video': ('视频', settings_widget),
+            'audio': ('音频', self.audio_inspector),
+            'duration': ('时长', voice_widget),
+        })
+        self.layer_panel = LayerPanel(self.state["settings"]["layers"], self.store.directory,
+                                      settings=self.state["settings"], services=self.context, full_height_catalog=True)
         self.layer_panel.set_pool_state(self.state)
         self.layer_scroll = QtWidgets.QScrollArea()
         self.layer_scroll.setWidgetResizable(True)
         self.layer_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.layer_scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.layer_scroll.setWidget(self.layer_panel)
-        catalog_scroll = QtWidgets.QScrollArea()
-        catalog_scroll.setWidgetResizable(True)
-        catalog_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        catalog_scroll.setWidget(self.layer_panel.catalog)
-        self.layer_tab_index = self.tabs.addTab(catalog_scroll,'图层')
+        self.layer_tab_index = self.tabs.addTab(self.layer_panel.catalog, '图层')
         self.right_tabs = QtWidgets.QTabWidget()
         self.right_tabs.addTab(self.layer_scroll,'控件属性')
-        project_scroll = QtWidgets.QScrollArea()
-        project_scroll.setWidgetResizable(True)
-        project_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        project_scroll.setWidget(self.project_sections)
-        self.right_tabs.addTab(project_scroll,'项目设置')
+        self.right_tabs.addTab(self.project_tabs, '项目设置')
         from .global_queue_ui import GlobalRenderQueuePanel
         self.render_queue_panel = GlobalRenderQueuePanel(self, render_widget)
-        self.right_tabs.addTab(self.render_queue_panel, '渲染队列')
+        self.right_tabs.addTab(self.render_queue_panel, '渲染')
         self.right_tabs.setMinimumWidth(365)
         self.splitter.addWidget(self.right_tabs)
         self.splitter.setSizes([260, 500, 440])
@@ -559,19 +577,17 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         from .export_destination_ui import build as build_destination
         layout.addWidget(build_destination(self))
         footer = QtWidgets.QHBoxLayout()
-        footer.addWidget(QtWidgets.QLabel('批量导出：打开总列表，勾选后直接开始。'))
-        self.global_queue_button = QtWidgets.QPushButton("渲染队列")
         self.stop_button = QtWidgets.QPushButton("停止")
         self.stop_button.setEnabled(False)
         self.stop_button.clicked.connect(self.cancel_work)
-        self.global_queue_button.clicked.connect(self.open_global_queue)
         footer.addWidget(self.stop_button)
-        footer.addWidget(self.global_queue_button)
         self.progress_bar = QtWidgets.QProgressBar()
         footer.addWidget(self.progress_bar, 1)
         layout.addLayout(footer)
-        self.status = QtWidgets.QLabel("普通文字自动适配字号；放不下就提示。滚动文字按框范围裁切。关闭窗口会保留列表与音乐进度。")
+        self.status = WrappedHint()
         self.status.setWordWrap(True)
+        self.status.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
+        self.status.setMinimumHeight(self.status.fontMetrics().lineSpacing())
         layout.addWidget(self.status)
         self.init_menus(layout)
         self.init_workspace_navigation(layout)
@@ -583,10 +599,6 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self.render_settings_timer.setSingleShot(True)
         self.render_settings_timer.setInterval(400)
         self.render_settings_timer.timeout.connect(self.save_render_settings)
-        self.geometry_preview_timer = QtCore.QTimer(self)
-        self.geometry_preview_timer.setSingleShot(True)
-        self.geometry_preview_timer.setInterval(80)
-        self.geometry_preview_timer.timeout.connect(self.update_preview)
         self.animation_preview_timer = QtCore.QTimer(self)
         self.animation_preview_timer.setSingleShot(True)
         self.animation_preview_timer.setInterval(80)
@@ -598,6 +610,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self.name.textChanged.connect(self.schedule_edit)
         self.output.textChanged.connect(self.schedule_edit)
         self.ffmpeg.textChanged.connect(self.schedule_render_settings)
+        cache_directory.textChanged.connect(self.schedule_render_settings)
         self.scheme.currentIndexChanged.connect(self.schedule_edit)
         self.layer_panel.changed.connect(self.schedule_edit)
         self.layer_panel.convertRequested.connect(self.convert_component_to_nodes)
@@ -699,8 +712,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             self.status.setText("已有生成或导入操作，请稍后再试。")
             return False
         from .task_text_ui import TaskTextImportDialog
-        self.edit_timer.stop()
-        if not self.persist():
+        if not self.persist_editor():
             return False
         dialog = TaskTextImportDialog(path=path,records=records,parent=self,selection_keys=selection_keys)
         self.text_import_dialog = dialog
@@ -715,9 +727,11 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             window = getattr(self.context, "parent_widget", None)
             project = getattr(window, "loaded_project_dir", None)
             date_edit = getattr(window, "dateEdit", None)
-            for entry in dialog.entries:
-                if project and date_edit is not None and Path(entry["task_dir"]).parent.parent.resolve() == Path(project).resolve():
-                    entry["task_year"] = date_edit.date().year()
+            if project and date_edit is not None:
+                project_root, year = Path(project).resolve(), date_edit.date().year()
+                for entry in dialog.entries:
+                    if Path(entry["task_dir"]).parent.parent == project_root:
+                        entry["task_year"] = year
             added,updated = merge_copies(self.state,dialog.entries,sheet=True)
             refresh_task_names(self.state)
             voices = sum(bool(entry.get("voice_path")) for entry in dialog.entries)
@@ -728,14 +742,18 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             current = next((job for job in self.state["copy_pool"] if job["id"] == self.current_copy_id),None)
             if current:
                 self._show_job({**current, "path":self.copy_preview_path(current)})
-            if not self.persist():
+            if not self.persist_editor():
                 return False
-            self.refresh_tables()
+            self.refresh_pools()
+            from .pool_order_ui import refresh as refresh_order
+            refresh_order(self)
             self.tabs.setCurrentWidget(self.resources)
             self.resources.setCurrentWidget(self.copy_pool)
             if self.copy_pool.rowCount():
-                self.copy_pool.setCurrentCell(0,0)
+                with QtCore.QSignalBlocker(self.copy_pool):
+                    self.copy_pool.setCurrentCell(0,0)
                 self.select_copy(0)
+            self.refresh_navigation()
             self.status.setText(f"文案池新增{added}条、更新{updated}条；附带人声{voices}条、字幕{subtitles}条。"
                                 "在“批量→搭配资源”中与视频配对；字幕控件可直接使用任务时间戳，成品仍放入任务目录。"
                                 + (f" 有{ambiguous}条人声无法唯一匹配，未自动选择，请手动指定。" if ambiguous else ""))
@@ -774,6 +792,8 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
                 settings[key] = control.text()
         settings.update(output_dir=self.output.text().strip(), ffmpeg_path=self.ffmpeg.text().strip(), scheme=self.scheme.currentData(),
                         background_visual=self.layer_panel.background_values(),
+                        audio_track_fx=self.audio_inspector.track_fx_values() if hasattr(self, "audio_inspector") else settings.get("audio_track_fx"),
+                        extra_audio_tracks=self.audio_inspector.extra_tracks_values() if hasattr(self, "audio_inspector") else settings.get("extra_audio_tracks", []),
                         layers=bind_pool_layers(self.layer_panel.values(),self.state),geometry_units=self.layer_panel.units.currentData(),
                         show_layer_bounds=self.show_bounds_checkbox.isChecked())
         return settings
@@ -807,23 +827,25 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self.pool_preview.sync(layers, selected, scope=self.state.get('active_profile', ''),
                                assignment=self.active_entry().get('render_assignment'))
 
-    def _preview_geometry_edited(self,identifier,values):
-        if not self._loading and not self.is_batch_busy() and self.layer_panel.set_geometry(identifier,values):
-            if not self.geometry_preview_timer.isActive():
-                self.geometry_preview_timer.start()
+    def _preview_geometry_edited(self, identifier, values):
+        if not self._loading and not self.is_batch_busy():
+            self._geometry_changed = self.layer_panel.set_geometry(identifier, values)
 
     def _preview_order_requested(self,identifier,direction):
         if self._loading or self.is_batch_busy(): return
         self.layer_panel.select_layer_id(identifier)
         self.layer_panel.move_layer(direction)
-        self._finish_geometry_edit()
+        self._finish_geometry_edit(force=True)
 
-    def _finish_geometry_edit(self):
-        self.geometry_preview_timer.stop()
-        self.edit_timer.stop()
+    def _finish_geometry_edit(self, *, force=False):
+        changed = getattr(self, '_geometry_changed', False)
+        refresh = getattr(self, '_preview_after_drag', False)
+        self._geometry_changed = self._preview_after_drag = False
         if not self._loading and not self.is_batch_busy():
-            self.persist()
-            self.update_preview()
+            if changed or force:
+                self.persist_editor()
+            if changed or force or refresh:
+                self.update_preview()
 
     def _commit_edit(self):
         key, identifier = ("copy_pool", self.current_copy_id) if self.current_copy_id else ("jobs", self.current_id)
@@ -852,17 +874,20 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             self.render_queue_panel.refresh_settings_summary()
             self.render_settings_timer.start()
 
+    def read_render_settings(self):
+        from .render_settings import KEYS
+        values = {}
+        for key in KEYS:
+            control = self.ffmpeg if key == 'ffmpeg_path' else self.controls[key]
+            values[key] = (control.currentData() if isinstance(control, QtWidgets.QComboBox) else
+                control.isChecked() if isinstance(control, QtWidgets.QCheckBox) else
+                control.value() if isinstance(control, QtWidgets.QAbstractSpinBox) else control.text().strip())
+        return values
+
     def save_render_settings(self):
         self.render_settings_timer.stop()
         try:
-            from .render_settings import KEYS
-            values = {}
-            for key in KEYS:
-                control = self.ffmpeg if key == 'ffmpeg_path' else self.controls[key]
-                values[key] = (control.currentData() if isinstance(control, QtWidgets.QComboBox) else
-                    control.isChecked() if isinstance(control, QtWidgets.QCheckBox) else
-                    control.value() if isinstance(control, QtWidgets.QAbstractSpinBox) else control.text().strip())
-            saved = self.store.save_render_settings(values, expected=self.state.get('render_settings'))
+            saved = self.store.save_render_settings(self.read_render_settings(), expected=self.state.get('render_settings'))
             self.state['render_settings'] = saved
             self.state['settings'].update(copy.deepcopy(saved))
             from .render_slots import configure
@@ -901,6 +926,26 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             self.status.setText("保存失败：" + str(error))
             self._log("保存失败：" + traceback.format_exc())
             return False
+
+    def persist_editor(self, *, switch_to=None, stage_queue=False, selected_ids=None, capture=True,
+                       preserve_project=False):
+        try:
+            if preserve_project:
+                # Background exports own the outgoing project's current task data.
+                edits = {'settings': self.read_render_settings(), 'render_settings': self.state['render_settings']}
+            else:
+                if capture:
+                    self._commit_edit()
+                edits = self.state
+            self.state = self.store.commit_editor(edits, switch_to=switch_to, stage_queue=stage_queue,
+                                                  selected_ids=selected_ids, preserve_project=preserve_project)
+        except Exception as error:
+            self.status.setText("保存失败：" + str(error))
+            self._log("保存失败：" + traceback.format_exc())
+            return False
+        self.edit_timer.stop()
+        self.render_settings_timer.stop()
+        return True
 
     def _selection_changed(self, row, *_args):
         if self._loading or self.jobs.read_only:
@@ -942,8 +987,139 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self.invalidate_playback()
         self.update_preview()
 
+    def _on_audio_track_selected(self, track_id):
+        if hasattr(self, "right_tabs") and hasattr(self, "project_tabs"):
+            self.right_tabs.setCurrentWidget(self.project_tabs)
+            self.project_tabs.select_page("audio")
+        if hasattr(self, "audio_inspector"):
+            self.audio_inspector.show_track(track_id, emit=False)
+
+    def _on_audio_track_toggled(self, track_id, enabled):
+        if self.is_batch_busy():
+            return
+        key = {"voice": "use_voice", "music": "music_enabled", "original": "keep_audio"}.get(track_id)
+        if key and key in self.controls:
+            checkbox = self.controls[key]
+            if checkbox.isChecked() != bool(enabled):
+                checkbox.setChecked(bool(enabled))
+            self.update_preview()
+            return
+        if hasattr(self, "audio_inspector") and self.audio_inspector.set_extra_track_enabled(track_id, enabled):
+            self.schedule_edit()
+            self.update_preview()
+
+    def _on_audio_track_add_file(self, track_id):
+        if self.is_batch_busy():
+            return
+        card = self.audio_cards.get(track_id)
+        if card is not None:
+            self._on_audio_track_selected(track_id)
+            card.choose_file()
+            self.update_preview()
+            return
+        if hasattr(self, "audio_inspector"):
+            self._on_audio_track_selected(track_id)
+            self.audio_inspector._choose_extra_file()
+
+    def _on_audio_track_add_new(self):
+        if self.is_batch_busy() or not hasattr(self, "audio_inspector"):
+            return
+        trk = self.audio_inspector.add_extra_track()
+        self.update_preview()
+        self.audio_timeline.select_track(trk["id"], emit=False)
+        self._on_audio_track_selected(trk["id"])
+        self.status.setText(f"已新增自定义音轨：{trk['name']}（支持直接拖入音频并独立调压缩器/均衡器）。")
+
+    def _on_audio_track_delete(self, track_id):
+        if self.is_batch_busy() or not hasattr(self, "audio_inspector"):
+            return
+        if self.audio_inspector.remove_extra_track(track_id):
+            self.schedule_edit()
+            self.update_preview()
+            self.status.setText("已删除所选自定义音轨。")
+
+    def _on_audio_track_fx_changed(self):
+        if self._loading or self.is_batch_busy():
+            return
+        self.schedule_edit()
+        self.update_preview()
+
+    def _on_audio_track_files_dropped(self, track_id, paths):
+        if self.is_batch_busy() or not paths:
+            return
+        if track_id in ("voice", "music", "original"):
+            target = "voice" if track_id == "voice" else "music"
+            card = self.audio_cards.get(target)
+            if card is None:
+                return
+            self.audio_timeline.select_track(target, emit=False)
+            self._on_audio_track_selected(target)
+            if card.apply_files(paths):
+                self.schedule_edit()
+                self.update_preview()
+                role_name = "A1 人声轨" if target == "voice" else "A2 背景音乐轨"
+                self.status.setText(f"已通过拖拽将 {len(paths)} 个音频文件应用到 {role_name}。")
+            return
+        # Dropped onto an extensible custom track (A4+)
+        if hasattr(self, "audio_inspector") and self.audio_inspector.set_extra_track_file(track_id, paths[0]):
+            self.audio_timeline.select_track(track_id, emit=False)
+            self._on_audio_track_selected(track_id)
+            self.schedule_edit()
+            self.update_preview()
+            self.status.setText(f"已将音频 {Path(paths[0]).name} 应用到自定义音轨。")
+
+    def _on_timeline_playhead_scrubbed(self, ratio):
+        if (
+            getattr(self, "playback_surface", None) is not None
+            and getattr(self, "preview_stack", None) is not None
+            and self.preview_stack.currentWidget() is self.playback_surface
+            and getattr(self, "_playback_duration", 0.0) > 0
+        ):
+            self.seek_preview(round(ratio * self._playback_duration * 1000))
+            return
+        if hasattr(self, "animation_timeline"):
+            self.animation_timeline.set_ratio(ratio)
+
+    def _sync_playhead_from_animation(self):
+        if not hasattr(self, "audio_timeline") or not hasattr(self, "animation_timeline"):
+            return
+        if (
+            getattr(self, "playback_surface", None) is not None
+            and getattr(self, "preview_stack", None) is not None
+            and self.preview_stack.currentWidget() is self.playback_surface
+        ):
+            return
+        self.audio_timeline.set_playhead_ratio(self.animation_timeline.ratio())
+
+    def _refresh_audio_timeline(self, duration, settings, displayed_voice=""):
+        if not hasattr(self, "audio_timeline"):
+            return
+        from .voice_effects import PRESETS as VOICE_FX_PRESETS
+        fx_key = settings.get("voice_fx_preset", "none")
+        fx_name = VOICE_FX_PRESETS.get(fx_key, {}).get("name", "") if fx_key and fx_key != "none" else ""
+        voice_card = self.audio_cards.get("voice")
+        music_card = self.audio_cards.get("music")
+        if displayed_voice:
+            voice_label = Path(displayed_voice).name
+        elif voice_card is not None:
+            voice_label = voice_card.info.text()
+        else:
+            voice_label = ""
+        music_label = music_card.info.text() if music_card is not None else ""
+        self.audio_timeline.refresh(
+            duration=duration,
+            settings=settings,
+            voice_label=voice_label,
+            music_label=music_label,
+            voice_fx_name=fx_name,
+        )
+        self._sync_playhead_from_animation()
+
     def update_preview(self):
         if self.is_batch_busy():
+            return
+        if self.preview.drag_active:
+            self._preview_after_drag = True
             return
         try:
             settings = self.read_settings()
@@ -979,6 +1155,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             self.voice_label.setText("当前人声：" + (Path(displayed).name if displayed else "无") +
                                      ("（未启用）" if displayed and not settings["use_voice"] else ""))
             self.voice_label.setToolTip(displayed)
+            self._refresh_audio_timeline(duration, settings, displayed)
             if ((job.get("path") and (self._preview_path or settings.get('background_pool_id')))
                     or (empty and (self._preview_path is not None or voice))):
                 self.request_background(job.get("path", ""))
@@ -1012,9 +1189,9 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             elif voice:
                 self.duration_status.setText("正在读取人声长度。")
             elif empty:
-                self.duration_status.setText(f"无底层背景：{image_duration(settings):.2f}秒；图片控件的大小和动画在控件属性中调整。")
+                self.duration_status.setText(f"无底层背景：{image_duration(settings):.2f}秒。")
             elif still:
-                self.duration_status.setText(f"图片背景：{image_duration(settings):.2f}秒；选中底层背景视觉控件，在控件属性→动画调整。")
+                self.duration_status.setText(f"图片背景：{image_duration(settings):.2f}秒。")
             elif settings["unvoiced_duration_mode"] == "fixed":
                 duration = target_duration(self._media["duration"] if self._media else 0, settings)
                 text = f"无人声固定成品：{duration:.2f}秒"
@@ -1028,6 +1205,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         except Exception as error:
             self.preview.overlay = QtGui.QImage()
             self.preview.composite_planes = []
+            self.preview.set_drag_frame(None)
             self._overlay_status = str(error)
             self._update_preview_status()
         self.preview.update()
@@ -1082,6 +1260,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         if result.get("error"):
             self.preview.overlay = QtGui.QImage()
             self.preview.composite_planes = []
+            self.preview.set_drag_frame(None)
             self._overlay_status = "图层预览失败：" + result["error"]
             self._log("图层预览失败：" + result["error"] + "\n" + result.get("traceback", ""))
         else:
@@ -1089,6 +1268,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             background_label = "图片背景缩放快览" if preview_settings.get('_still_background') else "背景首帧"
             self.preview.overlay = result["image"]
             self.preview.composite_planes = result.get("planes", [])
+            self.preview.set_drag_frame(result.get('drag_frame'), preview_settings.get('layers', ()))
             if result.get('face_layouts'): self.preview.set_face_layouts(result['face_layouts'])
             editor = getattr(getattr(self.layer_panel, 'editor', None), 'geometry_editor', None)
             if editor and editor.layer and editor.layer.get('position_reference') == 'face':
@@ -1274,9 +1454,20 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         return [self.jobs.item(row, 0).data(QtCore.Qt.ItemDataRole.UserRole)
                 for row in sorted({index.row() for index in self.jobs.selectedIndexes()})]
 
-    def refresh_tables(self):
-        current = self.current_id
+    def refresh_queue_tables(self):
+        was_loading = self._loading
         self._loading = True
+        try:
+            self._populate_jobs()
+        finally:
+            self._loading = was_loading
+        self.render_queue_panel.refresh(state=self.state)
+        if hasattr(self, 'quick_batch_panel'):
+            self.quick_batch_panel.refresh()
+
+    def _populate_jobs(self):
+        from .render_selection import identifiers
+        from .render_timing import clock_text
         job_rows = []
         for job in self.state["jobs"]:
             try:
@@ -1285,7 +1476,6 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             except (ValueError, OSError) as error:
                 voice, label = str(error), "来源需调整"
             display = job.get('label') or job.get('name') or Path(job['path']).stem
-            from .render_timing import clock_text
             job_rows.append((job["id"], [display, job["status"], '', clock_text(job['render_timing'].get('elapsed_seconds')) if job.get('render_timing') else '—'],
                 "\n".join(part for part in ('成品：'+job.get('name',''), '背景：'+(job['path'] or '未分配'),
                     '人声：'+(voice or label), job.get("error"), job.get("task_dir")) if part), ""))
@@ -1294,11 +1484,11 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         progress = self._render_progress.get(profile_id, {})
         active = profile_id in self._host_plans
         from .row_progress import set_row_progress
+        selected = set(identifiers(self.state))
         for row, job in enumerate(self.state['jobs']):
-            from .render_selection import checked
             item=self.jobs.item(row,0)
             item.setFlags(item.flags()|QtCore.Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(QtCore.Qt.CheckState.Checked if checked(job,self.state.get('render_plans',()),profile_id)
+            item.setCheckState(QtCore.Qt.CheckState.Checked if job['id'] in selected
                                else QtCore.Qt.CheckState.Unchecked)
             value = progress.get(job['id'], 100 if job['status'] == '已完成' else 0)
             in_batch = active and job['id'] in progress
@@ -1307,8 +1497,13 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
                 self.jobs.item(row, 1).setText('已结束' if value == 100 else
                     self._render_stages.get(profile_id, {}).get(job['id'], '渲染中' if value else '排队中'))
         self.jobs.set_read_only(self.jobs.read_only)
-        self.sync_render_selection()
-        self.render_queue_panel.refresh()
+
+    def refresh_tables(self, *, synchronize=True):
+        current = self.current_id
+        self._loading = True
+        if synchronize:
+            self.sync_render_selection()
+        self.refresh_queue_tables()
         music_rows = []
         for row, item in enumerate(self.state["music"]):
             prefix = "→ " if item["id"] == self.state["next_music_id"] or not self.state["next_music_id"] and row == 0 else ""
@@ -1492,6 +1687,12 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             mode = self.controls['output_destination']
             if mode.currentData() == 'auto': mode.setCurrentIndex(mode.findData('directory'))
 
+    def choose_media_cache_directory(self):
+        control = self.controls['media_cache_directory']
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, '选择媒体缓存目录', control.text())
+        if folder:
+            control.setText(folder)
+
     def open_result(self, row, _column):
         job = self.state["jobs"][row]
         path = Path(job.get("output") or job["path"])
@@ -1539,33 +1740,41 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             self.status.setText("正在结束预览准备，随后自动开始生成；不会同时争用编码器。")
             return
         self.stop_playback()
-        self.edit_timer.stop()
-        if not self.persist():
-            return
         if selected and self.right_tabs.currentWidget() != self.render_queue_panel:
-            self.open_global_queue()
+            if not self.persist_editor():
+                return
+            self.open_global_queue(state=self.state)
             self.status.setText("请在生成队列中多选任务后生成；资源池本身不是生成队列。")
             return
-        from .render_selection import identifiers
-        checked=identifiers(self.state)
-        ids = [identifier for identifier in self.selected_ids() if identifier in checked] if selected else checked
-        if not ids:
-            self.status.setText("没有待生成任务；导入资源后请先用“批量→搭配资源”加入队列。")
-            return
         try:
+            self._commit_edit()
+            from .render_selection import identifiers
+            checked = identifiers(self.state)
+            if selected:
+                checked_ids = set(checked)
+                ids = [identifier for identifier in self.selected_ids() if identifier in checked_ids]
+            else:
+                ids = checked
+            if not ids:
+                if not self.persist_editor(capture=False):
+                    return
+                self.status.setText("没有待生成任务；导入资源后请先用“批量→搭配资源”加入队列。")
+                return
             from .background import validate_batch_outputs
             validate_batch_outputs(self.state, ids)
-            self.store.sync_render_selection(self.state['active_profile'], ids)
-            self.state = self.store.load()
+            if not self.persist_editor(stage_queue=True, selected_ids=ids, capture=False):
+                return
             plan=next(p for p in self.state['render_plans'] if p['profile_id']==self.state['active_profile'] and p['status']=='staged')
         except Exception as error:
             self.status.setText('加入渲染队列失败：' + str(error))
             return
         self.status.setText(f'已加入“{plan["name"]}”的 {len(ids)} 个视频；可切换配置继续添加，最后在全局队列点击开始。')
-        self.open_global_queue()
+        self.open_global_queue(state=self.state)
 
-    def open_global_queue(self):
-        self.render_queue_panel.refresh()
+    def open_global_queue(self, *, state=None, refreshed=False):
+        if not refreshed:
+            self.render_queue_panel.refresh(state=state)
+        self.render_queue_panel.tabs.setCurrentWidget(self.render_queue_panel.queue_page)
         self.right_tabs.setCurrentWidget(self.render_queue_panel)
 
     def sync_render_selection(self):
@@ -1573,9 +1782,10 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         from .render_selection import identifiers
         profile=next(p for p in self.state['profiles'] if p['id']==self.state['active_profile'])
         try:
-            changed=self.store.sync_render_selection(profile['id'],identifiers(self.state),
-                expected_profile_revision=profile.get('revision',0))
-            if changed: self.state=self.store.load()
+            changed, state = self.store.sync_render_selection(profile['id'], identifiers(self.state),
+                expected_profile_revision=profile.get('revision', 0), with_state=True)
+            if changed:
+                self.state = state
             return True
         except (ValueError,OSError) as error:
             self.status.setText('渲染列表未更新：'+str(error))
@@ -1592,13 +1802,12 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         if value==checked(job,self.state.get('render_plans',()),self.state['active_profile']): return
         previous=copy.deepcopy(job)
         job['render_checked']=value
-        if not self.persist():
+        if not self.persist_editor(stage_queue=True):
             job.clear();job.update(previous)
             with QtCore.QSignalBlocker(self.jobs):
                 item.setCheckState(QtCore.Qt.CheckState.Checked if not value else QtCore.Qt.CheckState.Unchecked)
             return
-        self.sync_render_selection()
-        self.render_queue_panel.refresh()
+        self.render_queue_panel.refresh(state=self.state)
 
     def start_staged_plans(self):
         if self.worker is not None or self.import_worker is not None or self.layer_panel.worker is not None or self.image_import_worker is not None:
@@ -1724,12 +1933,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
                 self.render_queue_panel.timing.begin(profile_id, ids)
                 self._render_progress[profile_id] = dict.fromkeys(ids, 0)
                 self._render_stages[profile_id] = dict.fromkeys(ids, '排队中')
-                handle.itemProgress.connect(lambda job_id, value, p=profile_id: self._host_item_progress(p, job_id, value))
-                handle.itemStage.connect(lambda job_id, stage, p=profile_id: self._host_item_stage(p, job_id, stage))
-                handle.progressChanged.connect(lambda message, value, p=profile_id: self._host_batch_progress(p, message, value))
-                handle.completed.connect(lambda result, h=handle, p=profile_id: self._host_batch_result(h, p, result))
-                handle.failed.connect(lambda message, p=profile_id, h=handle: self._host_batch_failed(p, message, handle=h))
-                handle.finished.connect(lambda p=profile_id, h=handle, q=plan: self._host_render_finished(p, h, q))
+                self._connect_host_render(handle, profile_id, plan)
             except Exception as error:
                 if 'handle' in locals():
                     handle.requestInterruption()
@@ -1840,6 +2044,25 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             if value is not None:
                 self.progress_bar.setValue(value)
 
+    def _connect_host_render(self, handle, profile_id, plan):
+        # History retains terminal handles after the editor has been replaced.
+        # No task signal should keep the old editor alive.
+        def connect(signal, method, *prefix, **kwargs):
+            reference = WeakMethod(method)
+
+            def notify(*args):
+                if callback := reference():
+                    callback(*prefix, *args, **kwargs)
+
+            signal.connect(notify)
+
+        connect(handle.itemProgress, self._host_item_progress, profile_id)
+        connect(handle.itemStage, self._host_item_stage, profile_id)
+        connect(handle.progressChanged, self._host_batch_progress, profile_id)
+        connect(handle.completed, self._host_batch_result, handle, profile_id)
+        connect(handle.failed, self._host_batch_failed, profile_id, handle=handle)
+        connect(handle.finished, self._host_render_finished, profile_id, handle, plan)
+
     def _host_batch_result(self, handle, profile_id, result):
         self.render_queue_panel.timing.finish(profile_id, result)
         if profile_id == self.state['active_profile']:
@@ -1854,9 +2077,10 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         if result.get('failed') or result.get('error'):
             from .export_results_ui import show_export_warning
             name=next((p['name'] for p in self.state['profiles'] if p['id']==profile_id),profile_id)
-            handle.set_result_handler(lambda:show_export_warning(self,result,profile=name),pending=True)
+            handle.set_result_handler(partial(show_export_warning, self.parentWidget(), result, profile=name),
+                                      pending=True)
             return
-        handle.set_result_handler(lambda: QtWidgets.QMessageBox.information(self, "文案视频导出结果",
+        handle.set_result_handler(partial(QtWidgets.QMessageBox.information, self.parentWidget(), "文案视频导出结果",
             f"完成 {result['completed']} 个，需处理 {result['failed']} 个。\n" +
             "\n".join(result.get("failures", []) + result.get("paths", []))),
             pending=bool(result.get("failed") or result.get("error")))
@@ -1872,7 +2096,8 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         show_action_error(self,'后台渲染失败',message,profile=name if profile_id!=self.state['active_profile'] else '')
         if handle is not None:
             handle._batch_failure_notified=True
-            handle.set_result_handler(lambda:show_action_error(self,'后台渲染失败',message,profile=name),pending=True)
+            handle.set_result_handler(partial(show_action_error, self.parentWidget(), '后台渲染失败', message, profile=name),
+                                      pending=True)
 
     def _host_render_finished(self, profile_id, handle, plan):
         self.render_queue_panel.timing.finish(profile_id)
@@ -1951,14 +2176,28 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
                 or isinstance(self._batch_after_preview, dict)
                 or self.text_import_dialog is not None and self.text_import_dialog.worker is not None)
 
-    def _set_work_controls(self, busy):
+    def reload_status(self):
+        # Unlike is_batch_busy(), inspect every profile, not just the one on
+        # screen. Never call a method that stops, hides or saves work here.
+        if self._host_plans or self.worker is not None or self.has_local_work():
+            return False, "文案视频仍在渲染、载入素材或收尾，请等结束后再重载。没有取消任务。"
+        if getattr(self, "_close_save_failed", False):
+            return False, "文案视频的修改尚未成功保存，请先重新保存并关闭窗口。"
+        if not self.isHidden() or any(not window.isHidden() for window in self.findChildren(QtWidgets.QDialog)):
+            return False, "请先正常关闭文案视频窗口及其子窗口，再重载插件。"
+        if any(timer.isActive() for timer in (self.edit_timer, self.render_settings_timer,
+                                              self.animation_preview_timer)):
+            return False, "正在保存文案视频设置或收尾，请等结束后再重载。"
+        return True, ""
+
+    def _set_work_controls(self, busy, *, restore_queue_selection=True):
         was_read_only = self.jobs.read_only
         self.refresh_preview_button.setEnabled(not busy)
         self.refresh_associations_action.setEnabled(not busy)
         self.animation_timeline.setEnabled(not busy)
         if getattr(self, 'pool_preview', None) is not None:
             self.pool_preview.setEnabled(not busy)
-        for widget in (self.left_column, self.preview, self.layer_panel, self.project_sections):
+        for widget in (self.left_column, self.preview, self.layer_panel, self.project_tabs):
             widget.setEnabled(not busy)
         # Users must be able to scroll past the first completed rows while the
         # project remains immutable. Browsing never changes the active editor.
@@ -1969,10 +2208,9 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self.menu_bar.setEnabled(not busy or self.state['active_profile'] in self._host_plans)
         for widget in (self.scheme,self.output,self.export_destination_widget):
             widget.setEnabled(not busy)
-        self.global_queue_button.setEnabled(True)
         self.stop_button.setEnabled(busy)
         self.update_navigation_busy(busy)
-        if was_read_only and not busy and not self._loading and not self.is_batch_busy():
+        if restore_queue_selection and was_read_only and not busy and not self._loading and not self.is_batch_busy():
             self._selection_changed(self.jobs.currentRow())
 
     def cancel_work(self, *, cancel_host=True):
@@ -1984,7 +2222,6 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self._batch_after_preview = None
         self.stop_playback()
         self.preview.cancel_drag()
-        self.geometry_preview_timer.stop()
         self._preview_pending = None
         self._overlay_pending = None
         self._overlay_request = None
@@ -2031,7 +2268,6 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             self._set_work_controls(False)
         self.stop_playback()
         self.preview.cancel_drag()
-        self.geometry_preview_timer.stop()
         if not self.is_batch_busy():
             self.edit_timer.stop()
             if not self.persist():
@@ -2050,7 +2286,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self._preview_accept_results = True
         super().showEvent(event)
         if hasattr(self,'association_access') and not self.is_batch_busy():
-            QtCore.QTimer.singleShot(0,self.refresh_preview)
+            QtCore.QTimer.singleShot(0, self, self.refresh_preview)
         if getattr(self, '_overlay_request', None) is None:
             self.update_preview()
 

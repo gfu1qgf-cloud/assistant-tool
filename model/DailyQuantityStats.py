@@ -21,6 +21,8 @@ from pathlib import Path
 
 from app_paths import DATA_ROOT as APP_ROOT
 from model.DailyQuantityCategories import CategoryStore
+from model.DailyQuantityLocalTasks import LocalTaskClassifications
+from model.DailyQuantityStore import DailyQuantityStore
 from model.GoogleSheetsHelper import (
     column_to_letter,
     extract_spreadsheet_id,
@@ -30,6 +32,7 @@ from model.GoogleSheetsHelper import (
 from model.OdsHelper import ReadTaskOds2
 from model.ReviewSubmissionHistory import canonical_review_link, read_review_history
 from model.TaskTableSchema import load_task_table_schema
+from model.TaskIdentity import DEFAULT_CREATOR_LOCATION, default_task_creator
 from model.VideoUploadHistory import (
     VIDEO_SUFFIXES,
     all_video_upload_records,
@@ -91,13 +94,15 @@ def _prepare_video_content(groups, records, cache, drive_service=None, verify=Fa
     return result
 
 
-STATE_FILE = APP_ROOT / "DailyQuantityStats.json"
+STATE_FILE = APP_ROOT / "DailyQuantityStats.sqlite3"
 _LOCK = threading.RLock()
+_STATE_IO_LOCK = threading.RLock()
 _PERIOD_LABELS = {
     "01": ("12点", "12:00"),
     "02": ("18点", "18:00"),
     "03": ("24点", "24:00"),
 }
+MANUAL_REVIEW_STATES = {"passed": "已通过", "needs_changes": "需修改", "pending": "待审核"}
 
 
 def effective_batch_slot(value):
@@ -288,39 +293,48 @@ def _review_index(history=None):
     return statuses
 
 
+def _review_counts_allowed(item, include_pending_reviews=False):
+    status = item["review_status"]
+    return (not item["review_required"] or status == "passed"
+            or (include_pending_reviews and status in {"pending", "untracked"}))
+
+
 def collect_assignments(config, root, records=None, allowed_dates=None,
                         include_unapproved_reviews=False, inspection_records=None,
-                        ignored_file_ids=None, classification_overrides=None, review_overrides=None):
+                        ignored_file_ids=None, classification_overrides=None, review_overrides=None,
+                        manual_review=None, read_only=False, review_history=None,
+                        include_pending_reviews=False):
     """Return one first-delivery assignment per logical finished video."""
     root = Path(root).resolve()
     table_name = str(config.get("task_table_file_name") or "任务登记表格.ods").strip()
-    creator = str(config.get("task_submission_creator") or "").strip()
+    creator = default_task_creator(config)
     warnings = []
-    if not creator:
-        raise ValueError("请先在程序设置 → 整理任务结果填写任务制作人")
     records = all_video_upload_records(config) if records is None else records
-    review_history = read_review_history()
+    review_history = read_review_history() if review_history is None else review_history
     review_statuses = _review_index(review_history)
     first, latest = {}, {}
     ignored_file_ids = set(ignored_file_ids or ())
     classification_overrides = classification_overrides or {}
+    ods_by_path = {}
     for record in records:
         if record.get("source") != "upload":
-            continue
-        ods = _project_ods(root, record, table_name)
-        if ods is None:
             continue
         day = _date(record.get("batch_date"))
         slot = effective_batch_slot(record.get("batch_slot"))
         logical = str(record.get("logical_key") or "").strip()
         if not day or slot not in _PERIOD_LABELS or not logical:
             continue
-        identity = f"{ods.parent.resolve()}|{logical}"
+        local_path = str(record.get("local_file") or "")
+        if local_path not in ods_by_path:
+            ods_by_path[local_path] = _project_ods(root, record, table_name)
+        ods = ods_by_path[local_path]
+        if ods is None:
+            continue
+        # _project_ods already derives this parent from the resolved source.
+        identity = f"{ods.parent}|{logical}"
         order = (day, slot, str(record.get("recorded_at") or ""))
         if identity not in latest or order >= latest[identity][0]:
             latest[identity] = (order, record)
-        if allowed_dates is not None and day not in allowed_dates:
-            continue
         if identity not in first or order < first[identity][0]:
             first[identity] = (order, record, ods)
 
@@ -336,6 +350,13 @@ def collect_assignments(config, root, records=None, allowed_dates=None,
                 str(key).removeprefix("google:")
             )
     for identity, ((day, slot, _), record, ods) in first.items():
+        # Cloud date columns limit where a result can be written, not when
+        # a delivery first happened. Never promote its newer revision.
+        if allowed_dates is not None and day not in allowed_dates:
+            continue
+        if include_pending_reviews and str(record.get("drive_action") or "").startswith("updated"):
+            # If only an overwrite survives in the ledger, it is not proof of a new delivery.
+            continue
         file_id = str(record.get("drive_file_id") or "")
         if rework_to_original.get(file_id) in first_ids:
             continue
@@ -357,15 +378,11 @@ def collect_assignments(config, root, records=None, allowed_dates=None,
             "task_table": str(ods),
             "review_path": bool(_review_upload(record, config.get("review_folder_name"))
                                 or file_id in review_statuses),
-            "review_status": review_statuses.get(file_id, "untracked"),
         }
-        candidate['review_required'] = _requires_review(candidate, review_overrides, review_statuses)
-        if file_id in (review_overrides or {}): candidate['review_required_override'] = review_overrides[file_id]
+        apply_quantity_review(candidate, review_statuses, review_overrides, manual_review)
         if inspection_records is not None:
             inspection_records.append(candidate)
-        if (not include_unapproved_reviews
-                and candidate['review_required']
-                and review_statuses.get(file_id) != "passed"):
+        if not include_unapproved_reviews and not _review_counts_allowed(candidate, include_pending_reviews):
             continue
         if ods not in tasks_by_ods:
             if not ods.is_file():
@@ -374,10 +391,13 @@ def collect_assignments(config, root, records=None, allowed_dates=None,
                 try:
                     tasks, report = ReadTaskOds2(
                         ods, schema=(load_task_table_schema(migrate_legacy=False)
-                                     if inspection_records is not None else load_task_table_schema()),
+                                     if read_only or inspection_records is not None else load_task_table_schema()),
                         return_report=True,
                     )
-                    tasks_by_ods[ods] = tasks
+                    task_index = defaultdict(list)
+                    for task in tasks:
+                        task_index[_key(task.task_id)].append(task)
+                    tasks_by_ods[ods] = task_index
                     absent = [label for field, label in (
                         ("daily_stat_sheet", "每日统计分页"),
                         ("daily_stat_category", "每日统计类别"),
@@ -398,7 +418,7 @@ def collect_assignments(config, root, records=None, allowed_dates=None,
         info = record.get("task") or {}
         task_id = _key(info.get("id"))
         row = info.get("row")
-        candidates = [task for task in tasks if task_id and _key(task.task_id) == task_id]
+        candidates = tasks.get(task_id, ()) if task_id else ()
         if row is not None:
             narrowed = [task for task in candidates if str(task.source_row) == str(row)]
             if narrowed:
@@ -530,9 +550,19 @@ def read_daily_quantity_categories(config, service=None):
     return CategoryStore(config).load()[0]
 
 
-def _load_state(path, strict=False):
+def _sqlite_store(path):
+    path = Path(path)
+    return DailyQuantityStore(path) if path.suffix.casefold() == ".sqlite3" else None
+
+
+def _load_state(path, strict=False, *, scope=None):
+    if store := _sqlite_store(path):
+        return store.load(scope)
+    # Explicit legacy JSON paths are still usable by old diagnostic tools.
     try:
-        data = json.loads(data_file(Path(path)).read_text(encoding="utf-8"))
+        with _STATE_IO_LOCK:
+            content = data_file(Path(path)).read_text(encoding="utf-8")
+        data = json.loads(content)
     except (OSError, ValueError):
         if strict and Path(path).exists():
             raise ValueError("每日数量记录文件无法读取或已损坏，请先恢复备份；未清空或覆盖。") from None
@@ -543,21 +573,35 @@ def _load_state(path, strict=False):
 
 
 def _save_state(path, data):
+    if store := _sqlite_store(path):
+        store.save(data)
+        return
     path = Path(path)
     data_directory(path.parent).ensure(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
     data_file(temporary).write_text_direct(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    data_io.replace(temporary, path)
+    # Readers only wait for local I/O, never a transaction holding _LOCK
+    # while it contacts Google. The published JSON is always a full snapshot.
+    with _STATE_IO_LOCK:
+        data_io.replace(temporary, path)
+
+
+def _cloud_sheet_id(config):
+    url = str(config.get("daily_quantity_sheet_url") or "").strip()
+    if not url:
+        raise ValueError("请先设置每日数量表格链接；本地统计、复制不需要链接。")
+    return extract_spreadsheet_id(url)
 
 
 def _scope_key(config, root):
+    # Keep previously linked records in their existing partition, including
+    # cloud write history. An unlinked root has its own local-only partition.
     url = str(config.get("daily_quantity_sheet_url") or "").strip()
-    if not url:
-        raise ValueError("请先在程序设置 → 整理任务结果填写每日数量表格链接")
-    return f"{extract_spreadsheet_id(url)}|{Path(root).resolve()}"
+    identifier = extract_spreadsheet_id(url) if url else "@local"
+    return f"{identifier}|{Path(root).resolve()}"
 
 
-def _sync_progress_summary(previous):
+def _sync_progress_summary(previous, committed_dates=None):
     """Describe committed local cell records, never scan dates or proposed writes.
 
     The latest recorded date is not a promise that earlier dates are complete.
@@ -565,7 +609,7 @@ def _sync_progress_summary(previous):
     """
     previous = previous if isinstance(previous, dict) else {}
     days = defaultdict(int)
-    cells = previous.get("cells", {})
+    cells = previous.get("cells", {}) if committed_dates is None else {}
     for key, entry in (cells.items() if isinstance(cells, dict) else ()):
         try:
             identity = json.loads(key)
@@ -575,6 +619,8 @@ def _sync_progress_summary(previous):
         if (day and day <= date.today().isoformat() and isinstance(entry, dict)
                 and "written" in entry):
             days[day] += 1
+    if committed_dates is not None:
+        days.update(committed_dates)
     dates = sorted(days)
     warnings = previous.get("last_refresh_warning_count")
     if not isinstance(warnings, int) or isinstance(warnings, bool) or warnings < 0:
@@ -600,8 +646,17 @@ def _record_manual_refresh(next_state, manual_refresh, verified_cells, requested
 def daily_quantity_sync_progress(config, root, state_path=None):
     """Read the current spreadsheet/project's sync progress without network access."""
     scope = _scope_key(config, root)
-    with _LOCK:
-        return _sync_progress_summary(_load_state(state_path or STATE_FILE).get(scope, {}))
+    if store := _sqlite_store(state_path or STATE_FILE):
+        with store.snapshot() as db:
+            return _sqlite_progress(store, db, scope)
+    return _sync_progress_summary(_load_state(state_path or STATE_FILE).get(scope, {}))
+
+
+def _sqlite_progress(store, db, scope):
+    fields = {"updated_at", "last_refresh_warning_count", "last_manual_refresh"}
+    days = store.count_committed_dates(db, scope, date.today().isoformat())
+    previous = store.read_scope(db, scope, parts=fields if days is not None else fields | {"cells"})
+    return _sync_progress_summary(previous, days)
 
 
 def _reject_future_date(day, today=None):
@@ -619,8 +674,8 @@ def repair_future_scan_dates(config, root, corrections, state_path=None, dry_run
     path = Path(state_path or STATE_FILE)
     with _LOCK:
         # A repair must fail closed on malformed state, not replace it with {}.
-        state = json.loads(data_file(path).read_text(encoding="utf-8"))
         scope_key = _scope_key(config, root)
+        state = _load_state(path, strict=True, scope=scope_key)
         original = state.get(scope_key)
         if not isinstance(original, dict):
             raise ValueError("没有找到当前项目和数量表的统计记录。")
@@ -662,9 +717,14 @@ def _included(item):
     the user or from the scan default.  Inferring intent from a review folder or
     missing period could silently count a video that the user excluded.
     """
-    if item.get("quantity_ignored"):
+    if item.get("quantity_ignored") or item.get("possible_revision"):
         return False
     return bool(item.get("included", True))
+
+
+def _revision_deliveries(items):
+    return {(str(item["drive_file_id"]), _date(item.get("batch_date")))
+            for item in items if item.get("possible_revision") and item.get("drive_file_id")}
 
 
 def _requires_review(item, overrides=None, statuses=None, names=None):
@@ -675,34 +735,97 @@ def _requires_review(item, overrides=None, statuses=None, names=None):
                 or normalize_video_identity(item.get('file_name')) in (names or {}))
 
 
-def _with_review_status(items, overrides=None):
+def apply_quantity_review(item, statuses, overrides=None, manual_review=None, names=None):
+    """Local counting verdict wins for this file ID; never changes review history."""
+    file_id = str(item.get("drive_file_id") or "")
+    explicit = ((manual_review or {}).get(file_id) if manual_review is not None
+                else item.get("manual_review_status"))
+    if overrides is not None:
+        item.pop("review_required_override", None)
+        if file_id in overrides:
+            item["review_required_override"] = overrides[file_id]
+    if explicit in MANUAL_REVIEW_STATES:
+        item.update(manual_review_status=explicit, review_required=True, review_status=explicit)
+    else:
+        item.pop("manual_review_status", None)
+        name = normalize_video_identity(item.get("file_name"))
+        item["review_required"] = _requires_review(item, overrides, statuses, names)
+        item["review_status"] = statuses.get(file_id, (names or {}).get(name, "untracked"))
+    return item
+
+
+def _with_review_status(items, overrides=None, manual_review=None):
     statuses = _review_index()
     for item in items:
-        file_id = str(item.get('drive_file_id') or '')
-        if overrides is not None: item.pop('review_required_override', None)
-        if file_id in (overrides or {}): item['review_required_override'] = overrides[file_id]
-        item['review_required'] = _requires_review(item, overrides, statuses)
-        if item['review_required']:
-            file_id = str(item.get("drive_file_id") or "")
-            item["review_status"] = statuses.get(file_id, "untracked")
+        apply_quantity_review(item, statuses, overrides, manual_review)
     return items
 
 
-def external_video_records(config, root, state_path=None):
+def external_video_records(config, root, state_path=None, *, day=None, _scope=None):
     """Return copies of folder-imported videos for the editor."""
-    with _LOCK:
-        scope = _load_state(state_path or STATE_FILE).get(_scope_key(config, root), {})
-        return _with_review_status([dict(item, **_duration_fields(item, scope.get("duration_cache")),
-                                        batch_slot=effective_batch_slot(item.get("batch_slot")),
-                                        included=_included(item))
-                                    for item in scope.get("external_videos", [])], scope.get('review_overrides'))
+    scope = _scope if _scope is not None else _read_local_parts(
+        config, root, state_path, {"external_videos", "duration_cache", "review_overrides", "manual_review"}, video_day=day)
+    return _with_review_status([dict(item, **_duration_fields(item, scope.get("duration_cache")),
+                                    batch_slot=effective_batch_slot(item.get("batch_slot")),
+                                    included=_included(item))
+                                for item in scope.get("external_videos", [])
+                                if day is None or item.get("batch_date") == day],
+                               scope.get("review_overrides"), scope.get("manual_review", {}))
 
 
 def external_video_sources(config, root, state_path=None):
     """Return saved folder links so a previously imported source is easy to rescan."""
-    with _LOCK:
-        scope = _load_state(state_path or STATE_FILE).get(_scope_key(config, root), {})
-        return [dict(item) for item in scope.get("external_folders", [])]
+    scope = _read_local_parts(config, root, state_path, {"external_folders"})
+    return [dict(item) for item in scope.get("external_folders", [])]
+
+
+def _read_local_parts(config, root, state_path, fields, **filters):
+    path = state_path or STATE_FILE
+    key = _scope_key(config, root)
+    if store := _sqlite_store(path):
+        with store.snapshot() as db:
+            return store.read_scope(db, key, parts=fields, **filters)
+    return _load_state(path, strict=True).get(key, {})
+
+
+def daily_quantity_panel_snapshot(config, root, day, sections, state_path=None):
+    """Read a published local snapshot once, with no cloud transaction lock."""
+    path = state_path or STATE_FILE
+    key = _scope_key(config, root)
+    sections = frozenset(sections)
+    progress = None
+    if store := _sqlite_store(path):
+        fields = set()
+        if "sources" in sections:
+            fields.add("external_folders")
+        if sections & {"videos", "reviews"}:
+            fields.update(("external_videos", "review_overrides", "manual_review"))
+        if "videos" in sections:
+            fields.add("duration_cache")
+        if "all_overview" in sections:
+            fields.update(("external_videos", "manual_review", "review_overrides",
+                           "daily_scans", "duration_cache", "content_cache"))
+        with store.snapshot() as db:
+            scope = store.read_scope(db, key, parts=fields,
+                                     video_day=None if sections & {"reviews", "all_overview"} else day)
+            if "progress" in sections:
+                progress = _sqlite_progress(store, db, key)
+    else:
+        scope = _load_state(path, strict=True).get(key, {})
+    result = {}
+    if "progress" in sections:
+        result["progress"] = progress if progress is not None else _sync_progress_summary(scope)
+    if "sources" in sections:
+        result["sources"] = [dict(item) for item in scope.get("external_folders", [])]
+    if "videos" in sections:
+        matcher = LocalTaskClassifications(config, root)
+        result["videos"] = [matcher.apply(item)
+                            for item in external_video_records(config, root, day=day, _scope=scope)]
+    if "reviews" in sections:
+        result["reviews"] = pending_review_quantity_records(config, root, include_manual=True, _scope=scope)
+    if "all_overview" in sections:
+        result["all_overview"] = _all_delivery_overview(config, root, day, scope)
+    return result
 
 
 def inspect_daily_quantity(config, root, state_path=None, records=None):
@@ -712,11 +835,11 @@ def inspect_daily_quantity(config, root, state_path=None, records=None):
     the gaps on dates that have never been scanned. Explicitly ignored items
     stay available for recovery, not in the pending queue.
     """
-    with _LOCK:
-        scope = copy.deepcopy(_load_state(state_path or STATE_FILE, strict=True).get(_scope_key(config, root), {}))
+    scope = _read_local_parts(config, root, state_path, {"external_videos", "review_overrides", "manual_review", "daily_scans"})
     records = all_video_upload_records(config, read_only=True) if records is None else records
     external = _with_review_status([dict(item, included=_included(item))
-                                   for item in scope.get("external_videos", [])], scope.get('review_overrides'))
+                                   for item in scope.get("external_videos", [])],
+                                   scope.get("review_overrides"), scope.get("manual_review", {}))
     candidates = []
     overrides = {str(item.get("drive_file_id") or ""): item for item in external
                  if item.get("upload_history")}
@@ -724,23 +847,28 @@ def inspect_daily_quantity(config, root, state_path=None, records=None):
         config, root, records, include_unapproved_reviews=True,
         inspection_records=candidates, classification_overrides=overrides,
         review_overrides=scope.get('review_overrides'),
+        manual_review=scope.get("manual_review", {}),
     )
     by_id = {str(item.get("drive_file_id") or ""): item for item in candidates
              if item.get("drive_file_id")}
     scanned_days = set(scope.get("daily_scans", {}))
     rows = [item for item in candidates if item["batch_date"] not in scanned_days
             or item.get("quantity_ignored")]
-    rows_by_file = {str(item.get("drive_file_id") or item.get("id")): item for item in rows}
+    def identity(item):
+        return str(item.get("drive_file_id") or item.get("id")), item.get("batch_date")
+    rows_by_file = {identity(item): item for item in rows}
     ignored_by_file = {str(item.get("drive_file_id") or item.get("id")): item
                        for item in external if item.get("quantity_ignored")}
+    local_tasks = LocalTaskClassifications(config, root)
     for item in external:
         source = by_id.get(str(item.get("drive_file_id") or ""))
         if item.get("upload_history") and source:
             # A corrected local task table takes effect on the next inspection.
             item.update(sheet=source["sheet"], category=source["category"])
-        file_id = str(item.get("drive_file_id") or "")
-        rows_by_file[file_id or str(item.get("id"))] = item
-    rows_by_file.update(ignored_by_file)
+        else:
+            local_tasks.apply(item)
+        rows_by_file[identity(item)] = item
+    rows_by_file.update((identity(item), item) for item in ignored_by_file.values())
     options, _revision = CategoryStore(config).load()
     pending, ignored, days = [], [], defaultdict(lambda: {"pending": 0, "ignored": 0})
     visible = []
@@ -757,7 +885,7 @@ def inspect_daily_quantity(config, root, state_path=None, records=None):
         if item.get("quantity_ignored"):
             ignored.append(item)
             days[day]["ignored"] += 1
-        elif reason:
+        elif reason and not item.get("possible_revision"):
             pending.append(item)
             days[day]["pending"] += 1
     return {"records": visible, "pending": pending, "ignored": ignored,
@@ -770,8 +898,8 @@ def set_daily_quantity_ignored(config, root, record_ids, ignored=True, state_pat
     path = Path(state_path or STATE_FILE)
     ids = set(map(str, record_ids))
     with _LOCK:
-        state = _load_state(path, strict=True)
         key = _scope_key(config, root)
+        state = _load_state(path, strict=True, scope=key)
         scope = copy.deepcopy(state.get(key, {}))
         videos = scope.setdefault("external_videos", [])
         known = {str(item.get("id")): item for item in videos}
@@ -805,15 +933,16 @@ def set_daily_quantity_ignored(config, root, record_ids, ignored=True, state_pat
         return len(ids)
 
 
-def pending_review_quantity_records(config, root, state_path=None, records=None):
+def pending_review_quantity_records(config, root, state_path=None, records=None, *, include_manual=False, _scope=None):
     """List review-linked uploads in this project still waiting to be counted."""
     root = Path(root).resolve()
     table_name = str(config.get("task_table_file_name") or "任务登记表格.ods").strip()
     statuses = _review_index()
-    with _LOCK:
-        scope = _load_state(state_path or STATE_FILE).get(_scope_key(config, root), {})
-        external = [dict(item) for item in scope.get("external_videos", [])]
+    scope = _scope if _scope is not None else _read_local_parts(
+        config, root, state_path, {"external_videos", "review_overrides", "manual_review"})
+    external = [dict(item) for item in scope.get("external_videos", [])]
     overrides = scope.get('review_overrides', {})
+    manual = scope.get("manual_review", {})
     review_names = {
         normalize_video_identity(item.get("file_name")): statuses.get(
             str(item.get("drive_file_id") or ""), "untracked"
@@ -822,44 +951,31 @@ def pending_review_quantity_records(config, root, state_path=None, records=None)
     ignored_ids = {str(item.get("drive_file_id") or "") for item in external
                    if item.get("quantity_ignored")}
     result = {}
-    for item in external:
+    def add(item, names=None):
         file_id = str(item.get("drive_file_id") or "")
-        if file_id in ignored_ids:
-            continue
-        name = str(item.get("file_name") or "")
-        if not file_id or not _requires_review(item, overrides, statuses, review_names):
-            continue
-        status = statuses.get(file_id, review_names.get(normalize_video_identity(name),
-                                                        "untracked"))
-        if status == "passed":
-            continue
+        if not file_id or file_id in ignored_ids or file_id in result:
+            return
+        reviewed = apply_quantity_review(dict(item), statuses, overrides, manual, names)
+        status = reviewed["review_status"]
+        explicit = reviewed.get("manual_review_status")
+        if not reviewed["review_required"] or (status == "passed" and not (include_manual and explicit)):
+            return
         result[file_id] = {
-            "drive_file_id": file_id, "file_name": name,
+            "drive_file_id": file_id, "file_name": str(item.get("file_name") or ""),
             "drive_link": str(item.get("drive_link") or ""),
             "batch_date": str(item.get("batch_date") or ""),
             "batch_slot": effective_batch_slot(item.get("batch_slot")),
             "status": status,
         }
-    uploads = all_video_upload_records(config) if records is None else records
+        if explicit:
+            result[file_id]["manual_review_status"] = explicit
+    for item in external:
+        add(item, review_names)
+    uploads = all_video_upload_records(config, read_only=True) if records is None else records
     for record in uploads:
         if record.get("source") != "upload" or _project_ods(root, record, table_name) is None:
             continue
-        file_id = str(record.get("drive_file_id") or "")
-        if file_id in ignored_ids:
-            continue
-        if not file_id or not _requires_review(dict(record, review_path=_review_upload(record, config.get('review_folder_name'))), overrides, statuses):
-            continue
-        status = statuses.get(file_id, "untracked")
-        if status == "passed" or file_id in result:
-            continue
-        result[file_id] = {
-            "drive_file_id": file_id,
-            "file_name": str(record.get("file_name") or ""),
-            "drive_link": str(record.get("drive_link") or ""),
-            "batch_date": str(record.get("batch_date") or ""),
-            "batch_slot": effective_batch_slot(record.get("batch_slot")),
-            "status": status,
-        }
+        add(dict(record, review_path=_review_upload(record, config.get("review_folder_name"))))
     return sorted(result.values(), key=lambda item: (
         item["batch_date"], item["batch_slot"], item["file_name"]
     ), reverse=True)
@@ -872,7 +988,8 @@ def set_daily_quantity_review_required(config, root, file_ids, required, state_p
     if not ids: raise ValueError('请选择有Drive文件ID的视频。')
     path = Path(state_path or STATE_FILE)
     with _LOCK:
-        state = _load_state(path, strict=True); key = _scope_key(config, root)
+        key = _scope_key(config, root)
+        state = _load_state(path, strict=True, scope=key)
         scope = copy.deepcopy(state.get(key, {}))
         videos = scope.setdefault('external_videos', [])
         by_file = {str(item.get('drive_file_id') or ''): item for item in videos}
@@ -950,13 +1067,14 @@ def scan_daily_drive_date(
     records = all_video_upload_records(config) if records is None else records
     scanned_names = {normalize_video_identity(item.get("name")) for item, _ in remote}
     relevant_records = [item for item in records
-                        if normalize_video_identity(item.get("file_name")) in scanned_names]
+                        if normalize_video_identity(item.get("file_name")) in scanned_names
+                        or str(item.get("drive_file_id") or "") in remote_ids]
     known_groups, hint_warnings = collect_assignments(
         config, root, relevant_records, include_unapproved_reviews=True
     )
     by_drive_id = {}
     by_name = defaultdict(set)
-    prior_names = set()
+    prior_names, prior_ids = set(), set()
     for (sheet, delivery_day, _slot, category, _creator), videos in known_groups.items():
         for video in videos:
             classification = (sheet, category)
@@ -966,16 +1084,38 @@ def scan_daily_drive_date(
             name_key = normalize_video_identity(video.get("file_name"))
             by_name[name_key].add(classification)
             if delivery_day < day:
-                prior_names.add(name_key)
+                if name_key:
+                    prior_names.add(name_key)
+                if drive_id:
+                    prior_ids.add(drive_id)
+    # A missing local ODS or changed category must not erase the evidence
+    # that this video was already delivered, especially for Drive shortcuts.
+    root_path = Path(root).resolve()
+    table_name = str(config.get("task_table_file_name") or "任务登记表格.ods").strip()
+    for item in relevant_records:
+        first_day = _date(item.get("batch_date"))
+        if (item.get("source") != "upload" or not first_day or first_day >= day
+                or _project_ods(root_path, item, table_name) is None):
+            continue
+        if name := normalize_video_identity(item.get("file_name")):
+            prior_names.add(name)
+        if file_id := str(item.get("drive_file_id") or ""):
+            prior_ids.add(file_id)
 
     state_path = Path(state_path or STATE_FILE)
     with _LOCK:
-        state = _load_state(state_path)
         scope_key = _scope_key(config, root)
+        state = _load_state(state_path, scope=scope_key)
         scope = dict(state.get(scope_key, {}))
         videos = [dict(item) for item in scope.get("external_videos", [])]
-        by_id = {str(item.get("drive_file_id")): item for item in videos
-                 if item.get("drive_file_id")}
+        by_id = {}
+        for item in videos:
+            file_id = str(item.get("drive_file_id") or "")
+            delivery_day = _date(item.get("batch_date"))
+            if file_id and delivery_day:
+                by_id[file_id, delivery_day] = item
+                if delivery_day < day:
+                    prior_ids.add(file_id)
         seen_ids = set()
         duplicates = defaultdict(list)
         for item, _slot in remote:
@@ -985,17 +1125,20 @@ def scan_daily_drive_date(
                 duplicates[(checksum, size)].append(str(item.get("id") or ""))
         duplicate_ids = {file_id for group in duplicates.values() if len(set(group)) > 1
                          for file_id in group}
-        added = replaced = pending = review = 0
+        local_tasks = LocalTaskClassifications(config, root)
+        added = replaced = pending = review = local_classified = 0
         for item, detected_slot in remote:
             drive_id = str(item.get("id") or "").strip()
             if not drive_id or drive_id in seen_ids:
                 continue
             seen_ids.add(drive_id)
             relative = "/".join(item.get("relative_parts") or (item.get("name") or drive_id,))
-            is_revision = normalize_video_identity(item.get("name")) in prior_names
+            is_revision = drive_id in prior_ids or normalize_video_identity(item.get("name")) in prior_names
             is_review = any(_key(part) == _key(config.get("review_folder_name") or "review")
                             for part in relative.split("/"))
-            entry = by_id.get(drive_id)
+            # A shortcut in a later folder can point to the same ID. Keep its
+            # first delivery row instead of moving it to the later date.
+            entry = by_id.get((drive_id, day))
             if entry is None:
                 entry = next((old for old in videos
                               if old.get("daily_scan_date") == day
@@ -1003,6 +1146,8 @@ def scan_daily_drive_date(
                               and old.get("drive_file_id") not in remote_ids), None)
                 if entry is not None:
                     replaced += 1
+            if entry is not None and entry.get("possible_revision"):
+                is_revision = True
             if entry is None:
                 entry = {
                     "id": uuid.uuid4().hex,
@@ -1020,14 +1165,16 @@ def scan_daily_drive_date(
             slot = detected_slot or (manual_slot if manual_slot in _PERIOD_LABELS else "03")
             if detected_slot:
                 entry.pop("manual_batch_slot", None)
-            if not entry.get("sheet") or not entry.get("category"):
+            if not entry.get("manual_classification") and (not entry.get("sheet") or not entry.get("category")):
                 possible = by_drive_id.get(drive_id) or by_name.get(
                     normalize_video_identity(item.get("name")), set()
                 )
                 if len(possible) == 1:
-                    entry["sheet"], entry["category"] = next(iter(possible))
-            if not entry.get("sheet") or not entry.get("category"):
-                pending += int(not entry.get("quantity_ignored"))
+                    sheet, category = next(iter(possible))
+                    if (not entry.get("sheet") or _key(entry["sheet"]) == _key(sheet)) and (
+                            not entry.get("category") or _key(entry["category"]) == _key(category)):
+                        entry.update(sheet=sheet, category=category)
+                        entry.pop("local_classification_issue", None)
             if is_review:
                 review += 1
             entry.update({
@@ -1045,11 +1192,17 @@ def scan_daily_drive_date(
                 "outside_daily_scan": False,
                 "possible_duplicate": drive_id in duplicate_ids,
                 "possible_revision": is_revision,
+                "included": was_included and not is_revision,
                 "review_path": is_review,
             })
-            if was_included and not is_revision:
-                entry["included"] = True
-            by_id[drive_id] = entry
+            incomplete = not entry.get("sheet") or not entry.get("category")
+            if incomplete:
+                local_tasks.apply(entry)
+                if entry.get("classification_source") == "local_task" and entry.get("sheet") and entry.get("category"):
+                    local_classified += 1
+            if not is_revision and (not entry.get("sheet") or not entry.get("category")):
+                pending += int(not entry.get("quantity_ignored"))
+            by_id[drive_id, day] = entry
         for entry in videos:
             if entry.get("daily_scan_date") == day and entry.get("drive_file_id") not in seen_ids:
                 entry["missing_from_daily"] = True
@@ -1068,14 +1221,15 @@ def scan_daily_drive_date(
         return {
             "date": day, "folder_link": f"https://drive.google.com/drive/folders/{date_folder_id}",
             "found": len(seen_ids), "added": added, "replaced": replaced,
-            "pending": pending,
+            "pending": pending, "local_classified": local_classified,
             "review": review, "possible_duplicates": len(duplicate_ids),
             "possible_revisions": sum(1 for entry in videos
                                       if entry.get("daily_scan_date") == day
                                       and not entry.get("missing_from_daily")
                                       and entry.get("possible_revision")),
             "records": _with_review_status([dict(entry, **_duration_fields(entry, scope.get("duration_cache"))) for entry in videos
-                                            if entry.get("batch_date") == day], scope.get('review_overrides')),
+                                            if entry.get("batch_date") == day], scope.get("review_overrides"),
+                                            scope.get("manual_review", {})),
             "warnings": hint_warnings,
         }
 
@@ -1111,14 +1265,15 @@ def scan_external_video_folder(
     remote_ids = {str(item.get("id") or "") for item in remote}
     state_path = Path(state_path or STATE_FILE)
     with _LOCK:
-        state = _load_state(state_path)
         scope_key = _scope_key(config, root)
+        state = _load_state(state_path, scope=scope_key)
         scope = dict(state.get(scope_key, {}))
         videos = [dict(item) for item in scope.get("external_videos", [])]
         by_id = {(str(item.get("folder_id")), str(item.get("drive_file_id"))): item
                  for item in videos
                  if item.get("drive_file_id")}
-        added = replaced = 0
+        local_tasks = LocalTaskClassifications(config, root)
+        added = replaced = local_classified = 0
         now = datetime.now().astimezone().isoformat(timespec="seconds")
         for item in remote:
             drive_id = str(item.get("id") or "").strip()
@@ -1157,6 +1312,10 @@ def scan_external_video_folder(
                 "relative_path": relative,
                 "missing_from_folder": False,
             })
+            if not entry.get("sheet") or not entry.get("category"):
+                local_tasks.apply(entry)
+                if entry.get("classification_source") == "local_task" and entry.get("sheet") and entry.get("category"):
+                    local_classified += 1
             by_id[(folder_id, drive_id)] = entry
         for entry in videos:
             if entry.get("folder_id") == folder_id and entry.get("drive_file_id") not in remote_ids:
@@ -1176,16 +1335,18 @@ def scan_external_video_folder(
         state[scope_key] = scope
         _save_state(state_path, state)
         return {"found": len(remote), "added": added, "replaced": replaced,
+                "local_classified": local_classified,
                 "records": _with_review_status([dict(item, **_duration_fields(item, scope.get("duration_cache")))
-                            for item in videos], scope.get('review_overrides')), "sources": folders}
+                            for item in videos], scope.get("review_overrides"),
+                            scope.get("manual_review", {})), "sources": folders}
 
 
 def update_external_video_records(config, root, edits, state_path=None):
     """Apply explicit classification/date/include edits by stable local ID."""
     state_path = Path(state_path or STATE_FILE)
     with _LOCK:
-        state = _load_state(state_path, strict=True)
         scope_key = _scope_key(config, root)
+        state = _load_state(state_path, strict=True, scope=scope_key)
         scope = dict(state.get(scope_key, {}))
         videos = [dict(item) for item in scope.get("external_videos", [])]
         pending = {str(item.get("id")): item for item in edits}
@@ -1204,7 +1365,7 @@ def update_external_video_records(config, root, edits, state_path=None):
                 continue
             day = _date(edit.get("batch_date"))
             slot = effective_batch_slot(edit.get("batch_slot"))
-            included = bool(edit.get("included", True)) and not item.get("quantity_ignored")
+            included = _included({**item, "included": edit.get("included", True)})
             if not day:
                 raise ValueError(f"{item.get('file_name')}：交付日期无效，请填写 YYYY-MM-DD")
             _reject_future_date(day)
@@ -1228,11 +1389,17 @@ def update_external_video_records(config, root, edits, state_path=None):
                         f"{item.get('file_name')}：日期和时段由网盘目录确定，"
                         "请修改分类或重新扫描正确的日期目录。"
                     )
+            sheet = str(edit.get("sheet") or "").strip()
+            category = str(edit.get("category") or "").strip()
+            if (sheet, category) != (item.get("sheet", ""), item.get("category", "")):
+                item["manual_classification"] = True
+                item.pop("classification_source", None)
+                item.pop("local_classification_issue", None)
             item.update({
                 "batch_date": day,
                 "batch_slot": slot,
-                "sheet": str(edit.get("sheet") or "").strip(),
-                "category": str(edit.get("category") or "").strip(),
+                "sheet": sheet,
+                "category": category,
                 "included": included,
                 "manual_included": True,
             })
@@ -1247,7 +1414,7 @@ def update_external_video_records(config, root, edits, state_path=None):
         return len(pending)
 
 
-def _external_assignments(scope, creator, local_groups):
+def _external_assignments(scope, creator, local_groups, *, review_history=None, include_pending_reviews=False):
     groups = defaultdict(list)
     warnings = []
     counted_ids = {str(video.get("drive_file_id") or "") for videos in local_groups.values()
@@ -1255,26 +1422,30 @@ def _external_assignments(scope, creator, local_groups):
     seen_ids = set()
     ignored_ids = {str(item.get("drive_file_id") or "")
                    for item in scope.get("external_videos", []) if item.get("quantity_ignored")}
+    revisions = _revision_deliveries(scope.get("external_videos", []))
+    def revision_delivery(item):
+        return bool(item.get("possible_revision") or
+                    (str(item.get("drive_file_id") or ""), _date(item.get("batch_date"))) in revisions)
     scanned_days = set(scope.get("daily_scans", {}))
-    review_statuses = _review_index()
+    review_history = read_review_history() if review_history is None else review_history
+    review_statuses = _review_index(review_history)
     overrides = scope.get('review_overrides')
+    manual = scope.get("manual_review")
     review_names = {
         normalize_video_identity(item.get("file_name")): review_statuses.get(
             str(item.get("drive_file_id") or ""), "untracked"
         )
-        for item in scope.get("external_videos", []) if item.get("review_path") and _requires_review(item, overrides, review_statuses)
+        for item in scope.get("external_videos", []) if item.get("review_path") and not revision_delivery(item)
+        and _requires_review(item, overrides, review_statuses)
     }
 
     def review_passed(item):
-        file_id = str(item.get("drive_file_id") or "")
-        name = normalize_video_identity(item.get("file_name"))
-        if _requires_review(item, overrides, review_statuses, review_names):
-            return review_statuses.get(file_id, review_names.get(name)) == "passed"
-        return True
+        reviewed = apply_quantity_review(dict(item), review_statuses, overrides, manual, review_names)
+        return _review_counts_allowed(reviewed, include_pending_reviews)
 
     def eligible(item):
         day = _date(item.get("batch_date"))
-        return (bool(_included(item) and review_passed(item)
+        return (bool(not revision_delivery(item) and _included(item) and review_passed(item)
                      and item.get("sheet") and item.get("category"))
                 and str(item.get("drive_file_id") or "") not in ignored_ids
                 and effective_batch_slot(item.get("batch_slot")) in _PERIOD_LABELS
@@ -1286,7 +1457,7 @@ def _external_assignments(scope, creator, local_groups):
                            for item in scope.get("external_videos", [])
                            if item.get('review_path') and eligible(item)}
     rework_original_by_id = {}
-    for key, item in read_review_history().get("items", {}).items():
+    for key, item in review_history.get("items", {}).items():
         rework_key = canonical_review_link(item.get("rework_link"))
         if (str(key).startswith("google:") and rework_key.startswith("google:")
                 and rework_key != key):
@@ -1301,7 +1472,7 @@ def _external_assignments(scope, creator, local_groups):
     for item in scope.get("external_videos", []):
         if str(item.get("drive_file_id") or "") in ignored_ids:
             continue
-        if not _included(item):
+        if revision_delivery(item) or not _included(item):
             continue
         if not review_passed(item):
             continue
@@ -1361,8 +1532,11 @@ def preview_external_day(records, day):
     """Show a local inventory preview without claiming Google Sheet sync succeeded."""
     day = _date(day)
     items = [item for item in records if _date(item.get("batch_date")) == day]
-    missing_slot = missing_category = 0
+    missing_slot = missing_category = excluded_revisions = 0
     for item in items:
+        if item.get("possible_revision"):
+            excluded_revisions += 1
+            continue
         if item.get("quantity_ignored"):
             continue
         slot = effective_batch_slot(item.get("batch_slot"))
@@ -1380,29 +1554,265 @@ def preview_external_day(records, day):
     counted = sum(row["total"] for row in daily_counts)
     return {"date": day, "total_files": len(items), "counted": counted,
             "not_counted": len(items) - counted,
+            "excluded_revisions": excluded_revisions,
             "missing_slot": missing_slot, "missing_category": missing_category,
             "daily_counts": daily_counts,
             "duplicate_exclusions": [item for item in excluded if item["date"] == day]}
 
 
+def _quantity_groups(config, root, scope, records, allowed_dates=None, *, read_only=False, review_history=None,
+                     include_pending_reviews=False):
+    saved = scope.get("external_videos", [])
+    local_tasks = LocalTaskClassifications(config, root)
+    # Old scan records can benefit on a local refresh; no need to download or
+    # rescan Drive. Work on copies so a preview cannot overwrite manual labels.
+    saved = [local_tasks.apply(dict(item)) if not item.get("sheet") or not item.get("category")
+             else item for item in saved]
+    scope = {**scope, "external_videos": saved}
+    review_history = read_review_history() if review_history is None else review_history
+    ignored = {str(item.get("drive_file_id") or "") for item in saved if item.get("quantity_ignored")}
+    classifications = {str(item.get("drive_file_id") or ""): item for item in saved if item.get("upload_history")}
+    groups, warnings = collect_assignments(
+        config, root, records, allowed_dates=allowed_dates, ignored_file_ids=ignored,
+        classification_overrides=classifications, review_overrides=scope.get("review_overrides"),
+        manual_review=scope.get("manual_review", {}), read_only=read_only, review_history=review_history,
+        include_pending_reviews=include_pending_reviews,
+    )
+    scanned = set(scope.get("daily_scans", {}))
+    revisions = _revision_deliveries(saved)
+    scanned_ids = {str(item.get("drive_file_id") or "") for item in saved
+                   if item.get("daily_scan_date") in scanned and not item.get("missing_from_daily")
+                   and (str(item.get("drive_file_id") or ""), _date(item.get("batch_date"))) not in revisions}
+    remaining = {}
+    for key, videos in groups.items():
+        if key[1] not in scanned:
+            kept = [video for video in videos if str(video.get("drive_file_id") or "") not in scanned_ids
+                    and (str(video.get("drive_file_id") or ""), key[1]) not in revisions]
+            if kept:
+                remaining[key] = kept
+    external, external_warnings = _external_assignments(
+        scope, default_task_creator(config), remaining, review_history=review_history,
+        include_pending_reviews=include_pending_reviews,
+    )
+    for key, videos in external.items():
+        remaining.setdefault(key, []).extend(videos)
+    return remaining, warnings + external_warnings
+
+
+def _all_delivery_overview(config, root, day, scope, records=None):
+    """Read-only view: add still-unreviewed first deliveries, never overwrite copies."""
+    records = list(all_video_upload_records(config, read_only=True) if records is None else records)
+    first_days, overwrites = {}, set()
+    for record in records:
+        if record.get("source") != "upload":
+            continue
+        file_id, batch_day = str(record.get("drive_file_id") or ""), _date(record.get("batch_date"))
+        if not file_id or not batch_day:
+            continue
+        if str(record.get("drive_action") or "").startswith("updated"):
+            overwrites.add((file_id, batch_day))
+        else:
+            first_days[file_id] = min(batch_day, first_days.get(file_id, batch_day))
+
+    def protect_revision(item):
+        file_id, batch_day = str(item.get("drive_file_id") or ""), _date(item.get("batch_date"))
+        first_day = first_days.get(file_id)
+        if batch_day and ((first_day and first_day < batch_day)
+                          or ((file_id, batch_day) in overwrites and first_day != batch_day)):
+            return {**item, "possible_revision": True}
+        return item
+
+    # A rescan may retain a shortcut without its revision flag; reconcile
+    # against original upload dates before applying the looser review gate.
+    scope = {**scope, "external_videos": [protect_revision(item) for item in scope.get("external_videos", [])]}
+    groups, _ = _quantity_groups(config, root, scope, records, read_only=True, include_pending_reviews=True)
+    groups = _prepare_video_content(groups, records, dict(scope.get("content_cache", {})))
+    groups, _ = deduplicate_video_groups(groups)
+    groups = {key: videos for key, videos in groups.items() if key[1] == day}
+    groups, _, _ = _adjust_fl_oral_counts(
+        groups, CategoryStore(config).load()[0], dict(scope.get("duration_cache", {}))
+    )
+    return {"date": day, "daily_counts": _daily_count_rows(groups)}
+
+
+def set_daily_quantity_manual_review(config, root, file_ids, status, state_path=None):
+    """Persist the verdict and rebuild its local counts together, with no Google calls."""
+    if status is not None and (not isinstance(status, str) or status not in MANUAL_REVIEW_STATES):
+        raise ValueError("无效的人工审核状态。")
+    ids = {str(value) for value in file_ids if value}
+    if not ids:
+        raise ValueError("请选择有网盘文件 ID 的视频。")
+    path = Path(state_path or STATE_FILE)
+    key = _scope_key(config, root)
+    root = Path(root).resolve()
+    creator = default_task_creator(config)
+    table = str(config.get("task_table_file_name") or "任务登记表格.ods").strip()
+    from model.DailyQuantityCopy import update_cached_counts
+    store = _sqlite_store(path)
+
+    with _LOCK:
+        if store is None:
+            state = _load_state(path, strict=True, scope=key)
+            scope = state.setdefault(key, {})
+        else:
+            with store.snapshot() as db:
+                scope_version = store.version(db, key)
+                scope = store.read_scope(db, key, parts={
+                    "external_videos", "daily_scans", "manual_review", "review_overrides",
+                    "content_cache", "duration_cache", "local_previews",
+                }, creator=creator)
+        records = all_video_upload_records(config, read_only=True)
+        known, dates, selected_records = set(), set(), []
+        for item in scope.get("external_videos", []):
+            file_id = str(item.get("drive_file_id") or "")
+            if file_id in ids:
+                known.add(file_id)
+                selected_records.append(item)
+                if day := _date(item.get("batch_date")):
+                    dates.add(day)
+        for item in records:
+            file_id = str(item.get("drive_file_id") or "")
+            if file_id in ids and item.get("source") == "upload" and _project_ods(root, item, table) is not None:
+                known.add(file_id)
+                selected_records.append(item)
+                if day := _date(item.get("batch_date")):
+                    dates.add(day)
+        if ids - known:
+            raise ValueError("所选视频已不在当前统计范围，请重新打开每日数量后再标记。")
+        manual = scope.setdefault("manual_review", {})
+        for file_id in ids:
+            if status is None:
+                manual.pop(file_id, None)
+            else:
+                manual[file_id] = status
+        review_history = read_review_history()
+        groups, warnings = _quantity_groups(config, root, scope, records, read_only=True, review_history=review_history)
+        content_cache = dict(scope.get("content_cache", {}))
+        groups = _prepare_video_content(groups, records, content_cache)
+        previews = scope.setdefault("local_previews", {}).setdefault(creator, {})
+        # A change can displace a known duplicate on another cached date.
+        # Use verified content evidence, never equal filenames, to find it.
+        fingerprints = set()
+        for item in selected_records:
+            version = _duration_fields(item)["duration_version"]
+            cache_key = json.dumps([str(item["drive_file_id"]), version])
+            if fingerprint := video_content_key(item) or video_content_key(content_cache.get(cache_key, {})):
+                fingerprints.add(fingerprint)
+        if fingerprints:
+            for group, videos in groups.items():
+                if group[1] in previews and any(video_content_key(video) in fingerprints for video in videos):
+                    dates.add(group[1])
+        groups, _duplicates = deduplicate_video_groups(groups)
+        groups = {group: videos for group, videos in groups.items() if group[1] in dates}
+        groups, duration_warnings, _adjustments = _adjust_fl_oral_counts(
+            groups, CategoryStore(config).load()[0], dict(scope.get("duration_cache", {}))
+        )
+        counts = _daily_count_rows(groups)
+        warnings = list(dict.fromkeys([*warnings, *duration_warnings]))
+        built = {}
+        for day in sorted(dates):
+            rows = [row for row in counts if row["date"] == day]
+            built[day] = update_cached_counts(previews.get(day), day, rows, warnings, normalize=_key)
+            built[day]["excludes_old_revisions"] = True
+        if store is None:
+            previews.update(built)
+            _save_state(path, state)
+        else:
+            store.save_previews(key, creator, built, scope_version, manual_review=manual)
+        statuses = _review_index(review_history)
+        return {
+            "write_mode": "offline_review", "preview_days": built, "daily_counts": counts,
+            "counted": sum(row["total"] for row in counts), "warnings": warnings,
+            "review_ids": sorted(ids), "review_status": status,
+            "review_statuses": {file_id: statuses[file_id] for file_id in ids if file_id in statuses},
+        }
+
+
+def _refresh_daily_quantity_from_local(config, root, records, path, dates, sheet, dry_run):
+    """Build the manual-copy view without acquiring Google credentials or clients."""
+    from model.DailyQuantityCopy import update_cached_counts, valid_preview
+
+    scope_key = _scope_key(config, root)
+    creator = default_task_creator(config)
+    store = _sqlite_store(path)
+    with _LOCK:
+        if store is None:
+            state = _load_state(path, strict=True, scope=scope_key)
+            scope = state.setdefault(scope_key, {})
+            progress = _sync_progress_summary(scope)
+        else:
+            with store.snapshot() as db:
+                version = store.version(db, scope_key)
+                scope = store.read_scope(db, scope_key, parts={
+                    "external_videos", "daily_scans", "manual_review", "review_overrides",
+                    "content_cache", "duration_cache", "local_previews",
+                }, creator=creator)
+                progress = _sqlite_progress(store, db, scope_key)
+        records = all_video_upload_records(config, read_only=True) if records is None else records
+        groups, warnings = _quantity_groups(config, root, scope, records, read_only=True)
+        groups = _prepare_video_content(groups, records, dict(scope.get("content_cache", {})))
+        groups, duplicates = deduplicate_video_groups(groups)
+        groups = {key: videos for key, videos in groups.items()
+                  if (dates is None or key[1] in dates) and (sheet is None or key[0] == sheet)}
+        categories = CategoryStore(config).load()[0]
+        groups, duration_warnings, adjustments = _adjust_fl_oral_counts(
+            groups, categories, dict(scope.get("duration_cache", {}))
+        )
+        counts = _daily_count_rows(groups)
+        warnings = list(dict.fromkeys([*warnings, *duration_warnings]))
+        previews = scope.setdefault("local_previews", {}).setdefault(creator, {})
+        fallback = next((item for day, item in sorted(previews.items(), reverse=True)
+                         if valid_preview(item, day) and item["tables"]), None)
+        built = {}
+        for day in sorted(dates if dates is not None else {row["date"] for row in counts}):
+            rows = [row for row in counts if row["date"] == day]
+            built[day] = update_cached_counts(
+                previews.get(day), day, rows, warnings, normalize=_key, fallback=fallback)
+            built[day]["excludes_old_revisions"] = True
+            if sheet is not None:
+                built[day]["tables"] = [table for table in built[day]["tables"] if table["sheet"] == sheet]
+        # A one-sheet diagnostic never replaces the whole-day cache.
+        if not dry_run and sheet is None:
+            if store is None:
+                previews.update(built)
+                _save_state(path, state)
+            else:
+                store.save_previews(scope_key, creator, built, version)
+        return {
+            "write_mode": "local", "offline": True, "preview_days": built, "daily_counts": counts,
+            "counted": sum(row["total"] for row in counts), "updated": [],
+            "warnings": list(dict.fromkeys([*warnings, *(w for view in built.values() for w in view["warnings"])])),
+            "duplicate_exclusions": [item for item in duplicates
+                                     if (dates is None or item["date"] in dates)
+                                     and (sheet is None or item["sheet"] == sheet)],
+            "automatic_classifications": adjustments, "category_options": categories,
+            "sync_progress": progress,
+        }
+
+
 def reconcile_daily_quantity(
     config, root, service=None, records=None, state_path=None, dry_run=False,
     drive_service=None, only_sheet=None, only_dates=None, verify_content=False,
-    manual_refresh=False, write_cloud=True,
+    manual_refresh=False, write_cloud=True, read_cloud_template=False,
 ):
-    """Apply verified absolute counts; never guess over a nonempty manual cell."""
+    """Manual-copy mode is local unless a separate template read is explicitly requested."""
     if type(write_cloud) is not bool: raise ValueError('云端填写选项必须为明确的开关值。')
-    scope = _scope_key(config, root)
-    spreadsheet_id = scope.split("|", 1)[0]
     state_path = Path(state_path or STATE_FILE)
     selected_dates = None if only_dates is None else set(only_dates)
     if selected_dates is not None and any(_date(day) != day for day in selected_dates):
         raise ValueError("定向补填日期必须为 YYYY-MM-DD。")
+    if not write_cloud and not read_cloud_template:
+        return _refresh_daily_quantity_from_local(config, root, records, state_path, selected_dates,
+                                                  only_sheet, dry_run)
+    spreadsheet_id = _cloud_sheet_id(config)
+    if not default_task_creator(config):
+        raise ValueError(f"读取或填写本人云端表格区域需要「{DEFAULT_CREATOR_LOCATION}」；本地统计不需要。")
+    scope = _scope_key(config, root)
     def selected(key):
         return (only_sheet is None or key[0] == only_sheet) and (
             selected_dates is None or key[1] in selected_dates)
     with _LOCK:
-        state = _load_state(state_path)
+        state = _load_state(state_path, scope=scope)
         previous = state.get(scope, {})
         old_cells = previous.get("cells", {}) if isinstance(previous, dict) else {}
         # Older records did not distinguish a user exclusion from a scan
@@ -1413,6 +1823,7 @@ def reconcile_daily_quantity(
             for item in previous.get("external_videos", [])
             if item.get("drive_file_id") and item.get("included") is False
             and not item.get("manual_included") and not item.get("quantity_ignored")
+            and not item.get("possible_revision")
         }
         synced_uncertain = {
             str(video.get("drive_file_id"))
@@ -1465,7 +1876,7 @@ def reconcile_daily_quantity(
             for name, item in zip(names, label_response.get("valueRanges", []))
         }
         category_options = _category_options(
-            label_snapshots, str(config.get("task_submission_creator") or "").strip()
+            label_snapshots, default_task_creator(config)
         )
         # Date headers commonly descend through formulas (=G1-1, ...).
         # FORMULA is essential for protecting numeric target cells, but cannot
@@ -1504,37 +1915,9 @@ def reconcile_daily_quantity(
             if (parsed := _date(raw))
         }
         records = all_video_upload_records(config) if records is None else records
-        ignored_ids = {str(item.get("drive_file_id") or "")
-                       for item in previous.get("external_videos", []) if item.get("quantity_ignored")}
-        overrides = {str(item.get("drive_file_id") or ""): item
-                     for item in previous.get("external_videos", []) if item.get("upload_history")}
-        groups, warnings = collect_assignments(
-            config, root, records, allowed_dates=(allowed_dates if write_cloud else None),
-            ignored_file_ids=ignored_ids, classification_overrides=overrides,
-            review_overrides=previous.get('review_overrides'),
+        groups, warnings = _quantity_groups(
+            config, root, previous, records, allowed_dates if write_cloud else None,
         )
-        scanned_days = set(previous.get("daily_scans", {}))
-        scanned_ids = {
-            str(item.get("drive_file_id") or "")
-            for item in previous.get("external_videos", [])
-            if item.get("daily_scan_date") in scanned_days
-            and not item.get("missing_from_daily")
-        }
-        remaining_groups = {}
-        for key, videos in groups.items():
-            if key[1] in scanned_days:
-                continue
-            kept = [video for video in videos
-                    if str(video.get("drive_file_id") or "") not in scanned_ids]
-            if kept:
-                remaining_groups[key] = kept
-        groups = remaining_groups
-        external_groups, external_warnings = _external_assignments(
-            previous, str(config.get("task_submission_creator") or "").strip(), groups
-        )
-        for key, videos in external_groups.items():
-            groups.setdefault(key, []).extend(videos)
-        warnings.extend(external_warnings)
         # Keep old local records and known hashes as deduplication evidence,
         # but do not query unavailable old media for cells no longer on the
         # sheet. A removed date must not block today's independent work.
@@ -1563,7 +1946,7 @@ def reconcile_daily_quantity(
         cache_days = selected_dates if selected_dates is not None else {row['date'] for row in daily_counts}
         if write_cloud: cache_days={day for day in cache_days if day in allowed_dates}
         previews = copy.deepcopy(previous.get('local_previews', {}))
-        creator = str(config.get('task_submission_creator') or '').strip()
+        creator = default_task_creator(config)
         person = previews.setdefault(creator, {})
         built = {}
         for day in sorted(cache_days):
@@ -1571,6 +1954,7 @@ def reconcile_daily_quantity(
             tables, table_warnings = make_copy_tables(day, creator, day_counts, label_snapshots, header_snapshots,
                 owner_rows=_creator_category_rows, periods=_period_columns, normalize=_key)
             built[day] = {'schema':1,'date':day,'tables':tables,'daily_counts':day_counts,
+                'excludes_old_revisions':True,
                 'counted':sum(row['total'] for row in day_counts),
                 'warnings':list(dict.fromkeys([*warnings,*table_warnings])),
                 'cached_at':datetime.now().astimezone().isoformat(timespec='seconds')}
@@ -1686,12 +2070,19 @@ def reconcile_daily_quantity(
 def cached_daily_quantity_preview(config, root, day, state_path=None):
     """Read a saved view only: no scan, history traversal, or Google calls."""
     if _date(day) != day: raise ValueError('请选择有效日期。')
-    with _LOCK:
-        previous = _load_state(state_path or STATE_FILE).get(_scope_key(config,root),{})
-        creator = str(config.get('task_submission_creator') or '').strip()
-        value = previous.get('local_previews',{}).get(creator,{}).get(day)
-        if value is not None:
-            from model.DailyQuantityCopy import valid_preview
-            if not valid_preview(value,day):raise ValueError('该日期缓存格式无效，请点击刷新重建；历史统计和分类未修改。')
-        return {'write_mode':'cache','cache_date':day,'preview_days':{day:copy.deepcopy(value)} if value else {},
-                'cache_miss':not bool(value)}
+    creator = default_task_creator(config)
+    previous = _read_local_parts(config, root, state_path, {"local_previews", "external_videos"},
+                                 video_day=day, revision_only=True, creator=creator, preview_day=day)
+    value = previous.get('local_previews',{}).get(creator,{}).get(day)
+    if value is not None:
+        from model.DailyQuantityCopy import valid_preview
+        if not valid_preview(value,day):raise ValueError('该日期缓存格式无效，请点击刷新重建；历史统计和分类未修改。')
+        if not value.get("excludes_old_revisions") and any(
+            item.get("possible_revision") and _date(item.get("batch_date")) == day
+            for item in previous.get("external_videos", [])
+        ):
+            # Keep the old cache as a layout source, not as valid numbers.
+            return {"write_mode": "cache", "cache_date": day, "preview_days": {},
+                    "cache_miss": True, "cache_stale": True}
+    return {'write_mode':'cache','cache_date':day,'preview_days':{day:copy.deepcopy(value)} if value else {},
+            'cache_miss':not bool(value)}

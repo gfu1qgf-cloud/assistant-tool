@@ -1,5 +1,6 @@
 """Main-thread colour/trimap controls shared by component and node inspectors."""
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .chroma_key import DEFAULTS, MASK_SUFFIXES, key_color, normalize_key
 
 
@@ -40,13 +41,13 @@ class KeyDetails(QtWidgets.QWidget):
         self.browse.clicked.connect(self.choose_mask); self.clear.clicked.connect(self.clear_mask)
         row.addWidget(self.mask, 1); row.addWidget(self.browse); row.addWidget(self.clear)
         box.addLayout(row)
-        tip = QtWidgets.QLabel("白色＝保护主体；黑色＝强制去除；灰色128＝跟随自动。\n"
+        tip = WrappedHint("白色＝保护主体；黑色＝强制去除；灰色128＝跟随自动。\n"
             "支持图片／视频／GIF，透明处不干预；遮罩按素材全幅缩放，动态遮罩从头循环。")
         tip.setWordWrap(True)
         tip.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         box.addWidget(tip)
         form.addRow(self.mask_group)
-        self.note = QtWidgets.QLabel()
+        self.note = WrappedHint()
         self.note.setWordWrap(True)
         self.note.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         form.addRow(self.note)

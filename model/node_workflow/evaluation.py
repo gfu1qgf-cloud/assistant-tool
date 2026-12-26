@@ -120,6 +120,11 @@ class GraphEvaluator:
                     for edge in self.incoming.get((node_id, port.key), [])]
         if port.required and (not upstream or any(value is None for value in upstream)):
             raise GraphError(definition.title + "：必须输入端“" + port.title + "”的上游没有提供资源。")
+        if (any(value is None for value in upstream) and
+                (getattr(port, "required_when_connected", False)
+                 or port.override_active(self.nodes[node_id]["params"]))):
+            raise GraphError(definition.title + "：“" + port.title + "”已接线，但上游没有提供值。"
+                             "请检查上游节点，或断开连线使用面板设置。")
         for value in upstream:
             required = set(port.capabilities)
             if definition.kind == "core.preview" and self.types.get((node_id, False, port.key)) == "video":
@@ -212,8 +217,6 @@ class GraphEvaluator:
         initial = self.input_value(begin_id, bdefinition.inputs[0], scope)
         items = self.input_value(begin_id, bdefinition.inputs[1], scope)
         count = self.input_value(end_id, next(p for p in edefinition.inputs if p.key == "count"), scope)
-        if count is None and self.incoming.get((end_id, "count")):
-            raise ValueError("次数输入已连接，但上游没有提供数值；未改用默认次数。")
         count = params.get("count", 10) if count is None else count
         limit = params.get("limit", 1000)
         if type(count) not in (int, float) or not math.isfinite(count) or int(count) != count or not 0 <= count <= 10000:

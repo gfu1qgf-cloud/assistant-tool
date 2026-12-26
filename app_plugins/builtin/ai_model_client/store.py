@@ -100,6 +100,37 @@ class ChatStore:
         with self.connection() as db:
             return [self.decode(row) for row in db.execute("SELECT * FROM conversations ORDER BY updated DESC")]
 
+    def search_messages(self, query):
+        """Return newest-first message IDs from each conversation's visible branch."""
+        needle = query.strip().casefold()
+        matches = {}
+        if not needle:
+            return matches
+        with self.connection() as db:
+            db.create_function('chat_casefold', 1, str.casefold)
+            try:
+                rows = db.execute("""
+                    WITH RECURSIVE visible(conversation, id, parent_id) AS (
+                        SELECT c.id, m.id, m.parent_id
+                        FROM conversations c JOIN messages m
+                            ON m.id = c.active_leaf AND m.conversation = c.id
+                        UNION ALL
+                        SELECT v.conversation, m.id, m.parent_id
+                        FROM visible v JOIN messages m
+                            ON m.id = v.parent_id AND m.conversation = v.conversation
+                        WHERE m.id < v.id
+                    )
+                    SELECT v.conversation, v.id
+                    FROM visible v JOIN messages m ON m.id = v.id
+                    WHERE instr(chat_casefold(m.text), ?) > 0
+                    ORDER BY v.id DESC
+                """, (needle,))
+                for row in rows:
+                    matches.setdefault(row['conversation'], []).append(row['id'])
+            finally:
+                db.create_function('chat_casefold', 1, None)
+        return matches
+
     def get(self, identifier):
         with self.connection() as db:
             row = self.decode(db.execute("SELECT * FROM conversations WHERE id=?", (identifier,)).fetchone())

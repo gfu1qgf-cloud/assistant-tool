@@ -9,7 +9,7 @@ def alpha_bounds(image):
     image = image.convertToFormat(QtGui.QImage.Format.Format_ARGB32_Premultiplied)
     if image.isNull():
         return QtCore.QRect()
-    data = np.frombuffer(image.constBits().asstring(image.sizeInBytes()), dtype=np.uint8)
+    data = np.frombuffer(bytes(image.constBits()), dtype=np.uint8)
     rows = data.reshape(image.height(), image.bytesPerLine())
     pixels = rows[:, :image.width() * 4].reshape(image.height(), image.width(), 4)
     alpha = pixels[:, :, 3 if sys.byteorder == "little" else 0]
@@ -34,6 +34,16 @@ def render_corner_watermark(layer, width, height):
     image.fill(QtCore.Qt.GlobalColor.transparent)
     if bounds.isEmpty():
         return image, size
+    surface = surface.copy(bounds)
+    from .layer_transform import angle
+    degrees = angle(layer)
+    if degrees:
+        surface = surface.transformed(QtGui.QTransform().rotate(degrees),
+                                      QtCore.Qt.TransformationMode.SmoothTransformation)
+        bounds = alpha_bounds(surface)
+        if bounds.isEmpty():
+            return image, size
+        surface = surface.copy(bounds)
     unit = layer.get("watermark_inset_unit", "pixels")
     mx = round(layer.get("watermark_inset_x", 12) * (width / 100 if unit == "percent" else 1))
     my = round(layer.get("watermark_inset_y", 12) * (height / 100 if unit == "percent" else 1))
@@ -43,7 +53,7 @@ def render_corner_watermark(layer, width, height):
     y = my if corner.startswith("top") else height - my - bounds.height()
     painter = QtGui.QPainter(image)
     try:
-        painter.drawImage(QtCore.QPoint(x, y), surface.copy(bounds))
+        painter.drawImage(QtCore.QPoint(x, y), surface)
     finally:
         painter.end()
     return image, size

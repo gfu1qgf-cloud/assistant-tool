@@ -3,6 +3,7 @@ from functools import wraps
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.AppDataStorage import application_storage
 from model.BrowserBookmarks import (BookmarkLibrary, discover_profiles, run_bookmark_import, run_bookmark_cleanup)
 
@@ -50,7 +51,7 @@ class BrowserBookmarksPanel(QtWidgets.QWidget):
         self.table.customContextMenuRequested.connect(self.context_menu)
         self.table.itemDoubleClicked.connect(lambda _item:self.open_selected())
         layout.addWidget(self.table,1)
-        self.status=QtWidgets.QLabel('书签只保存在本地软件；不会上传网址、浏览历史、Cookie 或密码。',self)
+        self.status=WrappedHint('书签只保存在本地软件；不会上传网址、浏览历史、Cookie 或密码。',self)
         self.status.setWordWrap(True); layout.addWidget(self.status)
         self.search.textChanged.connect(self.refresh)
         self.add_button.clicked.connect(self.add_bookmark)
@@ -147,7 +148,7 @@ class BrowserBookmarksPanel(QtWidgets.QWidget):
             button.clicked.connect(lambda _checked=False,s=state:[listing.item(i).setCheckState(s) for i in range(listing.count())])
         clear=QtWidgets.QCheckBox('导入校验成功后自动清理源书签（需 VC 模式、关闭浏览器，并再次确认）',dialog)
         clear.setChecked(False);layout.addWidget(clear)
-        note=QtWidgets.QLabel('完整网址去重，保留标题和来源；只读取书签，不导入密码、Cookie 或浏览历史。\n'
+        note=WrappedHint('完整网址去重，保留标题和来源；只读取书签，不导入密码、Cookie 或浏览历史。\n'
                              '书签同步可能把清理传播到其他设备或恢复旧书签，程序不会替你关闭同步。',dialog)
         note.setWordWrap(True);layout.addWidget(note)
         buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok|QtWidgets.QDialogButtonBox.StandardButton.Cancel,dialog)

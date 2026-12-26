@@ -190,15 +190,15 @@ def register_path_nodes(registry):
         description="每一部分单独输出。扩展名取最后一段，如 archive.tar.gz 输出 .gz。只处理文字，不读取文件。")
     add("path_join", "拼接路径 · join", inputs=(NodePort("parts", "路径片段（按接线顺序）", "text", multiple=True),),
         build=build_join, description="按接线顺序拼接目录和文件名，右键连线可调整顺序。遵循标准路径规则：后面的绝对路径会替换前面的目录。不创建目录或文件。")
-    add("path_suffix", "修改／移除扩展名", inputs=path_in + (NodePort("extension", "扩展名（可覆盖设置）", "text", required=False),),
+    add("path_suffix", "修改／移除扩展名", inputs=path_in + (NodePort.bound("extension", "扩展名（可覆盖设置）", "text"),),
         parameters=(NodeParameter("extension", "新扩展名 · 留空移除", default=".mp4", required=False), STYLE),
         build=build_suffix, description="仅修改输出路径文字，不重命名或转换原文件。支持 mp4 或 .mp4；只替换最后一段扩展名。")
-    add("path_relative", "相对路径 · relative", inputs=path_in + (NodePort("base", "基准目录（可覆盖设置）", "text", required=False),),
+    add("path_relative", "相对路径 · relative", inputs=path_in + (NodePort.bound("base", "基准目录（可覆盖设置）", "text"),),
         parameters=(NodeParameter("base", "基准目录", required=False), STYLE), build=build_relative,
         description="提取相对基准目录的路径。不同盘符或范围外路径报错；只作文字运算，不验证真实链接位置。")
     add("path_normalize", "规范路径 · normpath", build=build_normalize,
         description="整理重复分隔符、. 和 ..；只作文字运算，不访问磁盘，不展开环境变量，也不改变真实文件。")
-    add("path_match", "路径判断 · 包含／通配符", inputs=path_in + (NodePort("pattern", "匹配文字（可覆盖设置）", "text", required=False),),
+    add("path_match", "路径判断 · 包含／通配符", inputs=path_in + (NodePort.bound("pattern", "匹配文字（可覆盖设置）", "text"),),
         outputs=(NodePort("boolean", "匹配结果 · 真／假", "boolean"),),
         parameters=(NodeParameter("subject", "判断范围", "choice", "path", choices=(
             ("path", "完整路径"), ("name", "文件名 · 含扩展名"), ("stem", "文件名 · 不含扩展名"), ("parent", "父目录"))),

@@ -2,6 +2,7 @@
 import copy
 from pathlib import Path
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .component_ui import Combo
 from .pool_ui import ResourceTable
 from .custom_pools import (POOL_TYPES, MAX_POOL_ITEMS, create_pool, get_pool, add_pool_paths,
@@ -20,7 +21,7 @@ class NewPoolDialog(QtWidgets.QDialog):
         self.name.setPlaceholderText("例如：语音池、片头素材、白色水印")
         self.category, self.kind = Combo(), Combo()
         self.category.addItems(["视觉元素", "听觉元素", "文字元素"])
-        self.note = QtWidgets.QLabel()
+        self.note = WrappedHint()
         self.note.setWordWrap(True)
         form.addRow("名称", self.name)
         form.addRow("类别", self.category)
@@ -64,7 +65,7 @@ class ImagePoolBindingDialog(QtWidgets.QDialog):
         self.mode.addItem("逐视频轮换（跟随池更新）", "rotate")
         self.mode.addItem("固定使用其中一张", "fixed")
         self.mode.setCurrentIndex(0 if layer.get("source") == "pool" else 1)
-        self.note = QtWidgets.QLabel()
+        self.note = WrappedHint()
         self.note.setWordWrap(True)
         form.addRow("资源池", self.pool)
         form.addRow("使用方式", self.mode)
@@ -105,7 +106,68 @@ class CustomPoolController:
     def init_custom_pools(self):
         self.custom_tables, self.custom_pages = {}, {}
         self._image_pool_target = None
+        bar = self.resources.tabBar()
+        bar.setUsesScrollButtons(True)
+        self.resources.setTabsClosable(True)
+        for index in range(bar.count()):
+            for side in (bar.ButtonPosition.LeftSide, bar.ButtonPosition.RightSide):
+                bar.setTabButton(index, side, None)
+        self.resources.tabCloseRequested.connect(self.close_pool_tab)
+        bar.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+        bar.customContextMenuRequested.connect(self.pool_tab_menu)
         self.sync_custom_pools()
+
+    def pool_key_at(self, index):
+        page = self.resources.widget(index)
+        return page.property('resource_key') if page is not None else None
+
+    def custom_pool_key_at(self, index):
+        key = self.pool_key_at(index)
+        return key if key and key.startswith('pool:') else None
+
+    def close_pool_tab(self, index):
+        key = self.custom_pool_key_at(index)
+        if key:
+            self.delete_resource_pool(key=key)
+
+    def pool_tab_menu(self, position):
+        bar = self.resources.tabBar()
+        if self.is_batch_busy():
+            return
+        key = self.pool_key_at(bar.tabAt(position))
+        menu = QtWidgets.QMenu(bar)
+        if key:
+            use = menu.addMenu('使用此池素材')
+            self.add_pool_use_actions(use, key)
+            use.menuAction().setVisible(bool(use.actions()))
+            order = menu.addMenu('使用顺序与互斥')
+            from .pool_order_ui import add_actions
+            add_actions(self, order, key)
+            order.menuAction().setVisible(bool(order.actions()))
+        menu.addAction('新建资源池…', self.new_resource_pool)
+        delete = None
+        if key and key.startswith('pool:'):
+            menu.addSeparator()
+            menu.addAction('重命名此资源池…',
+                           lambda: self._pool_command(key, self.rename_resource_pool))
+            delete = menu.addAction('删除此资源池…')
+        try:
+            selected = menu.exec(bar.mapToGlobal(position))
+            if delete is not None and selected is delete:
+                self.delete_resource_pool(key=key)
+        finally:
+            menu.deleteLater()
+
+    def set_pool_close_enabled(self, enabled):
+        bar = self.resources.tabBar()
+        for page in self.custom_pages.values():
+            index = self.resources.indexOf(page)
+            for side in (bar.ButtonPosition.LeftSide, bar.ButtonPosition.RightSide):
+                button = bar.tabButton(index, side)
+                if button is not None:
+                    button.setEnabled(enabled)
+                    button.setToolTip('删除此资源池…')
+                    button.setAccessibleName('删除资源池 '+bar.tabText(index))
 
     def sync_custom_pools(self):
         from .background_trim import lookup, display
@@ -138,9 +200,7 @@ class CustomPoolController:
                 if kind in {"image", "video", "visual"}:
                     table.setIconSize(QtCore.QSize(48, 48))
                 layout.addWidget(table, 1)
-                note = QtWidgets.QLabel(POOL_TYPES[kind][2] + "。\n上方“添加文件…”导入，“使用素材”选择用途；也可拖入文件。")
-                note.setWordWrap(True)
-                layout.addWidget(note)
+                table.setToolTip(POOL_TYPES[kind][2] + '。可拖入文件。')
                 self.custom_pages[identifier], self.custom_tables[identifier] = page, table
                 self.resources.addTab(page, pool["name"])
             page, table = self.custom_pages[identifier], self.custom_tables[identifier]
@@ -179,6 +239,8 @@ class CustomPoolController:
             del blocker
         for card in getattr(self, "audio_cards", {}).values():
             card.sync_pools(self.state)
+        if hasattr(self, 'project_selector'):
+            self.set_pool_close_enabled(not self.is_batch_busy())
 
     def resource_items(self, key):
         return get_pool(self.state, key[5:])["items"] if key.startswith("pool:") else self.state[key]
@@ -273,17 +335,25 @@ class CustomPoolController:
         if self.persist():
             self.refresh_tables()
 
-    def delete_resource_pool(self):
-        key = self.active_resource()
+    def delete_resource_pool(self, *, key=None):
+        key = key or self.active_resource()
         if self.is_batch_busy() or not key or not key.startswith("pool:"):
             self.status.setText("默认池保留；请选中要删除的自建资源池。")
             return
         pool = get_pool(self.state, key[5:])
-        if QtWidgets.QMessageBox.question(self, "删除资源池", f"删除“{pool['name']}”的池记录？\n原文件及逐行指定的人声保留；图片框保留为自定义轮换。音乐控件会改回默认池；人声控件若绑定此池，会提示失效，需重新选择。") != QtWidgets.QMessageBox.StandardButton.Yes:
+        identifier = pool['id']
+        profile = self.state['active_profile']
+        answer = QtWidgets.QMessageBox.question(
+            self, '删除资源池', f'删除“{pool["name"]}”？原素材文件会保留。\n'
+            '图片控件保留为自定义轮换，背景音乐恢复默认池。绑定此池的人声控件需要重新选池。',
+            QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+            QtWidgets.QMessageBox.StandardButton.No)
+        if answer != QtWidgets.QMessageBox.StandardButton.Yes:
             return
-        if not self.persist():
+        if (profile != self.state['active_profile']
+                or not any(pool['id'] == identifier for pool in self.state['resource_pools'])
+                or not self.persist()):
             return
-        identifier = pool["id"]
         layers = copy.deepcopy(self.state["settings"]["layers"])
         from .components import walk_components
         for layer in walk_components(layers):

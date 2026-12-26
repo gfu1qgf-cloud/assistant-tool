@@ -1,6 +1,7 @@
 """Image-specific controls; the host dialog still owns submission and workers."""
 from pathlib import Path
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .tasks import spreadsheet_id, fingerprint, validate_payload
 from .sheet_profiles import task_kind
 from .image_tasks import image_snapshot, image_sources, bind_image_jobs
@@ -23,7 +24,7 @@ class ImageJobsPage(QtWidgets.QWidget):
         self.cancel = QtWidgets.QPushButton('取消当前操作', self)
         self.cancel.clicked.connect(lambda: plugin.handle.requestInterruption() if plugin.handle else None)
         bar.addWidget(self.cancel); self.cancel.setVisible(False)
-        note = QtWidgets.QLabel('一图一任务。先在主界面选所属任务，再导入原图或选择本地图片；上传前仍须预览确认。已有云端任务需明确绑定接收目录，不重新派发。', self)
+        note = WrappedHint('一图一任务。先在主界面选所属任务，再导入原图或选择本地图片；上传前仍须预览确认。已有云端任务需明确绑定接收目录，不重新派发。', self)
         note.setWordWrap(True); layout.addWidget(note)
         self.table = QtWidgets.QTableWidget(0, 6, self)
         self.table.setHorizontalHeaderLabels(['任务编号', '原图／本地图片', '子类别', '用户需求', '状态', '说明'])
@@ -35,7 +36,7 @@ class ImageJobsPage(QtWidgets.QWidget):
         self.table.cellDoubleClicked.connect(self.edit)
         self.table.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self.menu)
-        layout.addWidget(self.table, 1); self.status = QtWidgets.QLabel('尚未导入图片任务。', self)
+        layout.addWidget(self.table, 1); self.status = WrappedHint('尚未导入图片任务。', self)
         self.status.setWordWrap(True); self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText); layout.addWidget(self.status)
         self.url.editingFinished.connect(lambda: self.run(lambda: plugin.store.save_settings(self.target())))
         self.sheet.editingFinished.connect(lambda: self.run(lambda: plugin.store.save_settings(self.target())))
@@ -142,7 +143,7 @@ class ImageJobsPage(QtWidgets.QWidget):
 def confirm_image_bind(plugin, result):
     dialog = QtWidgets.QDialog(plugin.dialog or plugin.context.parent_widget); dialog.setWindowTitle('绑定已有图片任务的接收目录'); dialog.resize(850, 520)
     layout = QtWidgets.QVBoxLayout(dialog); binding = result['binding']; rows = result['image_bind_choices']
-    label = QtWidgets.QLabel('所属主任务：' + binding['parent_task_id'] + '\n成品接收到：' + str(Path(binding['target_dir'])/'result') + '\n请只选择属于这个主任务的图片行；不会默认把全表交付绑定到同一目录。\n只建立本地接收关系，不重新提交、不改云端状态。Ctrl/Shift多选。', dialog)
+    label = WrappedHint('所属主任务：' + binding['parent_task_id'] + '\n成品接收到：' + str(Path(binding['target_dir'])/'result') + '\n请只选择属于这个主任务的图片行；不会默认把全表交付绑定到同一目录。\n只建立本地接收关系，不重新提交、不改云端状态。Ctrl/Shift多选。', dialog)
     label.setTextFormat(QtCore.Qt.TextFormat.PlainText); label.setWordWrap(True); layout.addWidget(label)
     table = QtWidgets.QTableWidget(len(rows), 4, dialog); table.setHorizontalHeaderLabels(['任务编号','原图','结果','质检'])
     table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)

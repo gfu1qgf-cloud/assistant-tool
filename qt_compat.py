@@ -1,17 +1,26 @@
-"""Central PyQt6 compatibility surface for the application.
+"""Central PySide6 compatibility surface for the application.
 
-The project is migrated to the PyQt6 runtime through this module.  A small
-set of Qt5-style enum aliases is installed here so feature modules do not
-need to carry version checks and the aliases can be removed incrementally.
+A small set of historical aliases keeps feature modules independent of
+binding spelling. No PyQt fallback is allowed in the shipped application.
 """
 
-from PyQt6 import QtCore, QtGui, QtNetwork, QtTest, QtWidgets
+from PySide6 import QtCore, QtGui, QtNetwork, QtTest, QtWidgets, QtWebSockets
+from shiboken6 import delete as delete_qobject, isValid
 
 try:
-    from PyQt6 import QtMultimedia, QtMultimediaWidgets
+    from PySide6 import QtMultimedia, QtMultimediaWidgets
 except ImportError:  # pragma: no cover - optional on stripped installations
     QtMultimedia = None
     QtMultimediaWidgets = None
+
+
+def is_qobject_deleted(obj):
+    return not isValid(obj)
+
+
+QtCore.pyqtSignal = QtCore.Signal
+QtCore.pyqtSlot = QtCore.Slot
+QtCore.pyqtProperty = QtCore.Property
 
 
 def _alias(owner, old_name, enum_owner, new_name=None):
@@ -129,13 +138,12 @@ _alias(QtGui.QTextCursor, "End", QtGui.QTextCursor.MoveOperation)
 # Classes moved from QtWidgets to QtGui in Qt6.
 QtWidgets.QAction = QtGui.QAction
 QtWidgets.QShortcut = QtGui.QShortcut
-QtWidgets.QFileSystemModel = QtGui.QFileSystemModel
+QFileSystemModel = getattr(QtGui, "QFileSystemModel", None) or QtWidgets.QFileSystemModel
 
 # Frequently imported names kept in one place for concise feature imports.
 QApplication = QtWidgets.QApplication
 QDate = QtCore.QDate
 QDir = QtCore.QDir
-QFileSystemModel = QtGui.QFileSystemModel
 QHeaderView = QtWidgets.QHeaderView
 QInputDialog = QtWidgets.QInputDialog
 QLabel = QtWidgets.QLabel

@@ -34,6 +34,7 @@ class AssociationAccess(QtCore.QObject):
         if job.get('source_sheet'):revisions.append(stamp(job['source_sheet']))
         return self.binding_token(job),signature,revisions
 
+    @QtCore.Slot()
     def refresh_rows(self):
         if self.owner.isVisible() and not self.owner.is_batch_busy():self.owner.refresh_tables()
 
@@ -91,5 +92,5 @@ class AssociationAccess(QtCore.QObject):
             source.update(status='待生成',error='')
         owner.edit_timer.stop()
         owner.persist()
-        QtCore.QTimer.singleShot(0,self.refresh_rows)
+        QtCore.QTimer.singleShot(0, self, self.refresh_rows)
         return True

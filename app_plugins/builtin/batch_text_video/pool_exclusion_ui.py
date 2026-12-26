@@ -21,7 +21,7 @@ class PoolExclusionDialog(QtWidgets.QDialog):
             item.setData(QtCore.Qt.ItemDataRole.UserRole,key);item.setFlags(item.flags()|QtCore.Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(QtCore.Qt.CheckState.Checked if key in selected else QtCore.Qt.CheckState.Unchecked)
         layout.addWidget(self.list,1)
-        note=QtWidgets.QLabel('同一成品内，与所选池避开同一个原文件。');note.setWordWrap(True);layout.addWidget(note)
+        self.enabled.setToolTip('同一成品内，与所选池避开同一个原文件。')
         self.enabled.toggled.connect(self.list.setEnabled);self.list.setEnabled(self.enabled.isChecked())
         buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept);buttons.rejected.connect(self.reject);layout.addWidget(buttons)
@@ -57,10 +57,3 @@ def edit(host,key=None):
 def add_action(host,menu,key):
     if pool_key(key) not in choices(host.state):return
     action=menu.addAction('互斥选择…',lambda:edit(host,key));action.setEnabled(not host.is_batch_busy())
-
-
-def install(host):
-    host.pool_exclusion_button=QtWidgets.QToolButton();host.pool_exclusion_button.setText('互斥…')
-    host.pool_exclusion_button.setAccessibleName('素材互斥选择')
-    host.pool_exclusion_button.setToolTip('同一成品内，选择需要避开重复原文件的其他素材池。')
-    host.pool_exclusion_button.clicked.connect(lambda:edit(host))

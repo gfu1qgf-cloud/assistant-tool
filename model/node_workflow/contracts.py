@@ -18,6 +18,40 @@ class NodePort:
     capabilities: Tuple[str, ...] = ()
     # data_type="any" ports sharing a group infer ONE concrete type from the graph.
     type_group: str = ""
+    # Optional to wire, but a wired source must supply a value (no fallback).
+    required_when_connected: bool = False
+    # A wired input owns these saved panel fields, without replacing their defaults.
+    overrides: Tuple[str, ...] = ()
+    # Optional mode guard: (parameter key, tuple of active choice values).
+    override_when: Tuple = ()
+
+    @classmethod
+    def bound(cls, key, title, data_type, *parameters, when=()):
+        return cls(key, title, data_type, required=False,
+                   overrides=parameters or (key,), override_when=when)
+
+    def override_active(self, params):
+        when = getattr(self, 'override_when', ())
+        return bool(getattr(self, 'overrides', ())) and (not when or params.get(when[0]) in when[1])
+
+
+def validate_bindings(inputs, outputs, parameters):
+    keys = {param.key: param for param in parameters}
+    for port in inputs:
+        fields = getattr(port, 'overrides', ())
+        when = getattr(port, 'override_when', ())
+        if (not isinstance(fields, tuple) or any(not isinstance(key, str) or key not in keys for key in fields)
+                or len(fields) != len(set(fields))
+                or not isinstance(when, tuple)
+                or when and (not fields or len(when) != 2
+                             or not isinstance(when[0], str) or when[0] not in keys
+                             or keys[when[0]].kind != 'choice'
+                             or not isinstance(when[1], tuple) or not when[1]
+                             or any(not isinstance(choice, str) or choice not in dict(keys[when[0]].choices)
+                                    for choice in when[1]))):
+            raise ValueError("输入端的参数绑定必须引用本节点已有参数；模式条件必须引用参数及其选项。")
+    if any(getattr(port, 'overrides', ()) or getattr(port, 'override_when', ()) for port in outputs):
+        raise ValueError("只有输入端可以绑定设置参数。")
 
 
 def validate_ports(ports):
@@ -82,16 +116,26 @@ class NodeDefinition:
     # Fixed, process-global name. Empty = independent; only build() is guarded.
     # Implementation metadata, never a user parameter or a saved lock object.
     mutex: str = ""
+    # Explicit, trusted LEX exposure. Normal nodes do not become callable by default.
+    lex: object = None
+    # Function nodes are declared pure by the decorator, not inferred from "compute".
+    pure_function: bool = False
+    # Also permits audited input/structural nodes in a LEX trial's upstream graph.
+    lex_preview_safe: bool = False
 
     def input_ports(self, params=None):
         if self.input_factory is None:
             return self.inputs
-        return validate_ports(self.input_factory(copy.deepcopy(params or {})))
+        ports = validate_ports(self.input_factory(copy.deepcopy(params or {})))
+        validate_bindings(ports, (), self.parameters)
+        return ports
 
     def output_ports(self, params=None):
         if self.output_factory is None:
             return self.outputs
-        return validate_ports(self.output_factory(copy.deepcopy(params or {})))
+        ports = validate_ports(self.output_factory(copy.deepcopy(params or {})))
+        validate_bindings((), ports, self.parameters)
+        return ports
 
     def result_ports(self, params=None):
         return self.output_ports(params) + ((self.terminal_result,) if self.terminal_result is not None else ())

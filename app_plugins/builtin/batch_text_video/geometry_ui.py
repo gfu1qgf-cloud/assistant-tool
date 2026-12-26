@@ -1,6 +1,7 @@
 """Shared, ID-bound position editor; geometry remains in normalized percentages."""
 import copy
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .geometry_anchors import anchor, center, distance, distance_range
 from .layers import MAX_VISUAL_SIZE_PERCENT, normalize_layers
 from .property_pairs import FieldPair
@@ -29,14 +30,14 @@ class GeometryEditor(QtWidgets.QWidget):
         self.units.addItem('百分比 %', 'percent'); self.units.addItem('像素 px', 'pixels')
         self.units.setCurrentIndex(max(0, self.units.findData(unit)))
         self.units.currentIndexChanged.connect(self._unit_changed)
-        self.canvas_label = QtWidgets.QLabel()
+        self.canvas_label = WrappedHint()
         self.canvas_label.setWordWrap(True)
         self.canvas_label.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         unit_row = QtWidgets.QWidget(); unit_layout = QtWidgets.QHBoxLayout(unit_row)
         unit_layout.setContentsMargins(0,0,0,0)
         unit_layout.addWidget(self.units); unit_layout.addWidget(self.canvas_label,1)
         form.addRow('单位', unit_row)
-        self.face_status = QtWidgets.QLabel(); self.face_status.setWordWrap(True)
+        self.face_status = WrappedHint(); self.face_status.setWordWrap(True)
         self.face_status.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         self.face_status.hide(); form.addRow(self.face_status)
         self.units.setToolTip('人脸定位：首帧人脸中心作为位置基准；X/Y是相对画布中心的偏移，0居中，宽高仍为百分比。')
@@ -69,6 +70,14 @@ class GeometryEditor(QtWidgets.QWidget):
         form.addRow('尺寸方式',self.size_mode)
         self.size_pair = FieldPair([('width','宽',self.properties['width']),('height','高',self.properties['height'])])
         form.addRow('尺寸', self.size_pair)
+        self.rotation = QtWidgets.QDoubleSpinBox()
+        self.rotation.setRange(-180, 180)
+        self.rotation.setDecimals(2)
+        self.rotation.setSuffix(' °')
+        self.rotation.setKeyboardTracking(False)
+        self.rotation.setToolTip('正值顺时针旋转整个控件。')
+        self.rotation.valueChanged.connect(self._rotation_changed)
+        form.addRow('旋转角度', self.rotation)
         self.geometry_labels.update(self.position_pair.labels); self.geometry_labels.update(self.size_pair.labels)
         self.snap_button = QtWidgets.QToolButton()
         self.snap_button.setText('一键贴边／居中')
@@ -88,6 +97,7 @@ class GeometryEditor(QtWidgets.QWidget):
         from .size_modes import effective,is_full
         full=is_full(layer or {})
         self.size_mode.setCurrentIndex(max(0,self.size_mode.findData((layer or {}).get('size_mode','fixed'))))
+        self.rotation.setValue((layer or {}).get('layer_rotation', 0))
         if layer:layer=effective(layer)
         face = bool(layer and layer.get('kind') == 'image' and layer.get('position_reference') == 'face')
         face_index = self.units.findData('face')
@@ -163,12 +173,16 @@ class GeometryEditor(QtWidgets.QWidget):
             self.bind(self.layer)
             self.message.emit('位置调整未应用：'+str(error))
             return
-        values = {key: normalized[key] for key in (*GEOMETRY_KEYS, 'position_anchor_x', 'position_anchor_y','size_mode') if key in normalized}
+        values = {key: normalized[key] for key in (*GEOMETRY_KEYS, 'position_anchor_x', 'position_anchor_y','size_mode','layer_rotation') if key in normalized}
         if normalized.get('position_reference','canvas') != self.layer.get('position_reference','canvas'):
             values['position_reference'] = normalized.get('position_reference','canvas')
         self.layer.update(values)
         self.bind(self.layer)
         self.changed.emit(values)
+
+    def _rotation_changed(self, value):
+        if not self.loading and self.layer:
+            self._emit(dict(self.layer, layer_rotation=value))
 
     def _geometry_changed(self, key):
         if self.loading or not self.layer: return

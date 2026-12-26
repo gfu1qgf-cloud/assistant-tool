@@ -2,6 +2,7 @@
 import copy
 from dataclasses import asdict
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.node_workflow.encoding import PARAMETERS, from_parameters, video_encoder_args, audio_encoder_args, summary
 
 
@@ -21,24 +22,24 @@ class CompressionInspector(QtWidgets.QWidget):
         pages['video'].addRow('文件格式',QtWidgets.QLabel('MP4（由导出节点／主程序保存）'))
         self.add(pages['video'],'codec'); self.add(pages['video'],'rate_control')
         for key in ('crf','qp','video_kbps','preset'): self.add(pages['video'],key)
-        note=QtWidgets.QLabel('质量数值越大，压缩越强、细节越少。\n恒定质量不保证体积变小；需要控体积请选择“目标码率”。')
+        note=WrappedHint('质量数值越大，压缩越强、细节越少。\n恒定质量不保证体积变小；需要控体积请选择“目标码率”。')
         note.setWordWrap(True); pages['video'].addRow(note)
         self.add(pages['picture'],'frame_rate',switch='frame_rate_enabled')
         self.add(pages['picture'],'cfr')
         self.add(pages['picture'],'keyframe_seconds',switch='keyframe_enabled')
         self.add(pages['picture'],'resize_enabled')
         for key in ('width','height','resize_mode'): self.add(pages['picture'],key)
-        note=QtWidgets.QLabel('完整画面：宽高作为最大边界。补边、裁切、拉伸：输出精确宽高。默认不改尺寸，不裁画面。')
+        note=WrappedHint('完整画面：宽高作为最大边界。补边、裁切、拉伸：输出精确宽高。默认不改尺寸，不裁画面。')
         note.setWordWrap(True); pages['picture'].addRow(note)
         for key in ('audio','audio_mode','audio_kbps'): self.add(pages['audio'],key)
         self.choice(pages['audio'],'channels','声道',[(0,'原版'),(1,'单声道'),(2,'立体声')])
         self.choice(pages['audio'],'sample_rate','采样率',[(0,'保留原采样率')]+[(n,f'{n} Hz') for n in (8000,11025,12000,16000,22050,24000,32000,44100,48000)])
-        note=QtWidgets.QLabel('Auto 使用指定码率；CBR／ABR 为 MP3 模式。\n保留原编码时，码率、采样率和声道不修改。拼接音轨无法直接复制时会明确提示改用AAC。')
+        note=WrappedHint('Auto 使用指定码率；CBR／ABR 为 MP3 模式。\n保留原编码时，码率、采样率和声道不修改。拼接音轨无法直接复制时会明确提示改用AAC。')
         note.setWordWrap(True); pages['audio'].addRow(note)
         for key in ('profile','tune','faststart','strip_metadata'): self.add(pages['extra'],key)
-        note=QtWidgets.QLabel('字幕、抠像、LUT、叠加继续使用对应节点。此处统一最终编码，不调用Shana、不生成中间视频。')
+        note=WrappedHint('字幕、抠像、LUT、叠加继续使用对应节点。此处统一最终编码，不调用Shana、不生成中间视频。')
         note.setWordWrap(True); pages['extra'].addRow(note)
-        self.info=QtWidgets.QLabel(); self.info.setWordWrap(True); self.info.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.info=WrappedHint(); self.info.setWordWrap(True); self.info.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.info)
         self.loading=False; self.update_groups(); self.update_summary()
 

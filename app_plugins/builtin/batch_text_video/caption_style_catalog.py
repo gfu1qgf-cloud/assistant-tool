@@ -124,6 +124,11 @@ STYLE_DEFAULTS = {'font_family': 'Arimo',
  'speed_trail_step': -8,
  'speed_trail_color': '#FFFFFF',
  'speed_trail_opacity': 80,
+ 'text_depth_enabled': False,
+ 'text_depth_size': 10,
+ 'text_depth_angle': 65,
+ 'text_depth_color': '#41201B',
+ 'text_depth_opacity': 100,
  'floating_amplitude': 8,
  'floating_period': 2.0,
  'bullet_stagger': 0.15,
@@ -237,6 +242,10 @@ STYLE_DEFAULTS = {'font_family': 'Arimo',
  'box_brush_y': 0,
  'box_brush_solid': 100,
  'typewriter_reveal_type': 'word'}
+
+STYLE_DEFAULTS.update(row_palette=[], row_glow=[], row_scales=[], ornament_enabled=False,
+    ornament_kind='glints', ornament_size=18., ornament_density=10, ornament_color='#F6D682', ornament_opacity=70.)
+STYLE_DEFAULTS.update(wipe_enabled=False, wipe_duration=.30, wipe_direction='ltr')
 
 PRESETS = {'焦糖橙_黄高亮': {'karaoke_highlight': True,
              'use_box': True,

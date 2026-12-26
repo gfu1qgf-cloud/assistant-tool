@@ -4,7 +4,7 @@ import threading
 import time
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PIL import Image
 from qt_compat import QtCore, QtGui, QtWidgets
@@ -23,8 +23,10 @@ class Guard:
 
 
 class Context:
-    def __init__(self, manager): self.background_tasks, self.commands = manager, []
+    def __init__(self, manager): self.background_tasks, self.commands, self.authorizations = manager, [], []
     def register_command(self, command): self.commands.append(command)
+    def register_google_authorization(self, definition): self.authorizations.append(definition)
+    def register_node(self, definition): pass
     def submit_background_task(self, **kwargs): return self.background_tasks.submit(owner='google_drive_browser', **kwargs)
 
 
@@ -130,10 +132,65 @@ class DriveBrowserUiTests(unittest.TestCase):
             def appendLog(self,*args,**kwargs): pass
         window=Window(); host=PluginHost(window); plugin=host.install(GoogleDriveBrowserPlugin())
         self.assertIn('google_drive_browser',{entry['plugin_id'] for entry in host.plugin_entries()})
+        bar = QtWidgets.QMenuBar(window)
+        host.attach_main_menu(bar)
+        menus = [action.menu() for action in host.menu.actions() if action.text() == '谷歌网盘助手']
+        self.assertEqual(len(menus),1)
+        self.assertEqual([action.text() for action in menus[0].actions()],
+                         ['浏览与收藏…','所有权转移／接收…','文件夹克隆…','检查文件夹共享（只读）…','撤销指定文件夹共享…','本地同步与按需文件…'])
         self.assertIsNone(plugin.dialog); window.deleteLater()
 
     def test_plugin_registration_is_lazy_and_manageable(self):
         plugin = GoogleDriveBrowserPlugin(); plugin.register(self.context)
-        self.assertEqual(plugin.plugin_id,'google_drive_browser'); self.assertEqual(len(self.context.commands),1)
-        self.assertEqual(self.context.commands[0].command_id,'open'); self.assertIsNone(plugin.dialog)
+        self.assertEqual(plugin.plugin_id,'google_drive_browser')
+        self.assertEqual(plugin.display_name,'谷歌网盘助手')
+        self.assertEqual([item.command_id for item in self.context.commands],
+                         ['open','transfer_ownership','folder_clone','inspect_shares','revoke_shares','cloud_sync'])
+        self.assertEqual([item.purpose_id for item in self.context.authorizations[:5]],
+                         ['ownership','folder_clone','revoke_shares','inspect_shares','independent_sync'])
+        self.assertEqual(self.context.authorizations[3].scopes,('https://www.googleapis.com/auth/drive.readonly',))
+        self.assertEqual(self.context.authorizations[4].scopes,('https://www.googleapis.com/auth/drive.readonly',))
+        self.assertEqual(len(self.context.authorizations),11)
+        self.assertTrue(all(item.select_in_plugin for item in self.context.authorizations))
+        self.assertIsNone(plugin.dialog)
+        self.assertIsNone(plugin.ownership_dialog)
+        self.assertIsNone(plugin.audit_dialog)
         self.assertTrue(plugin.can_close()[0]); plugin.stop()
+
+    def test_sync_dialog_controls_existing_worker_without_stopping_it_on_close(self):
+        from app_plugins.builtin.google_drive_browser import cloud_sync_ui as sync_ui
+        from model.DriveVideoSync import OWNER, PURPOSE
+        context = Mock()
+        context.storage = self.storage.for_plugin(OWNER)
+        context.google_account_choices.return_value = [{'id':'same-account','email':'offline@example.test','ready':True}]
+        context.prepare_google_account.return_value = {
+            'account_id':'same-account','authorization_id':OWNER+'.'+PURPOSE,'authorization_revision':'synthetic'}
+        sync_root = self.root/'independent-local'
+        sync_root.mkdir()
+        dialog = sync_ui.CloudSyncDialog(context)
+        try:
+            dialog.account.setCurrentIndex(1)
+            dialog.folder.setText('https://drive.google.com/drive/folders/TestFolder01234')
+            dialog.root.setText(str(sync_root))
+            dialog.filters.setText('*.MP4；MKV')
+            with patch.object(sync_ui,'worker_running',return_value=False), patch.object(sync_ui,'launch') as launch:
+                launch.return_value.poll.return_value = None
+                dialog.save_start()
+                launch.assert_called_once_with(self.storage.root)
+                self.assertEqual(dialog.saved['suffixes'], '.mp4, .mkv')
+                self.assertNotIn('offline@example.test', str(dialog.saved))
+            with patch.object(sync_ui,'worker_running',return_value=True), patch.object(sync_ui,'launch') as launch:
+                reopened = sync_ui.CloudSyncDialog(context)
+                reopened.refresh_status()
+                self.assertFalse(reopened.root.isEnabled())
+                self.assertTrue(reopened.now_button.isEnabled())
+                old = reopened.saved['command']
+                reopened.sync_now()
+                self.assertNotEqual(old, reopened.saved['command'])
+                reopened.close()
+                self.assertTrue(sync_ui.read(reopened.store, 'settings.json')['enabled'])
+                launch.assert_not_called()
+                reopened.deleteLater()
+        finally:
+            dialog.deleteLater()
+            self.app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)

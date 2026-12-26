@@ -1,5 +1,5 @@
 
-from model.AppDataStorage import data_io, data_file, data_directory
+from model.AppDataStorage import data_io, data_directory
 import hashlib
 import json
 import mimetypes
@@ -12,6 +12,7 @@ import time
 import contextvars
 from contextlib import contextmanager
 from datetime import date
+from functools import partial
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
@@ -51,6 +52,9 @@ def _report_upload(label, fraction=0.0, finished=False):
     if observer is None:
         return
     observer["context"].check_canceled()
+    if "emit" in observer:
+        observer["emit"](label, fraction)
+        return
     done, total = observer["done"], observer["total"]
     observer["context"].report(
         f"上传 {min(done + 1, total)}/{total}：{label}",
@@ -137,45 +141,20 @@ def read_drive_parent_folder_id(configured_value: str = "") -> str:
     return folder_id
 
 
+class DriveAuthorizationRequired(ValueError):
+    """A caller must let the user select or authorize the correct account."""
+
+
 def load_drive_service(profile='task_delivery'):
+    """Use only the managed credential selected for this Drive purpose."""
     require_online("Google Drive 请求")
     from model.GoogleAccounts import load_managed_service
     managed = load_managed_service('drive', profile=profile)
-    if managed is not None:
-        return managed
-    try:
-        from google.auth.transport.requests import Request
-        from google.oauth2.credentials import Credentials
-        from google_auth_oauthlib.flow import InstalledAppFlow
-        from googleapiclient.discovery import build
-    except ImportError as exc:
-        missing_name = getattr(exc, "name", "Google Drive API 依赖")
-        raise SystemExit(
-            "缺少 Google Drive API 依赖。请先在你的 Python 环境安装：\n"
-            "pip install google-api-python-client google-auth google-auth-oauthlib\n"
-            f"当前缺少：{missing_name}"
-        )
-
-    credentials = None
-    if TOKEN_FILE.exists():
-        credentials = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
-
-    if not credentials or not credentials.valid:
-        if credentials and credentials.expired and credentials.refresh_token:
-            credentials.refresh(Request())
-        else:
-            if not CLIENT_SECRET_FILE.exists():
-                raise SystemExit(
-                    f"没找到授权文件：{CLIENT_SECRET_FILE}\n"
-                    "请在 Google Cloud Console 创建 OAuth 桌面客户端，"
-                    "下载 JSON 后改名为 GoogleDriveCredentials.json，放到程序根目录。"
-                )
-            flow = InstalledAppFlow.from_client_secrets_file(str(CLIENT_SECRET_FILE), SCOPES)
-            credentials = flow.run_local_server(port=0)
-
-        data_file(TOKEN_FILE).write_text_direct(credentials.to_json(), encoding="utf-8")
-
-    return build("drive", "v3", credentials=credentials)
+    if managed is None:
+        raise DriveAuthorizationRequired(
+            '当前数据配置尚未为「任务交付 · 网盘上传／统计」选择可用的 Google Drive 账号。'
+            '请点击「网盘账号…」选择并保存能访问该目录的账号。与统计表链接无关。')
+    return managed
 
 
 def escape_query_text(text: str) -> str:
@@ -492,7 +471,8 @@ def execute_resumable_upload(request, local_file: Path, action_text: str) -> Dic
 
         if status:
             percent = int(status.progress() * 100)
-            _report_upload(local_file.name, status.progress())
+            if response is None:
+                _report_upload(local_file.name, status.progress())
             if percent >= last_reported + 5 or percent >= 99:
                 print(f"  进度：{percent}%")
                 last_reported = percent
@@ -715,89 +695,111 @@ def upload_routed_changed_files_to_drive_batch(
     batch_date: date,
     batch_slot: str,
     preferred_file_ids: Optional[Dict[str, str]] = None,
+    *,
+    workers=1,
+    worker_service_factory=None,
 ) -> List[Dict]:
+    from model.DriveUploadQueue import DriveUploadQueue
+
     date_folder_id = get_or_create_remote_folder(service, parent_folder_id, folder_name(batch_date))
     slot_folder_id = get_or_create_remote_folder(service, date_folder_id, batch_slot)
-
-    total = 0
-    synced_files = []
+    observer = _upload_observer.get()
+    synced_files = {}
     prefix_folders = {}
+    target_folders = {}
+    total = 0
     print(f"\nGoogle Drive 上传批次：{folder_name(batch_date)}/{batch_slot}（{batch_date:%Y-%m-%d}）")
+    queue = DriveUploadQueue(service, workers, observer, worker_service_factory)
 
-    for root_dir, changed_files, remote_prefix in routed_file_batches:
-        root_dir = Path(root_dir)
-        remote_prefix = Path(remote_prefix)
-        remote_prefix_folder_id = slot_folder_id
-        remote_prefix_root_folder_id = ""
-        if str(remote_prefix) not in {"", "."}:
-            key = str(remote_prefix)
-            if key not in prefix_folders:
-                prefix_folders[key] = get_or_create_remote_folder_path_with_root(
-                    service, slot_folder_id, remote_prefix)
-            (
-                remote_prefix_folder_id,
-                remote_prefix_root_folder_id,
-            ) = prefix_folders[key]
+    def send_file(client, progress, changed_file, parent, preferred):
+        if progress is None or observer is None:
+            return sync_file(client, changed_file, parent, preferred_file_id=preferred)
+        from model.TaskDeliveryBackground import _LogSignal
+        from model.TaskResultOrganizer import _SignalWriter
+        from model.ThreadOutput import capture_thread_output
 
-        for changed_file in changed_files:
-            changed_file = Path(changed_file)
-            _report_upload(changed_file.name)
-            if not changed_file.exists():
-                print(f"本地文件不存在，跳过：{changed_file}")
-                continue
+        context = observer["context"]
+        token = _upload_observer.set({"context": context, "emit": progress})
+        try:
+            context.check_canceled()
+            with capture_thread_output(_SignalWriter(_LogSignal(context))):
+                return sync_file(client, changed_file, parent, preferred_file_id=preferred)
+        finally:
+            _upload_observer.reset(token)
 
-            try:
-                local_relative_path = changed_file.relative_to(root_dir)
-            except ValueError:
-                local_relative_path = Path(changed_file.name)
+    def accept_file(order, synced, error, changed_file, target_key, prefix_key, fields):
+        nonlocal total
+        total += 1
+        if error is not None:
+            if getattr(getattr(error, "resp", None), "status", None) in (404, 410):
+                target_folders.pop(target_key, None)
+                prefix_folders.pop(prefix_key, None)
+            print(f"上传失败，跳过当前文件：{changed_file.name} -> {type(error).__name__}: {error}")
+        elif synced:
+            synced_files[order] = {**synced, **fields}
+        if queue.workers == 1:
+            note = "（失败，待重试）" if error is not None else "（已处理）"
+            _report_upload(changed_file.name + note, 1.0, finished=True)
 
-            relative_path = local_relative_path
-            if str(remote_prefix) not in {"", "."}:
-                relative_path = remote_prefix / relative_path
+    try:
+        with queue:
+            if queue.workers > 1:
+                print(f"任务交付：最多同时上传 {queue.workers} 个文件。")
+            for root_dir, changed_files, remote_prefix in routed_file_batches:
+                root_dir, remote_prefix = Path(root_dir), Path(remote_prefix)
+                prefix_key = str(remote_prefix)
+                for changed_file in changed_files:
+                    queue.drain()
+                    queue.check()
+                    changed_file = Path(changed_file)
+                    if not changed_file.exists():
+                        print(f"本地文件不存在，跳过：{changed_file}")
+                        continue
+                    if queue.workers == 1:
+                        _report_upload(changed_file.name)
+                    try:
+                        local_relative_path = changed_file.relative_to(root_dir)
+                    except ValueError:
+                        local_relative_path = Path(changed_file.name)
 
-            target_parent_id = get_or_create_remote_folder_path(
-                service,
-                remote_prefix_folder_id,
-                local_relative_path.parent,
-            )
-            try:
-                synced = sync_file(
-                    service,
-                    changed_file,
-                    target_parent_id,
-                    preferred_file_id=(preferred_file_ids or {}).get(
-                        changed_file.name,
-                        "",
-                    ),
-                )
-            except Exception as exc:
-                from model.BackgroundTasks import BackgroundTaskCanceled
-                if isinstance(exc, BackgroundTaskCanceled):
-                    raise
-                print(f"上传失败，跳过当前文件：{changed_file.name} -> {type(exc).__name__}: {exc}")
-                total += 1
-                _report_upload(changed_file.name + "（失败，待重试）", 1.0, finished=True)
-                continue
+                    remote_prefix_folder_id = slot_folder_id
+                    remote_prefix_root_folder_id = ""
+                    relative_path = local_relative_path
+                    if prefix_key not in {"", "."}:
+                        if prefix_key not in prefix_folders:
+                            prefix_folders[prefix_key] = get_or_create_remote_folder_path_with_root(
+                                service, slot_folder_id, remote_prefix)
+                        remote_prefix_folder_id, remote_prefix_root_folder_id = prefix_folders[prefix_key]
+                        relative_path = remote_prefix / relative_path
 
-            if synced:
-                synced["root_dir"] = str(root_dir)
-                synced["relative_path"] = str(relative_path)
-                synced["remote_prefix"] = str(remote_prefix)
-                synced["remote_prefix_folder_id"] = remote_prefix_folder_id
-                synced["remote_prefix_root_folder_id"] = remote_prefix_root_folder_id
-                synced_files.append(synced)
-                observer = _upload_observer.get()
-                if observer is not None:
-                    observer["records"].append(synced)
-            total += 1
-            _report_upload(changed_file.name + "（已处理）", 1.0, finished=True)
+                    relative_parent = local_relative_path.parent
+                    target_key = (remote_prefix_folder_id, relative_parent.parts)
+                    if target_key not in target_folders:
+                        target_folders[target_key] = get_or_create_remote_folder_path(
+                            service, remote_prefix_folder_id, relative_parent)
+                    parent = target_folders[target_key]
+                    preferred = (preferred_file_ids or {}).get(changed_file.name, "")
+                    fields = {"root_dir": str(root_dir), "relative_path": str(relative_path),
+                              "remote_prefix": prefix_key, "remote_prefix_folder_id": remote_prefix_folder_id,
+                              "remote_prefix_root_folder_id": remote_prefix_root_folder_id}
+                    queue.submit((parent, changed_file.name.casefold()), changed_file.name,
+                                 partial(send_file, changed_file=changed_file, parent=parent, preferred=preferred),
+                                 partial(accept_file, changed_file=changed_file, target_key=target_key,
+                                         prefix_key=prefix_key, fields=fields),
+                                 exclusive=bool(preferred))
+        queue.check()
+    finally:
+        records = [synced_files[key] for key in sorted(synced_files)]
+        if observer is not None:
+            observer["records"].extend(records)
 
     if total == 0:
         print("没有本次新增/更新的文件需要上传。")
     else:
         print(f"本次检查上传文件数：{total}")
+    return records
 
-    return synced_files
+
 def upload_local_dirs_to_drive_batch(
     service,
     local_dirs: Iterable[Path],

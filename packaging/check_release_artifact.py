@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sys
+import re
+import stat
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
@@ -16,24 +18,24 @@ REQUIRED_FILES = {
     "app_icon.ico",
     "_internal/任务登记表格.ods",
     "config.example.json",
-    "_internal/pyqt6/qt6/bin/qt6multimedia.dll",
-    "_internal/pyqt6/qt6/plugins/multimedia/ffmpegmediaplugin.dll",
+    "_internal/pyside6/qt6core.dll",
+    "_internal/pyside6/qt6multimedia.dll",
+    "_internal/pyside6/plugins/multimedia/ffmpegmediaplugin.dll",
+    "_internal/shiboken6/shiboken.pyd",
     "_internal/runtime/ffmpeg/ffmpeg.exe",
     "_internal/runtime/ffmpeg/ffprobe.exe",
+    "_internal/runtime/ffmpeg/ffplay.exe",
     "_internal/runtime/ffmpeg/license",
+    "_internal/runtime/ffmpeg/readme.txt",
+    "_internal/runtime/ffmpeg/build_info.txt",
 }
-REQUIRED_FLOW_BRIDGE_FILES = {
-    "background.js", "content-isolated.js", "lzx-background.js", "lzx-content.js",
-    "lzx-options.js", "lzx-page.js", "lzx-reference.js", "manifest.json",
-    "options.html", "source.json", "upstream_license", "upstream_license.list",
-    "injects/flow-proxy.js", "injects/ui.css", "injects/ui.js",
-}
-REQUIRED_FILES.update("browser_extensions/flow_bridge/" + name
-                      for name in REQUIRED_FLOW_BRIDGE_FILES)
+RETIRED_COMPONENT_DIRECTORIES = {"flow_bridge", "flow_adapter", "flow_assistant", "flowcue"}
 PRIVATE_FILES = {
     "googleaccounts.json",
     "config2.json",
     "storage_bootstrap.json",
+    "storage_profiles.json",
+    ".storage_profiles.lock",
     "dailyquantitycategories.json",
     "googledrivecredentials.json",
     "googledrivetoken.json",
@@ -77,8 +79,34 @@ PRIVATE_DIRECTORIES = {
     "人脸数据库",
 }
 
+# This migration branch is allowed to produce local test builds only.
+# Remove an item only after documenting reviewed, version-matched evidence.
+PUBLIC_RELEASE_HOLDS = (
+    "尚未确认 Qt/PySide6/Qt Multimedia 对应源码、许可文本和 DLL 替换验证。",
+    "独立 FFmpeg CLI 的完整对应源码（含外部编码库及构建材料）未齐。",
+    "尚未核实 OpenCV 内置 FFmpeg 二进制的对应源码与再分发材料。",
+)
+GPL_QT_DLL_PREFIXES = (
+    "qt6canvaspainter", "qt6charts", "qt6datavisualization", "qt6graphs",
+    "qt6grpc", "qt6httpserver", "qt6lottie", "qt6networkauth", "qt6qmlcompiler",
+    "qt6quick3d", "qt6quicktimeline", "qt6virtualkeyboard", "qtvirtualkeyboard", "qt6waylandcompositor",
+)
 
-def validate_release_archive(path: str | Path) -> int:
+
+def public_release_blockers(normalized_entries):
+    blockers = list(PUBLIC_RELEASE_HOLDS)
+    if "local-test-only.txt" in normalized_entries:
+        blockers.append("发行包含隔离测试入口。")
+    if any(re.search(r"(?:^|/)av\.libs/(?:lib)?x26[45][^/]*\.dll$", entry) for entry in normalized_entries):
+        blockers.append("PyAV wheel 捆绑 x264/x265：闭源发行须换成经验证的 LGPL-only 构建，不能只看 wheel 的 BSD 声明。")
+    modules = sorted({entry.rsplit("/", 1)[-1] for entry in normalized_entries
+                      if entry.endswith(".dll") and entry.rsplit("/", 1)[-1].startswith(GPL_QT_DLL_PREFIXES)})
+    if modules:
+        blockers.append("发现待排除或单独授权的 Qt DLL：" + "、".join(modules))
+    return blockers
+
+
+def validate_release_archive(path: str | Path, *, public=False) -> int:
     """Return the entry count or raise ValueError without showing file data."""
     archive_path = Path(path)
     if not archive_path.is_file():
@@ -87,6 +115,8 @@ def validate_release_archive(path: str | Path) -> int:
         with ZipFile(archive_path) as archive:
             entries = archive.infolist()
             seen = set()
+            file_entries = set()
+            directories = set()
             violations = []
             for info in entries:
                 name = info.filename.replace("\\", "/")
@@ -94,12 +124,24 @@ def validate_release_archive(path: str | Path) -> int:
                 if (
                     name.startswith("/")
                     or any(part in (".", "..") for part in parts)
-                    or (parts and ":" in parts[0])
+                    or any(":" in part or part.endswith((" ", ".")) for part in parts)
+                    or stat.S_ISLNK(info.external_attr >> 16)
                 ):
                     violations.append(name)
                     continue
                 normalized = "/".join(parts)
-                seen.add(normalized)
+                parent_paths = {"/".join(parts[:i]) for i in range(1, len(parts))}
+                is_dir = name.endswith("/")
+                if (parent_paths & file_entries or normalized in file_entries
+                        or (not is_dir and normalized in directories)):
+                    violations.append(name)
+                    continue
+                directories.update(parent_paths)
+                if is_dir:
+                    directories.add(normalized)
+                else:
+                    file_entries.add(normalized)
+                    seen.add(normalized)
                 # Project developer docs are source-only. Do not reject legal
                 # README/license files supplied by third-party dependencies.
                 if any(parts[index:index + 2] == ['docs', 'developer']
@@ -107,7 +149,8 @@ def validate_release_archive(path: str | Path) -> int:
                     violations.append(name)
                     continue
                 if (
-                    any(part in PRIVATE_DIRECTORIES for part in parts)
+                    any(part in PRIVATE_DIRECTORIES or part in RETIRED_COMPONENT_DIRECTORIES for part in parts)
+                    or any(part in {'pyqt5', 'pyqt6'} or part.startswith(('pyqt5-', 'pyqt6-')) for part in parts)
                     or (parts and parts[-1] in PRIVATE_FILES)
                     or (len(parts) == 1 and parts[0] == "config.json")
                     or (parts and (parts[-1] == ".env" or
@@ -121,7 +164,7 @@ def validate_release_archive(path: str | Path) -> int:
                     or any(part.startswith('组内分享配置') for part in parts)
                     or (parts and parts[-1].startswith('config') and '.json.bak' in parts[-1])
                     or (parts and parts[-1].startswith('.~lock.'))
-                    or (parts and parts[-1].startswith('deliverytodos.sqlite3'))
+                    or (parts and parts[-1].startswith(('deliverytodos.sqlite3', 'dailyquantitystats.sqlite3')))
                     or (len(parts) == 1 and parts[0].startswith('config')
                         and parts[0][6:-5].isdigit() and parts[0].endswith('.json'))
                 ):
@@ -137,15 +180,21 @@ def validate_release_archive(path: str | Path) -> int:
         if violations:
             details.append("发现私有数据、仅供源码的开发文档或不安全路径：" + "、".join(violations[:10]))
         raise ValueError("；".join(details))
+    if public:
+        blockers = public_release_blockers(seen)
+        if blockers:
+            raise ValueError("此包仅供本机测试，禁止发布：\n- " + "\n- ".join(blockers))
     return len(entries)
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print("用法：python packaging/check_release_artifact.py <发布包.zip>", file=sys.stderr)
-        return 2
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive")
+    parser.add_argument("--public", action="store_true", help="另外检查闭源对外发行的授权阻断项")
+    args = parser.parse_args()
     try:
-        count = validate_release_archive(sys.argv[1])
+        count = validate_release_archive(args.archive, public=args.public)
     except (OSError, ValueError) as error:
         print(f"发布包检查失败：{error}", file=sys.stderr)
         return 1

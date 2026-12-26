@@ -106,7 +106,8 @@ class OutputNames:
     def choose(self, base, inputs=(), *, input_identities=None):
         from .engine import safe_output
         from .store import file_identity
-        identities = input_identities if input_identities is not None else {file_identity(p) for p in dict.fromkeys(inputs)}
+        from .source_identities import source_identities
+        identities = input_identities if input_identities is not None else source_identities(inputs)
         base = safe_output(Path(base).parent, Path(base).name, (), input_identities=identities)
         key = file_identity(base)
         index = self.next.get(key, 1)
@@ -125,7 +126,7 @@ def publish(prepared):
     """Move the already verified file; no-clobber is atomic on Windows."""
     from model.AppDataStorage import data_io
     from .engine import safe_output, Cancelled
-    from .store import file_identity
+    from .source_identities import source_identities
     if prepared.overwrite:
         safe_output(prepared.output.parent, prepared.output.name, prepared.source_paths)
         data_io.replace(prepared.target, prepared.output)
@@ -135,7 +136,7 @@ def publish(prepared):
     requested = original if prepared.output.exists() else prepared.output
     while True:
         if prepared.cancel and prepared.cancel.is_set(): raise Cancelled('已取消，未发布临时成品。')
-        identities = {file_identity(path) for path in dict.fromkeys(prepared.source_paths)}
+        identities = source_identities(prepared.source_paths)
         candidate = allocator.choose(requested, input_identities=identities)
         # Recheck sources after choosing a suffix, including changed symlinks.
         safe_output(candidate.parent, candidate.name, (), input_identities=identities)

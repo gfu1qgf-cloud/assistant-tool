@@ -1,6 +1,7 @@
 """One canvas dialog reached from Settings and the project inspector."""
 import copy
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .canvas_settings import CHOICES, KEYS, normalized, summary
 from .component_ui import Combo
 from pathlib import Path
@@ -16,7 +17,7 @@ class CanvasDialog(QtWidgets.QDialog):
         values = normalized(settings)
         self.saved_custom = values
         layout = QtWidgets.QVBoxLayout(self)
-        note = QtWidgets.QLabel('用于当前项目；预览和最终导出使用相同画布。')
+        note = WrappedHint('用于当前项目；预览和最终导出使用相同画布。')
         note.setWordWrap(True); layout.addWidget(note)
         form = QtWidgets.QFormLayout(); layout.addLayout(form)
         self.aspect = Combo()
@@ -34,16 +35,16 @@ class CanvasDialog(QtWidgets.QDialog):
         self.swap_button = QtWidgets.QPushButton('交换宽高')
         self.swap_button.setAutoDefault(False); self.swap_button.clicked.connect(self.swap)
         custom.addRow(self.swap_button); layout.addWidget(self.custom_group)
-        self.description = QtWidgets.QLabel(); self.description.setWordWrap(True)
+        self.description = WrappedHint(); self.description.setWordWrap(True)
         self.description.setMinimumHeight(42); layout.addWidget(self.description)
-        self.reference_label = QtWidgets.QLabel()
+        self.reference_label = WrappedHint()
         self.reference_label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.reference_label.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         self.reference_label.setWordWrap(True); layout.addWidget(self.reference_label)
         self.reference_timer = QtCore.QTimer(self)
         self.reference_timer.setInterval(300)
         self.reference_timer.timeout.connect(self.refresh_reference)
-        hint = QtWidgets.QLabel('更换比例后，请检查文字和图片布局；图层的相对位置与动画参数会保留。')
+        hint = WrappedHint('更换比例后，请检查文字和图片布局；图层的相对位置与动画参数会保留。')
         hint.setWordWrap(True); layout.addWidget(hint)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         self.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setText('应用')

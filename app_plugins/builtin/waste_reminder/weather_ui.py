@@ -3,6 +3,7 @@ import logging
 import traceback
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.OfflineMode import is_offline
 from .weather import CHART_SPANS, PRIVACY, LABELS, number, local_time, location_key, tonight_summary
 from .weather_visuals import WeatherGlyph, ForecastChart, card, weather_icon, dark
@@ -69,7 +70,7 @@ class WeatherTab(QtWidgets.QWidget):
         setting_toggle.toggled.connect(lambda shown: setting_toggle.setArrowType(
             QtCore.Qt.ArrowType.DownArrow if shown else QtCore.Qt.ArrowType.RightArrow))
         layout.addWidget(settings)
-        privacy = QtWidgets.QLabel(PRIVACY)
+        privacy = WrappedHint(PRIVACY)
         privacy.setWordWrap(True)
         settings_layout.addWidget(privacy)
         search = QtWidgets.QHBoxLayout()
@@ -91,7 +92,7 @@ class WeatherTab(QtWidgets.QWidget):
         results.addWidget(self.cities, 1)
         results.addWidget(self.use_button)
         settings_layout.addLayout(results)
-        self.location = QtWidgets.QLabel()
+        self.location = WrappedHint()
         self.location.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.location.setWordWrap(True)
         layout.addWidget(self.location)
@@ -104,7 +105,7 @@ class WeatherTab(QtWidgets.QWidget):
         controls.addWidget(self.interval)
         controls.addStretch(1)
         settings_layout.addLayout(controls)
-        self.message = QtWidgets.QLabel()
+        self.message = WrappedHint()
         self.message.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
@@ -113,7 +114,7 @@ class WeatherTab(QtWidgets.QWidget):
         current_layout.setContentsMargins(14, 10, 14, 10)
         self.glyph = WeatherGlyph()
         current_layout.addWidget(self.glyph)
-        self.current = QtWidgets.QLabel()
+        self.current = WrappedHint()
         self.current.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.current.setWordWrap(True)
         self.current.setStyleSheet("font-size:16px;")
@@ -125,7 +126,7 @@ class WeatherTab(QtWidgets.QWidget):
         tonight_title = QtWidgets.QLabel("🌙 今晚出门投放")
         tonight_title.setStyleSheet("font-weight:600;")
         tonight_layout.addWidget(tonight_title)
-        self.tonight = QtWidgets.QLabel()
+        self.tonight = WrappedHint()
         self.tonight.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.tonight.setWordWrap(True)
         tonight_layout.addWidget(self.tonight)
@@ -139,11 +140,11 @@ class WeatherTab(QtWidgets.QWidget):
         self.chart_range = QtWidgets.QComboBox()
         for hours, title in CHART_SPANS:
             self.chart_range.addItem(title, hours)
-        self.chart_range.setToolTip("普通天气接口最多16天预报；1个月视图的其余日期明确留空，不外推。中键点击图表有小彩蛋。")
+        self.chart_range.setToolTip("普通天气接口最多16天预报；1个月视图的其余日期留空。中键点击图表放球，按住中键蓄力，拖动瞄准，松手沿箭头发射。")
         self.chart_range.currentIndexChanged.connect(self.change_span)
         chart_heading.addWidget(self.chart_range)
         layout.addLayout(chart_heading)
-        self.chart_note = QtWidgets.QLabel()
+        self.chart_note = WrappedHint()
         self.chart_note.setWordWrap(True)
         layout.addWidget(self.chart_note)
         layout.addWidget(self.chart)
@@ -169,7 +170,7 @@ class WeatherTab(QtWidgets.QWidget):
         self.table.setMinimumHeight(310)
         self.table.setMaximumHeight(365)
         layout.addWidget(self.table)
-        source = QtWidgets.QLabel("来源：Open-Meteo · CC BY 4.0 · 最多16天预报；1个月视图超出部分无数据，不是一个月的准确预测。\n远期预报不确定性较高；非官方灾害警报，不改变垃圾日历或投放时间。")
+        source = WrappedHint("来源：Open-Meteo · CC BY 4.0 · 最多16天预报；1个月视图超出部分无数据，不是一个月的准确预测。\n远期预报不确定性较高；非官方灾害警报，不改变垃圾日历或投放时间。")
         source.setWordWrap(True)
         layout.addWidget(source)
         layout.addStretch(1)
@@ -234,7 +235,8 @@ class WeatherTab(QtWidgets.QWidget):
         self.selected_day = day
         self.table.clearSelection()
         for row in range(self.table.rowCount()):
-            if self.table.item(row, 0).data(QtCore.Qt.ItemDataRole.UserRole) == day:
+            item = self.table.item(row, 0)
+            if item is not None and item.data(QtCore.Qt.ItemDataRole.UserRole) == day:
                 self.table.setCurrentCell(row, 0)
                 break
 

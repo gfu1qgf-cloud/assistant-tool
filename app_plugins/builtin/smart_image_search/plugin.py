@@ -1,5 +1,4 @@
 from app_plugins.api import MAIN_MENU, PluginCommand, PluginSettingsPage
-from qt_compat import QtCore
 
 from .settings import CONFIG_KEY, SmartImageSearchSettingsPage, normalize_settings
 
@@ -50,12 +49,6 @@ class SmartImageSearchPlugin:
         self.dialog.showNormal()
         self.dialog.raise_()
         self.dialog.activateWindow()
-        # Once the first index exists, opening the plugin quietly catches up
-        # with images added or removed since the previous session.
-        if (self.dialog.index.count(self.dialog.encoder.model_id)
-                and self.dialog.encoder.model_is_cached()
-                and not self.dialog.is_busy()):
-            QtCore.QTimer.singleShot(0, self.dialog.update_index)
         return self.dialog
 
     def _save_search_settings(self, settings):

@@ -152,4 +152,33 @@ class SourceDirectoryTests(unittest.TestCase):
         self.app.processEvents()
         self.assertTrue(self.dialog.tree.visualItemRect(self.folder("采访/第一机位")).isValid())
         if os.environ.get("SMART_SOURCE_TREE_SCREENSHOT"):
+            self.dialog.source_search.setText("第一机位")
+            self.app.processEvents()
             self.dialog.grab().save(os.environ["SMART_SOURCE_TREE_SCREENSHOT"])
+
+    def test_filter_and_check_visible_leave_hidden_selection_and_grouping_intact(self):
+        dialog = self.dialog
+        dialog._collapse_directories()
+        leaves = dialog._source_items[0]
+        dialog.source_search.setText("采访 第一机位")
+        self.assertEqual(dialog._visible_sources, leaves[3:])
+        self.assertTrue(self.folder("采访/第一机位").isExpanded())
+        self.assertTrue(self.folder("采访/第二机位").isHidden())
+        self.assertIn("含 3 个隐藏", dialog.source_selection_count.text())
+        dialog.uncheck_visible_button.click()
+        self.assertEqual([item.checkState(0) for item in leaves],
+                         [QtCore.Qt.Checked]*3 + [QtCore.Qt.Unchecked]*2)
+        self.assertEqual(dialog.tree.topLevelItem(0).checkState(0), QtCore.Qt.PartiallyChecked)
+        dialog.source_search.clear()
+        self.assertFalse(self.folder("采访").isExpanded())
+        self.assertFalse(any(item.isHidden() for item in leaves))
+        dialog.accept()
+        self.assertEqual(dialog.selected_jobs[0]["sources"], [str(path) for path in self.paths[:3]])
+
+    def test_only_matches_selects_subset_of_checked_sources(self):
+        self.dialog.source_search.setText("第一机位 001.mp4")
+        self.dialog.only_matches_button.click()
+        self.assertIn("已选 1 个视频", self.dialog.source_selection_count.text())
+        self.dialog.source_search.clear()
+        self.dialog.accept()
+        self.assertEqual(self.dialog.selected_jobs[0]["sources"], [str(self.paths[-1])])

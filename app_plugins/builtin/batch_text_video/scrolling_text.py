@@ -14,6 +14,7 @@ DEFAULTS = {
     "scroll_start_offset": 0., "scroll_end_offset": 0., "scroll_edge_fade": 8.,
     "scroll_offset_units": "percent",
     "scroll_start_anchor": "outside", "scroll_end_anchor": "outside",
+    "scroll_follow_target": "",
 }
 MAX_STRIP_PIXELS = 16_777_216
 MAX_STRIP_HEIGHT = 32768
@@ -25,6 +26,11 @@ LEGACY_ANCHORS={'top':'旧版：首端贴顶','center':'旧版：整段居中','
 def normalize_scroll(layer):
     for key, value in DEFAULTS.items():
         layer.setdefault(key, value)
+    target = layer['scroll_follow_target']
+    if not isinstance(target, str) or len(target) > 200:
+        raise ValueError('垂直偏移跟随的目标无效。')
+    if target == layer.get('id'):
+        layer['scroll_follow_target'] = ''
     if layer["text_animation"] not in {"none", "up", "down"}:
         raise ValueError("文字动画方向无效。")
     if layer["scroll_offset_units"] not in {"percent", "pixels"}:
@@ -51,7 +57,8 @@ def is_scrolling(layer):
 def new_scrolling_component():
     from .components import new_text_component
     layer = new_text_component()
-    layer.update(DEFAULTS, name="滚动文字框", text_animation="up", scroll_start_anchor="first_top")
+    layer.update(DEFAULTS, name="滚动文字框", text_animation="up", scroll_start_anchor="first_top",
+                 background_mode="text")
     return layer
 
 
@@ -127,10 +134,9 @@ def rendered_line_bounds(groups,padding,text_height):
     return rows[0],rows[-1]
 
 
-def render_scroll_assets(layer, width, height):
+def _scroll_layout(layer, width, height):
     from .layout import _text_layout, TextDoesNotFit
-    from .text_components import text_padding, draw_text_groups
-    from .text_background import draw_background
+    from .text_components import text_padding
     x, y, bw, bh = box_geometry(layer, width, height)
     if bw*bh > MAX_STRIP_PIXELS:
         raise TextDoesNotFit(layer["name"]+"：滚动文字框面积过大。")
@@ -155,31 +161,47 @@ def render_scroll_assets(layer, width, height):
     th = max(1, math.ceil(total+2*padding))
     if th > MAX_STRIP_HEIGHT or bw*th > MAX_STRIP_PIXELS:
         raise TextDoesNotFit(layer["name"]+"：滚动文案图层过大，请降低最大字号或拆成多个文本框。")
-    following = layer.get("background_enabled") and layer.get("background_mode","box") == "text"
+    following = layer.get('background_enabled') and layer.get('background_mode') in ('text', 'group')
     bleed = [math.ceil(layer.get("background_extra_"+side,0)*scale) if following else 0
              for side in ("left","right","top","bottom")]
     sw, sh = bw+bleed[0]+bleed[1], th+bleed[2]+bleed[3]
     if sh > MAX_STRIP_HEIGHT or sw*sh > MAX_STRIP_PIXELS:
         raise TextDoesNotFit(layer["name"]+"：底色扩展后的滚动图层过大，请缩小扩展值或拆分文案。")
+    geometry = {"x": x, "y": y, "width": bw, "height": bh, "text_height": th, "font_size": size,
+                "strip_left": bleed[0], "strip_top": bleed[2], "line_bounds": rendered_line_bounds(groups, padding, th)}
+    return geometry, groups, padding, scale, following, sw, sh
+
+
+def scroll_geometry(layer, width, height):
+    return _scroll_layout(layer, width, height)[0]
+
+
+def render_scroll_assets(layer, width, height):
+    from .text_components import draw_text_groups
+    from .text_background import GROWING_MODE, draw_background, text_rectangles
+    geometry, groups, padding, scale, following, sw, sh = _scroll_layout(layer, width, height)
+    bw, bh = geometry['width'], geometry['height']
+    left, top = geometry['strip_left'], geometry['strip_top']
     strip, background = _image(sw, sh), _image(bw, bh)
     painter = QtGui.QPainter(strip)
     try:
         if following:
-            draw_background(painter,layer,groups,padding+bleed[0],padding+bleed[2],scale,QtCore.QRectF(0,0,bw,bh))
-        draw_text_groups(painter, groups, layer, padding+bleed[0], padding+bleed[2], scale)
+            draw_background(painter,layer,groups,padding+left,padding+top,scale,QtCore.QRectF(0,0,bw,bh))
+        draw_text_groups(painter, groups, layer, padding+left, padding+top, scale)
     finally:
         painter.end()
-    if text.strip() and layer.get("background_enabled") and not following:
+    growing = None
+    if layer.get('background_enabled') and layer.get('background_mode') == GROWING_MODE:
+        from .scroll_growing_background import GrowingBackground
+        growing = GrowingBackground(layer, text_rectangles(groups, padding, padding), bw, bh, scale)
+    elif layer['text'].strip() and layer.get("background_enabled") and not following:
         painter = QtGui.QPainter(background)
         try:
             painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
             draw_background(painter,layer,groups,padding,padding,scale,QtCore.QRectF(0,0,bw,bh))
         finally:
             painter.end()
-    return {"strip": strip, "background": background, "x": x, "y": y,
-            "width": bw, "height": bh, "text_height": th, "font_size": size,
-            "strip_left":bleed[0],"strip_top":bleed[2],
-            "line_bounds":rendered_line_bounds(groups,padding,th)}
+    return {**geometry, 'strip': strip, 'background': background, 'growing_background': growing}
 
 
 def render_scroll_preview(layer, width, height, *, duration=None, time=None):
@@ -208,8 +230,20 @@ def render_scroll_preview(layer, width, height, *, duration=None, time=None):
     image = _image(width, height)
     painter = QtGui.QPainter(image)
     try:
+        from .layer_transform import angle, turn_painter
+        turn_painter(painter, angle(layer), assets["x"]+bw/2, assets["y"]+bh/2)
         point = QtCore.QPointF(assets["x"], assets["y"])
-        painter.drawImage(point, assets["background"])
+        growing = assets['growing_background']
+        if growing is None:
+            painter.drawImage(point, assets['background'])
+        else:
+            painter.save()
+            try:
+                painter.translate(point)
+                first, last = scroll_endpoints(layer, bh, th, line_bounds=assets['line_bounds'])
+                growing.paint(painter, y, first, last)
+            finally:
+                painter.restore()
         painter.drawImage(point, viewport)
     finally:
         painter.end()
@@ -220,17 +254,26 @@ def prepare_scroll_plane(layer, width, height, duration, directory):
     assets = render_scroll_assets(layer, width, height)
     timing = scroll_timing(layer, duration, assets["height"], assets["text_height"],line_bounds=assets['line_bounds'])
     token = "scroll_"+uuid4().hex
+    growing = assets['growing_background']
+    if growing is not None:
+        surface_width, surface_height = growing.surface_size
+        if surface_width*surface_height > MAX_STRIP_PIXELS:
+            from .layout import TextDoesNotFit
+            raise TextDoesNotFit(layer['name']+'：底色扩展后的滚动图层过大，请缩小扩展值。')
+        if growing.pad_x or growing.pad_y:
+            assets['background'] = _image(surface_width, surface_height)
+        assets['background'].fill(growing.color)
     for key in ("strip", "background"):
         path = Path(directory)/(token+"_"+key+".png")
         if not assets[key].save(str(path), "PNG"):
             raise RuntimeError("滚动文字图层保存失败。")
         assets[key] = str(path)
     assets.update(timing=timing, fade=assets["height"]*layer["scroll_edge_fade"]/100,
-                  opacity=layer["opacity"]/100)
+                  opacity=layer["opacity"]/100, rotation=layer.get("layer_rotation", 0))
     return assets
 
 
-def add_scroll_plane(args, filters, assets, input_index, background, label, duration, fps, *, timing=None):
+def add_scroll_plane(args, filters, assets, input_index, background, label, duration, fps, *, timing=None, cancel=None):
     """Shared batch/node backend. Consumes two PNG inputs; returns their count."""
     bw, bh = assets["width"], assets["height"]
     start, finish, first, last = assets["timing"]
@@ -248,22 +291,57 @@ def add_scroll_plane(args, filters, assets, input_index, background, label, dura
     ]
     moving = prefix+"_clip"
     if assets["fade"] > 0:
+        # The gradient belongs to the viewport and does not move with the text.
+        # Evaluate it once, then multiply just the moving alpha in native code.
         fade = assets["fade"]
-        alpha = f"alpha(X,Y)*min(1,max(0,min(Y,{bh-1}-Y)/{fade:.9f}))"
-        filters.append(f"[{moving}]geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='{alpha}'[{prefix}_fade]")
+        factor = f"min(1,max(0,min(Y,{bh-1}-Y)/{fade:.9f}))"
+        filters += [
+            f"nullsrc=s={bw}x{bh}:r={rate},format=gray,trim=end_frame=1,"
+            f"geq=lum='floor(255*{factor}+0.5)'[{prefix}_gradient]",
+            f"[{moving}]format=rgba,split[{prefix}_rgb][{prefix}_extract]",
+            f"[{prefix}_extract]alphaextract[{prefix}_alpha]",
+            f"[{prefix}_alpha][{prefix}_gradient]blend=all_mode=multiply:"
+            f"eof_action=repeat:repeatlast=1[{prefix}_faded_alpha]",
+            f"[{prefix}_rgb][{prefix}_faded_alpha]alphamerge[{prefix}_fade]",
+        ]
         moving = prefix+"_fade"
-    filters += [
-        f"[{input_index}:v]fps={rate},format=rgba,setpts=PTS-STARTPTS[{prefix}_box]",
-        f"[{prefix}_box][{moving}]overlay=0:0:shortest=1:format=auto,format=rgba,colorchannelmixer=aa={assets['opacity']:.9f}[{prefix}_plane]",
-    ]
+    box = prefix+"_box"
+    filters.append(f"[{input_index}:v]fps={rate},format=rgba,setpts=PTS-STARTPTS[{box}]")
+    growing = assets.get('growing_background')
+    pad_x, pad_y = 0, 0
+    if growing is not None:
+        from .caption_resources import ass_filter
+        script = Path(assets['background']).with_suffix('.ass')
+        growing.write_mask(script, assets['timing'], local_duration, fps, cancel)
+        surface_width, surface_height = growing.surface_size
+        pad_x, pad_y = growing.pad_x, growing.pad_y
+        # Render an opaque white mask before merging it into the solid colour.
+        filters += [f'color=c=black:s={surface_width}x{surface_height}:r={rate}:d={local_duration:.9f},format=rgb24,'
+                    f'setpts=4*PTS,{ass_filter(script)},setpts=PTS/4,format=gbrp,extractplanes=r,'
+                    f'lut=y=val*{growing.opacity/255:.9f}[{prefix}_mask]',
+                    f'[{box}][{prefix}_mask]alphamerge=shortest=1[{prefix}_grown]']
+        box = prefix+"_grown"
+    filters.append(f"[{box}][{moving}]overlay={pad_x}:{pad_y}:shortest=1:format=auto,format=rgba,"
+                   f"colorchannelmixer=aa={assets['opacity']:.9f}[{prefix}_plane]")
+    plane, x, y = prefix+"_plane", str(assets['x']-pad_x), str(assets['y']-pad_y)
+    center = (assets['x']+bw/2, assets['y']+bh/2)
+    if assets.get("rotation"):
+        from .layer_transform import native_rotate
+        filters.append(f"[{plane}]{native_rotate(assets['rotation'])}[{prefix}_rotated]")
+        plane = prefix+"_rotated"
+        x, y = f"{center[0]}-overlay_w/2", f"{center[1]}-overlay_h/2"
     if timing:
         from .overlay_timing import add_timed_plane
         width, height = assets["canvas_width"], assets["canvas_height"]
-        filters += [f"color=c=black@0:s={width}x{height}:r={rate}:d={local_duration:.9f},format=rgba[{prefix}_full_blank]",
-            f"[{prefix}_full_blank][{prefix}_plane]overlay=x={assets['x']}:y={assets['y']}:shortest=1:format=auto[{prefix}_full]"]
-        timed = add_timed_plane(filters, prefix + "_full", prefix + "_timed", width, height, duration, fps, timing,
-                               center=(assets['x']+bw/2, assets['y']+bh/2))
+        if assets.get("rotation"):
+            timed = add_timed_plane(filters, plane, prefix+"_timed", width, height, duration, fps,
+                                    timing, center=center, raw_object=True)
+        else:
+            filters += [f"color=c=black@0:s={width}x{height}:r={rate}:d={local_duration:.9f},format=rgba[{prefix}_full_blank]",
+                f"[{prefix}_full_blank][{plane}]overlay=x={x}:y={y}:shortest=1:format=auto[{prefix}_full]"]
+            timed = add_timed_plane(filters, prefix+"_full", prefix+"_timed", width, height,
+                                    duration, fps, timing, center=center)
         filters.append(f"[{background}][{timed}]overlay=0:0:format=auto:eof_action=pass[{label}]")
     else:
-        filters.append(f"[{background}][{prefix}_plane]overlay=x={assets['x']}:y={assets['y']}:shortest=1:format=auto[{label}]")
+        filters.append(f"[{background}][{plane}]overlay=x='{x}':y='{y}':shortest=1:format=auto[{label}]")
     return 2

@@ -189,7 +189,7 @@ class MattePresetUndoTests(unittest.TestCase):
         ensure_fonts()
 
     def test_quick_edge_preset_is_one_undo_and_redo_restores_all_parameters(self):
-        from PyQt6.QtTest import QTest
+        from PySide6.QtTest import QTest
         from app_plugins.builtin.batch_text_video.layers import normalize_layers
         path = Path(self.temp.name)/'green.png'; helper.sample().save(str(path))
         owner = self.dialog

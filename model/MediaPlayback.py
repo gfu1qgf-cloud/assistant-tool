@@ -89,6 +89,8 @@ class _QtMediaReviewSurface(QtWidgets.QFrame):
 
         self.players = []
         self.audio_outputs = []
+        self._monitor_muted = False
+        self._decode_muted = [False] * decoder_count
         self.video_widgets = []
         self.video_probes = []
         for index in range(decoder_count):
@@ -126,6 +128,18 @@ class _QtMediaReviewSurface(QtWidgets.QFrame):
             self.audio_outputs.append(audio_output)
             self.video_widgets.append(video)
             self.video_probes.append(probe)
+
+    def set_monitor_audio(self, volume, muted):
+        """Adjust local listening without changing media or decoder timing."""
+        volume = max(0., min(1., float(volume)))
+        self._monitor_muted = bool(muted)
+        for slot, output in enumerate(self.audio_outputs):
+            output.setVolume(volume)
+            output.setMuted(self._monitor_muted or self._decode_muted[slot])
+
+    def _mute_for_decode(self, slot, muted):
+        self._decode_muted[slot] = muted
+        self.audio_outputs[slot].setMuted(self._monitor_muted or muted)
 
     def is_available(self):
         return bool(self.players)
@@ -278,7 +292,7 @@ class _QtMediaReviewSurface(QtWidgets.QFrame):
             # A paused decoder can need play() to produce a newly sought frame
             # (notably replay at the range start). Mute until the matching PTS
             # is accepted, rather than waiting forever for paused preroll.
-            self.audio_outputs[self._active].setMuted(self._seek_pending[self._active])
+            self._mute_for_decode(self._active, self._seek_pending[self._active])
             self.players[self._active].play()
         self.playingChanged.emit(True)
         return True
@@ -367,9 +381,9 @@ class _QtMediaReviewSurface(QtWidgets.QFrame):
         self.video_widgets[slot].set_frame(self._last_frames[slot])
         self._seek_pending[slot] = False
         if slot != self._active:
-            self.audio_outputs[slot].setMuted(True)
+            self._mute_for_decode(slot, True)
             return
-        self.audio_outputs[slot].setMuted(not self._play_requested)
+        self._mute_for_decode(slot, not self._play_requested)
         self._reveal(slot)
         self._publish_position(slot, milliseconds)
         if self._play_requested and not self._finishing_range:
@@ -413,12 +427,12 @@ class _QtMediaReviewSurface(QtWidgets.QFrame):
                 # Loading leaves QMediaPlayer stopped. Enter paused decoding
                 # explicitly so a seek can deliver its still frame silently.
                 if slot==self._active and self._play_requested:
-                    self.audio_outputs[slot].setMuted(True)
+                    self._mute_for_decode(slot, True)
                     self.players[slot].play()
                 else:self.players[slot].pause()
             if self.players[slot].hasAudio() and not self.players[slot].hasVideo():
                 self._seek_pending[slot] = False
-                self.audio_outputs[slot].setMuted(slot!=self._active)
+                self._mute_for_decode(slot, slot != self._active)
             if slot == self._active and self._play_requested and not self._seek_pending[slot]:
                 self._request_play(slot)
 
@@ -512,6 +526,9 @@ class QtMediaReviewSurface(QtWidgets.QFrame):
 
     def configure_ffplay(self, _ffmpeg_path=""):
         """Compatibility no-op: preview uses Qt6's bundled multimedia backend."""
+
+    def set_monitor_audio(self, volume, muted):
+        self.backend.set_monitor_audio(volume, muted)
 
     def is_playing(self):
         return self.backend.is_playing()

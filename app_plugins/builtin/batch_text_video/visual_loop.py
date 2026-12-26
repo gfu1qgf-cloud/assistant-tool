@@ -62,16 +62,32 @@ class LoopInput(StreamInput):
 def blend(tail, head, weight, width, height):
     """Interpolate premultiplied RGB and alpha, return straight RGBA bytes."""
     import numpy as np
-    a = np.frombuffer(tail, np.uint8).reshape(height, width, 4).astype(np.float32)
-    b = np.frombuffer(head, np.uint8).reshape(height, width, 4).astype(np.float32)
-    alpha_a, alpha_b = a[:, :, 3:4]*(1-weight), b[:, :, 3:4]*weight
-    alpha = alpha_a + alpha_b
-    rgb = a[:, :, :3]*alpha_a + b[:, :, :3]*alpha_b
-    np.divide(rgb, alpha, out=rgb, where=alpha > 0)
-    rgb[alpha[:, :, 0] == 0] = 0
-    result = np.empty_like(a, dtype=np.uint8)
-    result[:, :, :3] = np.rint(np.clip(rgb, 0, 255)).astype(np.uint8)
-    result[:, :, 3] = np.rint(np.clip(alpha[:, :, 0], 0, 255)).astype(np.uint8)
+    pixels = width * height
+    a = np.frombuffer(tail, np.uint8).reshape(pixels, 4)
+    b = np.frombuffer(head, np.uint8).reshape(pixels, 4)
+    result = np.empty_like(a)
+    # Bound the float working set per frame, so parallel joins don't need
+    # full-size float copies of either image or of the colour intermediates.
+    block = min(pixels, 65536)
+    workspace = np.empty((5, block), dtype=np.float32)
+    for start in range(0, pixels, block):
+        end = min(start + block, pixels)
+        left, right, out = a[start:end], b[start:end], result[start:end]
+        alpha_a, alpha_b, alpha, colour, other = workspace[:, :end-start]
+        np.multiply(left[:, 3], 1-weight, out=alpha_a, dtype=np.float32)
+        np.multiply(right[:, 3], weight, out=alpha_b, dtype=np.float32)
+        np.add(alpha_a, alpha_b, out=alpha)
+        np.rint(alpha, out=colour)
+        out[:, 3] = colour
+        # Both premultiplied contributions are zero when alpha is zero.
+        alpha[alpha == 0] = 1
+        for channel in range(3):
+            np.multiply(left[:, channel], alpha_a, out=colour)
+            np.multiply(right[:, channel], alpha_b, out=other)
+            np.add(colour, other, out=colour)
+            np.divide(colour, alpha, out=colour)
+            np.rint(colour, out=colour)
+            out[:, channel] = colour
     return result.tobytes()
 
 

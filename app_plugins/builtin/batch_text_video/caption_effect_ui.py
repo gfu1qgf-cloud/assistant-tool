@@ -1,6 +1,7 @@
 """Live subtitle effect inspector, shared by canvas and node properties."""
 import copy
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .component_ui import Combo
 from .color_ui import EffectColorEditor
 from .caption_styles import effects, ANIMATIONS, COLOR_KEYS, colors
@@ -12,7 +13,7 @@ EFFECT_LABELS = {
     'keyword_match':'匹配方式', 'keyword_color':'关键词颜色', 'keyword_scale':'关键词字号倍数',
     'pop_start':'回弹起始倍数', 'pop_peak':'回弹峰值倍数', 'lzx_pop_scale':'柔弹峰值倍数（1–2）',
     'anim_in_type':'入场动画', 'anim_out_type':'出场动画', 'anim_in_duration':'入场秒数',
-    'anim_out_duration':'出场秒数', 'rotation':'整体旋转角度',
+    'anim_out_duration':'出场秒数', 'rotation':'字词旋转角度',
     'word_pop_random_duration':'逐词弹入秒数', 'word_pop_random_pulse_min_scale':'回弹最小峰值',
     'word_pop_random_pulse_max_scale':'回弹最大峰值', 'word_pop_random_pulse_duration':'逐词回弹秒数',
     'letter_jump_scale':'放大峰值', 'letter_jump_duration':'放大秒数',
@@ -21,6 +22,8 @@ EFFECT_LABELS = {
     'holy_glow_radius':'圣光半径', 'holy_glow_color':'圣光颜色', 'blur_sharp_max':'入场模糊强度',
     'dyn_box_anim':'高亮框回弹', 'dyn_box_anim_overshoot':'高亮框回弹峰值', 'dyn_box_anim_duration':'高亮框回弹秒数',
     'use_underline':'彩色下划线', 'color_underline':'下划线颜色',
+    'text_depth_enabled':'启用文字厚度', 'text_depth_size':'厚度', 'text_depth_angle':'延伸方向',
+    'text_depth_color':'侧面颜色', 'text_depth_opacity':'侧面不透明度',
     'stroke_expand_enabled':'多层描边', 'stroke_expand_layers':'描边层数', 'stroke_expand_step':'每层外扩',
     'stroke_expand_feather':'描边柔化', 'stroke_expand_colors':'多层描边颜色',
     'speed_trail_enabled':'速度幻影', 'speed_trail_layers':'幻影层数', 'speed_trail_step':'幻影间隔',
@@ -29,6 +32,9 @@ EFFECT_LABELS = {
     'ambient_glow_enabled':'环境柔光', 'ambient_glow_color':'环境光颜色', 'ambient_glow_radius':'环境光范围',
     'ambient_glow_opacity':'环境光强度（0–1）', 'ambient_lighting_enabled':'环境明暗',
     'ambient_dark_color':'环境暗部颜色', 'ambient_dark_opacity':'环境暗部强度（0–1）',
+    'ornament_enabled':'字幕装饰', 'ornament_color':'装饰颜色', 'ornament_size':'装饰大小',
+    'ornament_density':'装饰数量', 'ornament_opacity':'装饰不透明度 %',
+    'wipe_enabled':'横擦显字', 'wipe_direction':'横擦方向', 'wipe_duration':'横擦时长（秒）',
     'only_show_active_word':'只显示正在读的词', 'scrolling_mode':'歌词上下文',
     'scrolling_visible_lines':'上下文行数', 'scrolling_opacity_context':'上下文透明度（0–1）',
     'scatter_seed':'布局随机种子', 'scatter_min_rotate':'最小旋转角度', 'scatter_max_rotate':'最大旋转角度',
@@ -71,7 +77,7 @@ class CaptionEffectEditor(QtWidgets.QWidget):
                 section.set_enable_control(self._create(switch, initial[switch]), disable_content=False)
             for key in fields:
                 form.addRow(EFFECT_LABELS[key], self._create(key, initial[key]))
-        self.error = QtWidgets.QLabel(); self.error.setWordWrap(True)
+        self.error = WrappedHint(); self.error.setWordWrap(True)
         self.error.setStyleSheet('color:#c33442;'); self.error.hide(); root.addWidget(self.error)
         self.set_layer(layer)
 
@@ -81,6 +87,11 @@ class CaptionEffectEditor(QtWidgets.QWidget):
             control = Combo()
             for title, value in MATCHES: control.addItem(title, value)
             control.currentIndexChanged.connect(self.edit)
+        elif key == 'wipe_direction':
+            control = Combo()
+            control.addItem('从左向右', 'ltr')
+            control.addItem('从右向左', 'rtl')
+            control.currentIndexChanged.connect(self.edit)
         elif key in {'anim_in_type', 'anim_out_type'}:
             control = Combo()
             choices = tuple(mode for mode in ANIMATIONS if mode not in {'typewriter','bullet_reveal'})
@@ -88,7 +99,9 @@ class CaptionEffectEditor(QtWidgets.QWidget):
             for mode in choices: control.addItem(ANIMATION_LABELS[mode], mode)
             control.currentIndexChanged.connect(self.edit)
         elif key in COLOR_KEYS:
-            control = EffectColorEditor(value); control.field.textChanged.connect(self.edit)
+            control = EffectColorEditor(value,single=key == 'text_depth_color'); control.field.textChanged.connect(self.edit)
+            if control.single:
+                control.advanced.hide()
         elif type(value) is bool:
             control = QtWidgets.QCheckBox(); control.toggled.connect(self.edit)
         elif isinstance(value, (int, float)):
@@ -101,6 +114,14 @@ class CaptionEffectEditor(QtWidgets.QWidget):
         if key == 'keyword_terms':
             control.setPlaceholderText('例如：nádej, láska, hope, peace, 希望')
             control.setToolTip('逗号、分号或换行分隔关键词，最多80项。不区分大小写，忽略词首尾标点；中文无空格时可选包含匹配。关键词颜色优先于当前词染色，保留朗读时机。')
+        if key == 'text_depth_size':
+            control.setSuffix(' px')
+            control.setToolTip('以 1080 像素宽画布为基准，随实际画布缩放。')
+        elif key == 'text_depth_angle':
+            control.setSuffix('°')
+            control.setToolTip('0° 向右，90° 向下，180° 向左，270° 向上。')
+        elif key == 'text_depth_opacity':
+            control.setSuffix(' %')
         self.controls[key] = control
         return control
 
@@ -109,6 +130,7 @@ class CaptionEffectEditor(QtWidgets.QWidget):
         try:
             self.layer = copy.deepcopy(layer)
             self.setEnabled(bool(layer))
+            self.groups['text_depth'].setEnabled(bool(layer))
             if not layer: return
             style = effects(layer)
             for key, control in self.controls.items():

@@ -1,6 +1,7 @@
 """Small reusable pool tables and an explicit pairing preview."""
 from pathlib import Path
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .component_ui import Combo
 from .pools import pairing_plan
 from .custom_pools import pool_choices, get_pool, assign_voices
@@ -149,6 +150,56 @@ class LazyFileCombo(Combo):
         return index
 
 
+class PairingTable(QtWidgets.QTableWidget):
+    """Create media pickers as the pairing rows enter the viewport."""
+    def __init__(self, dialog):
+        super().__init__(0, 5, dialog)
+        self.dialog = dialog
+        self.options = None
+        self.editors = {}
+
+    def reset_pairs(self, count):
+        self.options = None
+        for editor in self.editors.values():
+            editor.hide()
+        self.editors.clear()
+        self.clearContents()
+        self.setRowCount(count)
+
+    def cellWidget(self, row, column):
+        editor = super().cellWidget(row, column)
+        if editor is None and self.options is not None and 0 <= row < self.rowCount() and column in (1, 4):
+            editor = self.dialog.create_pair_picker(row, column, *self.options)
+            self.editors[row, column] = editor
+            self.setCellWidget(row, column, editor)
+        return editor
+
+    def show_visible_pickers(self):
+        if self.options is None or not self.isVisible():
+            return
+        first = self.rowAt(0)
+        if first < 0:
+            return
+        last = self.rowAt(max(0, self.viewport().height() - 1))
+        if last < 0:
+            last = self.rowCount() - 1
+        for row in range(first, min(last + 2, self.rowCount())):
+            self.cellWidget(row, 1)
+            self.cellWidget(row, 4)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.show_visible_pickers()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.show_visible_pickers()
+
+    def scrollContentsBy(self, dx, dy):
+        super().scrollContentsBy(dx, dy)
+        self.show_visible_pickers()
+
+
 class PairingDialog(QtWidgets.QDialog):
     def __init__(self, copies, videos, selected_copies=(), selected_videos=(), parent=None, *, state=None, selected_pool="", selected_voice_pool=""):
         super().__init__(parent)
@@ -210,7 +261,7 @@ class PairingDialog(QtWidgets.QDialog):
         scopes.addWidget(self.only_videos)
         scopes.addStretch()
         layout.addLayout(scopes)
-        self.table = QtWidgets.QTableWidget(0, 5)
+        self.table = PairingTable(self)
         self.table.setHorizontalHeaderLabels(["文案 / 任务", "背景素材（可更换）", "标题", "成品目录", "人声（可更换）"])
         self.table.setEditTriggers(self.table.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(self.table.SelectionBehavior.SelectRows)
@@ -224,12 +275,10 @@ class PairingDialog(QtWidgets.QDialog):
         self.table.setColumnWidth(4, 255)
         self.table.verticalHeader().setDefaultSectionSize(32)
         layout.addWidget(self.table, 1)
-        self.status = QtWidgets.QLabel()
+        self.status = WrappedHint()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        note = QtWidgets.QLabel("上方卡片设默认；每行可直接选任意人声池或指定音频。多选行后右键可批量换人声。\n人声从头播放，成品时长跟随人声；音乐保留续播及避让人声。成品位置按主窗口“导出到”设置。")
-        note.setWordWrap(True)
-        layout.addWidget(note)
+        self.table.setToolTip('每行可指定人声；多选后右键可批量换人声。成品位置使用主窗口的导出设置。')
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok |
                                                  QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         self.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setText("应用搭配，加入队列")
@@ -247,7 +296,8 @@ class PairingDialog(QtWidgets.QDialog):
         self.rebuild()
 
     def video_pool_changed(self, *_args):
-        self.only_videos.setChecked(False)
+        with QtCore.QSignalBlocker(self.only_videos):
+            self.only_videos.setChecked(False)
         self.rebuild()
 
     def rebuild(self, *_args):
@@ -270,16 +320,17 @@ class PairingDialog(QtWidgets.QDialog):
             self.pairs = []
             self.status.setText(str(error))
         self.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setEnabled(bool(self.pairs))
-        # Replaced cell widgets are deleted later by Qt. Hide them immediately
-        # so changing a quantity/source cannot leave old selectors over new rows.
-        for row in range(self.table.rowCount()):
-            for column in (1, 4):
-                widget = self.table.cellWidget(row, column)
-                if widget: widget.hide()
-        self.table.clearContents()
-        self.table.setRowCount(len(self.pairs))
+        self.table.setUpdatesEnabled(False)
+        try:
+            self.populate_pairs(voice_pool, voices, videos)
+        finally:
+            self.table.setUpdatesEnabled(True)
+
+    def populate_pairs(self, voice_pool, voices, videos):
+        self.table.reset_pairs(len(self.pairs))
         voice_titles = {item['path']: (voice_pool['name']+' / '+Path(item['path']).name) for item in voices}
         background_titles = {path: Path(path).name for path in videos}
+        voice_options = voice_choices(self.pool_state)
         from .export_destination import settings_for as routing_settings, folder as export_folder
         future_jobs = list(self.pool_state.get('jobs', [])) + [dict(p['copy'] or {}, path=p['path']) for p in self.pairs]
         try: output_settings = routing_settings({**self.pool_state, 'jobs': future_jobs})
@@ -294,6 +345,12 @@ class PairingDialog(QtWidgets.QDialog):
                 item = QtWidgets.QTableWidgetItem(short_directory if column == 3 else value)
                 item.setToolTip(value)
                 self.table.setItem(row, column, item)
+        self.table.options = (background_titles, voice_titles, voice_options)
+        self.table.show_visible_pickers()
+
+    def create_pair_picker(self, row, column, background_titles, voice_titles, voice_options):
+        pair = self.pairs[row]
+        if column == 1:
             combo = LazyFileCombo(background_titles)
             combo.addItem("无底层背景（使用控件合成）", "")
             if pair['path']:
@@ -301,25 +358,26 @@ class PairingDialog(QtWidgets.QDialog):
                 combo.addItem(Path(path).name, path)
                 combo.setItemData(combo.count()-1, path, QtCore.Qt.ItemDataRole.ToolTipRole)
             combo.setCurrentIndex(combo.findData(pair["path"]))
-            combo.currentIndexChanged.connect(lambda _index, c=combo, p=pair: p.update(path=c.currentData()))
-            self.table.setCellWidget(row, 1, combo)
-            voice_combo = LazyFileCombo(voice_titles)
-            task_path = source.get("voice_path", "")
-            voice_combo.addItem("沿用任务人声" + ("：" + Path(task_path).name if task_path else ""), None)
-            voice_combo.addItem("不使用人声", "")
-            for identifier, name in voice_choices(self.pool_state):
-                voice_combo.addItem("池：" + name + " · 轮换", "pool:" + identifier)
-                voice_combo.setItemData(voice_combo.count()-1, "按当前行顺序轮换音轨。", QtCore.Qt.ItemDataRole.ToolTipRole)
-            selected_voice = pair.get('voice_path', '')
-            if selected_voice:
-                voice_combo.addItem(voice_titles.get(selected_voice, Path(selected_voice).name), selected_voice)
-                voice_combo.setItemData(voice_combo.count()-1, selected_voice, QtCore.Qt.ItemDataRole.ToolTipRole)
-            voice_combo.setCurrentIndex(voice_combo.findData(pair["voice_path"]) if "voice_path" in pair else 0)
-            voice_combo._accepted_voice = voice_combo.currentData()
-            voice_combo.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-            voice_combo.setMinimumContentsLength(6)
-            voice_combo.currentIndexChanged.connect(lambda _index, c=voice_combo, p=pair, r=row: self.change_row_voice(p, c, r))
-            self.table.setCellWidget(row, 4, voice_combo)
+            combo.currentIndexChanged.connect(lambda _index: pair.update(path=combo.currentData()))
+            return combo
+
+        voice_combo = LazyFileCombo(voice_titles)
+        task_path = (pair['copy'] or {}).get("voice_path", "")
+        voice_combo.addItem("沿用任务人声" + ("：" + Path(task_path).name if task_path else ""), None)
+        voice_combo.addItem("不使用人声", "")
+        for identifier, name in voice_options:
+            voice_combo.addItem("池：" + name + " · 轮换", "pool:" + identifier)
+            voice_combo.setItemData(voice_combo.count()-1, "按当前行顺序轮换音轨。", QtCore.Qt.ItemDataRole.ToolTipRole)
+        selected_voice = pair.get('voice_path', '')
+        if selected_voice:
+            voice_combo.addItem(voice_titles.get(selected_voice, Path(selected_voice).name), selected_voice)
+            voice_combo.setItemData(voice_combo.count()-1, selected_voice, QtCore.Qt.ItemDataRole.ToolTipRole)
+        voice_combo.setCurrentIndex(voice_combo.findData(pair["voice_path"]) if "voice_path" in pair else 0)
+        voice_combo._accepted_voice = voice_combo.currentData()
+        voice_combo.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        voice_combo.setMinimumContentsLength(6)
+        voice_combo.currentIndexChanged.connect(lambda _index: self.change_row_voice(pair, voice_combo, row))
+        return voice_combo
 
     def set_pair_voice(self, pair, path, row=0):
         if isinstance(path, str) and path.startswith("pool:"):
@@ -352,7 +410,9 @@ class PairingDialog(QtWidgets.QDialog):
         paths = [pool_voice(self.pool_state, value[5:], row) if isinstance(value, str) and value.startswith("pool:") else value for row in rows]
         for row, path in zip(rows, paths):
             self.set_pair_voice(self.pairs[row], path, row)
-            combo = self.table.cellWidget(row, 4)
+            combo = self.table.editors.get((row, 4))
+            if combo is None:
+                continue
             blocker = QtCore.QSignalBlocker(combo)
             if path is not None and combo.findData(path) < 0:
                 combo.addItem(Path(path).name, path)

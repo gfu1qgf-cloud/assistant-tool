@@ -75,7 +75,7 @@ class SmartMusicSearchTests(unittest.TestCase):
 
     def test_default_library_and_lazy_dialog(self):
         settings = normalize_settings()
-        self.assertEqual(settings["library_root"], r"D:\2.配乐库")
+        self.assertEqual(settings["library_root"], "")
         with tempfile.TemporaryDirectory() as directory:
             dialog = SmartMusicSearchDialog(settings, index=MusicIndex(directory),
                                             encoder=_FakeEncoder())

@@ -34,8 +34,10 @@ class MasterSwitchTests(unittest.TestCase):
             key_matte_grow=-1.,key_alpha_low=20.,key_alpha_high=75.,use_saved_matte=True)
         layer.update(updates);return normalize_layers([layer])[0]
 
-    def test_default_legacy_enabled_and_boolean_validation(self):
-        layer={};normalize_visual(layer);self.assertIs(layer['matting_enabled'],True)
+    def test_default_disabled_legacy_migration_and_boolean_validation(self):
+        layer={};normalize_visual(layer);self.assertIs(layer['matting_enabled'],False)
+        legacy_color=dict(key_mode='green');normalize_visual(legacy_color);self.assertIs(legacy_color['matting_enabled'],True)
+        legacy_ai=dict(key_method='ai');normalize_visual(legacy_ai);self.assertIs(legacy_ai['matting_enabled'],True)
         for value in (0,1,'false',None):
             with self.subTest(value=value),self.assertRaises(ValueError):normalize_visual(dict(matting_enabled=value))
 

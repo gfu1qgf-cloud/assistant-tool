@@ -1,20 +1,21 @@
 """Select and validate table copy before creating batch video jobs."""
-from model.QtThreadLifecycle import connect_thread_finished, thread_is_active
+from model.QtThreadLifecycle import connect_thread_finished
 import traceback
-from pathlib import Path
 from qt_compat import QtCore,QtGui,QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .component_ui import Combo
 from .task_texts import read_sheet_records,entry_from_record,split_title_body
 
 
 class SheetWorker(QtCore.QThread):
     ready = QtCore.pyqtSignal(object)
-    def __init__(self,path,parent=None):
+    def __init__(self, path, selection_keys, parent=None):
         super().__init__(parent)
         self.path = path
+        self.selection_keys = selection_keys
     def run(self):
         try:
-            records,report = read_sheet_records(self.path)
+            records,report = read_sheet_records(self.path, selection_keys=self.selection_keys)
             self.ready.emit({"records":records,"report":report})
         except Exception as error:
             self.ready.emit({"error":str(error),"traceback":traceback.format_exc()})
@@ -30,7 +31,7 @@ class TaskTextImportDialog(QtWidgets.QDialog):
         self.entries = []
         self.worker = None
         layout = QtWidgets.QVBoxLayout(self)
-        self.note = QtWidgets.QLabel()
+        self.note = WrappedHint()
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
         tools = QtWidgets.QHBoxLayout()
@@ -51,12 +52,14 @@ class TaskTextImportDialog(QtWidgets.QDialog):
         self.minimum.setValidator(QtGui.QIntValidator(0,999999999,self))
         self.minimum.textChanged.connect(self.rebuild)
         tools.addWidget(self.minimum)
+        tools.addWidget(QtWidgets.QLabel('标题'))
+        self.title_mode = Combo()
+        self.title_mode.setAccessibleName('标题识别方式')
+        for label, mode in (('第一行作标题', 'first_line'), ('自动识别标题', 'auto'), ('无标题', 'body_only')):
+            self.title_mode.addItem(label, mode)
+        self.title_mode.currentIndexChanged.connect(lambda *_: self.rebuild(preserve_checks=True))
+        tools.addWidget(self.title_mode)
         layout.addLayout(tools)
-        self.no_title = QtWidgets.QCheckBox('无标题（全部文字作为正文）')
-        self.no_title.setAccessibleName('无标题，全部文字作为正文')
-        self.no_title.setToolTip('包括第一行在内的全部文字进入正文，保留段落；单行文案也可导入。标题控件是否显示仍由你自行勾选。')
-        self.no_title.toggled.connect(lambda *_: self.rebuild(preserve_checks=True))
-        layout.addWidget(self.no_title)
         self.list = QtWidgets.QTableWidget(0,4)
         self.list.setHorizontalHeaderLabels(["任务","类型","第一行标题","检查结果"])
         self.list.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -86,7 +89,7 @@ class TaskTextImportDialog(QtWidgets.QDialog):
         self.preview.setMaximumHeight(150)
         self.preview.setPlaceholderText("选中任务查看完整标题和正文")
         layout.addWidget(self.preview)
-        self.status = QtWidgets.QLabel("读取中…" if path else "")
+        self.status = WrappedHint("读取中…" if path else "")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok |
@@ -97,7 +100,7 @@ class TaskTextImportDialog(QtWidgets.QDialog):
         layout.addWidget(self.buttons)
         if path:
             self.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setEnabled(False)
-            self.worker = SheetWorker(path,self)
+            self.worker = SheetWorker(path, self.selection_keys, self)
             self.worker.ready.connect(self.loaded,QtCore.Qt.ConnectionType.QueuedConnection)
             connect_thread_finished(self.worker, self, 'worker', self.finished_loading)
             self.worker.start()
@@ -109,8 +112,7 @@ class TaskTextImportDialog(QtWidgets.QDialog):
             self.status.setText("读取失败："+result["error"])
             self.setToolTip(result.get("traceback",""))
             return
-        self.records = [record for record in result["records"] if not self.selection_keys
-                        or (record["task_type"],record["task_id"]) in self.selection_keys]
+        self.records = result["records"]
         self.populate_types()
 
     def finished_loading(self):
@@ -131,7 +133,20 @@ class TaskTextImportDialog(QtWidgets.QDialog):
     def record_key(record):
         return tuple(str(record.get(key, '')) for key in ('task_type', 'task_id', 'source_row', 'target_dir'))
 
-    def rebuild(self,*_args,preserve_checks=False):
+    def title_options(self):
+        mode = self.title_mode.currentData()
+        return dict(no_title=mode == 'body_only', automatic=mode == 'auto')
+
+    def rebuild(self, *_args, preserve_checks=False):
+        self.list.setUpdatesEnabled(False)
+        try:
+            with QtCore.QSignalBlocker(self.list):
+                self._populate_rows(preserve_checks)
+        finally:
+            self.list.setUpdatesEnabled(True)
+        self.show_copy(self.list.currentRow())
+
+    def _populate_rows(self, preserve_checks):
         previous, current = {}, None
         if preserve_checks:
             for row, record in enumerate(getattr(self, 'visible_records', [])):
@@ -140,19 +155,25 @@ class TaskTextImportDialog(QtWidgets.QDialog):
                 if row == self.list.currentRow(): current = key
         minimum = int(self.minimum.text() or 0)
         kind = self.kind.currentData()
-        no_title = self.no_title.isChecked()
-        self.note.setText(('全部文字（包括第一行）作为正文，标题留空；保留换行，单行文案也可导入。' if no_title else
-            '第一行作为标题，其余内容作为正文；保留换行。') +
-            '同时导入任务已有的人声和 SRT 字幕，没有则跳过。只读取，不修改表格或原文件。')
-        self.list.setHorizontalHeaderLabels(['任务', '类型', '正文预览' if no_title else '第一行标题', '检查结果'])
-        self.preview.setPlaceholderText('选中任务查看完整正文（不生成标题）' if no_title else '选中任务查看完整标题和正文')
+        options = self.title_options()
+        no_title, automatic = options['no_title'], options['automatic']
+        source = self.source.currentData()
+        if automatic:
+            note = '识别独立标题，正文无独立标题时取第一句话，保留完整正文。'
+        elif no_title:
+            note = '全文作为正文，标题留空。'
+        else:
+            note = '第一行作为标题，其余内容作为正文。'
+        self.note.setText(note)
+        self.list.setHorizontalHeaderLabels(['任务', '类型', '正文预览' if no_title else '标题', '检查结果'])
+        self.preview.setPlaceholderText('选中任务查看正文' if no_title or automatic else '选中任务查看完整标题和正文')
         self.visible_records = [record for record in self.records if (not kind or record["task_type"] == kind)
             and (not minimum or record["task_id"].isdigit() and int(record["task_id"]) >= minimum)]
         self.list.setRowCount(len(self.visible_records))
         errors = 0
         for row,record in enumerate(self.visible_records):
             try:
-                title,body = split_title_body(record.get(self.source.currentData(),""), no_title=no_title)
+                title,body = split_title_body(record.get(source, ""), **options)
                 if no_title: title = body.split('\n', 1)[0][:120]
                 issue = "可导入"
             except ValueError as error:
@@ -175,17 +196,19 @@ class TaskTextImportDialog(QtWidgets.QDialog):
         if self.visible_records:
             row = next((i for i, record in enumerate(self.visible_records) if self.record_key(record) == current), 0)
             self.list.setCurrentCell(row,0)
-            self.show_copy(row)
-        else:
-            self.preview.clear()
 
     def show_copy(self,row,*_args):
         if 0 <= row < len(getattr(self,"visible_records",[])):
             text = self.visible_records[row].get(self.source.currentData(), '')
-            if self.no_title.isChecked():
-                try: _, text = split_title_body(text, no_title=True)
-                except ValueError: text = ''
+            options = self.title_options()
+            if any(options.values()):
+                try:
+                    _, text = split_title_body(text, **options)
+                except ValueError:
+                    text = ''
             self.preview.setPlainText(text)
+        else:
+            self.preview.clear()
 
     def check_all(self,checked):
         for row in range(self.list.rowCount()):
@@ -229,11 +252,12 @@ class TaskTextImportDialog(QtWidgets.QDialog):
         if self.worker:
             return
         entries,issues = [],[]
+        source, options = self.source.currentData(), self.title_options()
         for row,record in enumerate(self.visible_records):
             if self.list.item(row,0).checkState() != QtCore.Qt.CheckState.Checked:
                 continue
             try:
-                entries.append(entry_from_record(record,self.source.currentData(), no_title=self.no_title.isChecked()))
+                entries.append(entry_from_record(record, source, **options))
             except (ValueError,OSError) as error:
                 issues.append(f"任务{record['task_id']}：{error}")
         if issues:

@@ -7,6 +7,8 @@ if not exist "%~dp0.venv-py314\Scripts\python.exe" (
     pause
     exit /b 1
 )
+rem Keep libraries that call ffmpeg by name on this source tree's version.
+if exist "%~dp0runtime\ffmpeg\ffmpeg.exe" set "PATH=%~dp0runtime\ffmpeg;%PATH%"
 "%~dp0.venv-py314\Scripts\python.exe" -u "%~dp0main.py" %*
 set "APP_EXIT_CODE=%ERRORLEVEL%"
 if not "%APP_EXIT_CODE%"=="0" (

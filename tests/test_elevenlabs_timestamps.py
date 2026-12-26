@@ -135,11 +135,86 @@ class SpeechTimestampTests(unittest.TestCase):
     def test_sidecar_failure_does_not_repeat_paid_tts_or_lose_audio(self):
         self.run_tts(2,save_error=True)
 
-    def test_long_tts_offsets_follow_decoded_samples_not_mp3_container_padding(self):
+    def test_quota_rotation_then_connect_error_recovers_on_same_key_without_new_job(self):
+        from model.AudioHelper import CreateAudioLatest
+        requests, messages = [], []
+        def transport(request):
+            self.assertEqual(request.extensions['timeout']['connect'], 10)
+            self.assertEqual(request.extensions['timeout']['read'], 180)
+            key = request.headers['xi-api-key']
+            requests.append(key)
+            if key == 'fixture-empty':
+                return httpx.Response(401, json={'detail': {'status': 'quota_exceeded'}})
+            if requests.count(key) == 1:
+                raise httpx.ConnectError('mock network unavailable', request=request)
+            return httpx.Response(200, json={'audio_base64': base64.b64encode(self.audio).decode()})
+        with tempfile.TemporaryDirectory() as directory, \
+                patch('model.AudioHelper.SpeechHttpClient',
+                      side_effect=lambda **opts: httpx.Client(transport=httpx.MockTransport(transport), **opts)) as factory, \
+                patch('model.AudioHelper.get_subscription_snapshot', return_value={'reset_unix': int(time.time()) + 3600}):
+            target = Path(directory)/'task_audio.mp3'
+            self.assertTrue(CreateAudioLatest(TEXT, str(target), 'voice',
+                api_keys=['fixture-empty', 'fixture-next', 'fixture-unused'], api_key_status_config=None,
+                progress_callback=messages.append, raise_transport_failure=True))
+            self.assertEqual(target.read_bytes(), self.audio)
+            self.assertEqual(requests, ['fixture-empty', 'fixture-next', 'fixture-next'])
+            self.assertTrue(all(not call.kwargs['follow_redirects'] for call in factory.call_args_list))
+            self.assertTrue(any('自动重试' in line for line in messages))
+
+    def test_paid_post_does_not_follow_redirect(self):
+        from model.AudioHelper import CreateAudioLatest
+        requests = []
+        def transport(request):
+            requests.append(request)
+            return httpx.Response(307, headers={'Location': '/another-endpoint'})
+        with tempfile.TemporaryDirectory() as directory, \
+                patch('model.AudioHelper.SpeechHttpClient',
+                      side_effect=lambda **opts: httpx.Client(transport=httpx.MockTransport(transport), **opts)):
+            target = Path(directory)/'task_audio.mp3'
+            self.assertFalse(CreateAudioLatest(TEXT, str(target), 'voice',
+                api_keys=['fixture-one', 'fixture-two'], api_key_status_config=None))
+            self.assertEqual(len(requests), 1)
+            self.assertFalse(target.exists())
+
+    def test_ambiguous_errors_never_retry_or_fall_through_to_another_key(self):
+        from model.AudioHelper import CreateAudioLatest
+        from model.ElevenLabsSpeech import SpeechTransportFailure
+        for kind in (httpx.ReadTimeout, httpx.WriteError, httpx.RemoteProtocolError):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
+                client = MagicMock()
+                request = client.text_to_dialogue.convert_with_timestamps
+                request.side_effect = kind('mock request outcome unknown')
+                with patch('model.AudioHelper.ElevenLabs', return_value=client) as factory:
+                    target = Path(directory)/'task_audio.mp3'
+                    with self.assertRaisesRegex(SpeechTransportFailure, '避免重复扣费'):
+                        CreateAudioLatest(TEXT, str(target), 'voice', api_keys=['one', 'two'],
+                                          api_key_status_config=None, raise_transport_failure=True)
+                    request.assert_called_once()
+                    factory.assert_called_once()
+                    self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_connection_retry_is_bounded_and_can_be_canceled_during_wait(self):
+        from model.BackgroundTasks import BackgroundTaskCanceled
+        from model.ElevenLabsSpeech import request_speech, SpeechTransportFailure
+        send = MagicMock(side_effect=httpx.ConnectTimeout('mock connection timeout'))
+        with self.assertRaisesRegex(SpeechTransportFailure, '已自动重试 2 次'):
+            request_speech(send, lambda _message: None)
+        self.assertEqual(send.call_count, 3)
+        send.reset_mock()
+        canceled = threading.Event()
+        with self.assertRaises(BackgroundTaskCanceled):
+            request_speech(send, lambda _message: canceled.set(), is_canceled=canceled.is_set)
+        send.assert_called_once()
+
+    def test_long_tts_offsets_follow_decoded_samples_and_retry_only_failed_chunk(self):
         from model.AudioHelper import CreateAudioLatest
         client=MagicMock()
+        parts = []
         def speech(**kwargs):
             text=kwargs['inputs'][0].text
+            parts.append(text)
+            if len(parts) == 2:
+                raise httpx.ConnectError('mock network unavailable')
             return dict(audio_base64=base64.b64encode(self.audio).decode(),alignment=aligned(text))
         client.text_to_dialogue.convert_with_timestamps.side_effect=speech
         with tempfile.TemporaryDirectory() as directory, patch('model.AudioHelper.ElevenLabs',return_value=client), \
@@ -149,7 +224,9 @@ class SpeechTimestampTests(unittest.TestCase):
             words=load_timings(target,text)
             self.assertEqual(len(words),500)
             self.assertAlmostEqual(words[-1]['end'],1.9,delta=.01)
-            self.assertEqual(client.text_to_dialogue.convert_with_timestamps.call_count,2)
+            self.assertEqual(len(parts), 3)
+            self.assertEqual(parts[1], parts[2])
+            self.assertEqual(parts[0] + parts[1], text)
             self.assertFalse(list(Path(directory).glob('.ele-audio-*')))
 
 

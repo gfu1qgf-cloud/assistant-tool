@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch, Mock
 
 from qt_compat import QtCore, QtGui, QtWidgets
-from PyQt6.QtTest import QTest
+from PySide6.QtTest import QTest
 from app_plugins.builtin.batch_text_video.store import Store, fresh_state
 from app_plugins.builtin.batch_text_video.pools import (
     migrate_pools, merge_copies, add_videos, new_copy, pairing_plan, apply_pairs, bind_pool_layers)
@@ -205,6 +205,40 @@ class PoolTests(unittest.TestCase):
             self.assertTrue(all(Path(path).is_file() for path in paths))
             self.assertEqual(Store(store.directory).load()["backgrounds"],[])
             dialog.close()
+
+    def test_double_click_opens_the_original_background_file(self):
+        with (tempfile.TemporaryDirectory() as root,
+              patch.object(BatchTextVideoDialog, "request_background"),
+              patch.object(BatchTextVideoDialog, "_start_overlay"),
+              patch.object(QtGui.QDesktopServices, "openUrl", return_value=True) as launch):
+            paths = [Path(root)/"教堂 外景.mp4", Path(root)/"教堂 图片.png"]
+            for path in paths:
+                path.write_bytes(b"fixture")
+            store = Store(Path(root)/"store")
+            state = fresh_state()
+            state['backgrounds'] = [str(path) for path in paths]
+            store.save(state, 0)
+            dialog = BatchTextVideoDialog(store=store)
+            dialog.show()
+            dialog.resources.setCurrentWidget(dialog.video_pool)
+            self.app.processEvents()
+            try:
+                table = dialog.video_pool
+                for row, path in enumerate(paths):
+                    with self.subTest(suffix=path.suffix):
+                        position = table.visualItemRect(table.item(row, 0)).center()
+                        QTest.mouseClick(table.viewport(), QtCore.Qt.MouseButton.LeftButton, pos=position)
+                        launch.assert_not_called()
+                        QTest.mouseDClick(table.viewport(), QtCore.Qt.MouseButton.LeftButton, pos=position)
+                        launch.assert_called_once()
+                        self.assertEqual(Path(launch.call_args.args[0].toLocalFile()), path.resolve())
+                        launch.reset_mock()
+                paths[-1].unlink()
+                table.itemDoubleClicked.emit(table.item(1, 0))
+                launch.assert_not_called()
+                self.assertIn("原文件已移动或不存在", dialog.status.text())
+            finally:
+                dialog.close()
 
     def test_deleting_current_copy_clears_editor_and_does_not_remove_composed_queue(self):
         with tempfile.TemporaryDirectory() as root, patch.object(BatchTextVideoDialog,"request_background"):

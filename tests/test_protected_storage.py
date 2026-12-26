@@ -1,4 +1,5 @@
 import ctypes
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ from unittest.mock import patch
 
 from model.VeraCryptVolumes import (MountList, Properties, MountedVolume, VeraCryptVolumes, VolumeError)
 from model.ProtectedStorage import (migrate, read_marker, read_bootstrap, commit_bootstrap,
-    VolumeSession, StorageUnavailable, MIN_FREE)
+    VolumeSession, StorageUnavailable, MIN_FREE, bind, active_volume_id, propose_rebind)
 from model.AppDataStorage import ApplicationStorage, data_file, data_io
 from model.PrivateDataCatalog import catalog, enumerate_files
 
@@ -61,8 +62,11 @@ class Provider:
     def __init__(self,root):
         self.volume=MountedVolume(str(root),'1'*64,9,'fake-test-only',10**9)
         self.available=True
+        self.other_volumes=[]
+    def mounted(self):
+        return [self.volume, *self.other_volumes] if self.available else []
     def verify(self,root,*,identity=None,unique_id=None):
-        if not self.available or identity and identity!=self.volume.volume_id or unique_id is not None and unique_id!=self.volume.unique_id:
+        if not self.available or self.volume.readonly or identity and identity!=self.volume.volume_id or unique_id is not None and unique_id!=self.volume.unique_id:
             raise VolumeError('lost or replaced')
         return self.volume
 
@@ -195,6 +199,80 @@ class ProtectedStorageTests(unittest.TestCase):
             with self.assertRaises(StorageUnavailable): read_marker(root)
         (self.old/'storage_bootstrap.json').write_text(json.dumps({'version':1,'mode':'veracrypt','storage_id':'x'*32,'volume_id':'1'*64}))
         with self.assertRaises(StorageUnavailable): read_bootstrap(self.old)
+
+    def expanded_volume(self):
+        root, marker = self.migration()
+        commit_bootstrap(self.old, marker)
+        before = read_bootstrap(self.old)
+        self.provider.volume = replace(self.provider.volume, volume_id='2'*64, unique_id=10, length=2*10**9)
+        return root, before
+
+    def test_rebind_updates_only_bootstrap_and_next_start_uses_new_id(self):
+        root, old = self.expanded_volume()
+        with self.assertRaises(StorageUnavailable):
+            bind(self.old, self.provider, self.provider.volume, root, old)
+        before = {name:(root/name).read_bytes() for name in ('storage.identity.json', 'config.json', 'migration.manifest.json')}
+        offer = propose_rebind(self.provider, self.provider.volume, root, old)
+        self.assertEqual(read_bootstrap(self.old), old)
+        with (patch('model.AppDataStorage.bind_application_storage'), patch('app_paths.bind_data_root'),
+              patch('tempfile.tempdir'), patch.dict(os.environ)):
+            storage = bind(self.old, self.provider, self.provider.volume, root, offer, rebind_from=old)
+            try:
+                storage.check()
+            finally:
+                storage.close()
+            next_start = read_bootstrap(self.old)
+            self.assertEqual(active_volume_id(next_start), '2'*64)
+            self.assertEqual(next_start['volume_id'], old['volume_id'])
+            storage = bind(self.old, self.provider, self.provider.volume, root, next_start)
+            storage.close()
+            # A second expansion still validates against the immutable marker.
+            self.provider.volume = replace(self.provider.volume, volume_id='3'*64, unique_id=11)
+            self.assertEqual(active_volume_id(propose_rebind(self.provider, self.provider.volume, root, next_start)), '3'*64)
+        self.assertEqual({name:(root/name).read_bytes() for name in before}, before)
+
+    def test_rebind_rejects_other_readonly_or_ambiguous_volume(self):
+        root, old = self.expanded_volume()
+        candidate = self.provider.volume
+        with self.assertRaises(StorageUnavailable):
+            propose_rebind(self.provider, replace(candidate, readonly=True), root, old)
+        unrelated = {**old, 'storage_id':'8'*32}
+        with self.assertRaisesRegex(StorageUnavailable, '原数据标记'):
+            propose_rebind(self.provider, candidate, root, unrelated)
+        self.provider.other_volumes = [replace(candidate, root=str(self.base/'other'), volume_id=old['volume_id'])]
+        with self.assertRaisesRegex(StorageUnavailable, '仍在挂载'):
+            propose_rebind(self.provider, candidate, root, old)
+        self.assertEqual(read_bootstrap(self.old), old)
+
+    def test_rebind_leaves_binding_unchanged_when_normal_config_validation_fails(self):
+        root, old = self.expanded_volume()
+        offer = propose_rebind(self.provider, self.provider.volume, root, old)
+        (root/'config.json').write_text('{invalid', encoding='utf8')
+        with self.assertRaisesRegex(StorageUnavailable, '主配置'):
+            bind(self.old, self.provider, self.provider.volume, root, offer, rebind_from=old)
+        self.assertEqual(read_bootstrap(self.old), old)
+
+    def test_chooser_rebind_requires_explicit_confirmation(self):
+        from PYUI.protected_storage_pyui import StorageChooser
+        from qt_compat import QtCore, QtWidgets
+
+        root, old = self.expanded_volume()
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        chooser = StorageChooser(self.old, old, provider=self.provider)
+        try:
+            self.assertEqual(chooser.use_button.text(), '重新绑定原数据卷…')
+            with patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.StandardButton.No):
+                chooser.use_existing()
+            self.assertIsNone(chooser.selection)
+            self.assertEqual(read_bootstrap(self.old), old)
+            with patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.StandardButton.Yes):
+                chooser.use_existing()
+            self.assertEqual(chooser.selection[2], root)
+            self.assertEqual(active_volume_id(chooser.approved_binding), '2'*64)
+            self.assertEqual(read_bootstrap(self.old), old)  # validation/commit remains in startup
+        finally:
+            chooser.deleteLater()
+            app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
 
 
 if __name__=='__main__': unittest.main()

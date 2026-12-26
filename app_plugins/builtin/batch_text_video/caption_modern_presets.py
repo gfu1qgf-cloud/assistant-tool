@@ -23,6 +23,19 @@ def preset(label, category, *, style=None, layer=None):
 
 
 PRESETS = {
+    PREFIX+'talk_coral_focus': {
+        **preset('口播 · 珊瑚红跟词','口播',style={
+            'font_family':'Open Sans','font_weight':750,'fontsize':100,
+            'letter_spacing':-1.2,'color_text':'#FFFDF9',
+            'color_outline':'#68150D','border_width':8,
+            'opacity_shadow':0,'shadow_blur':0,'shadow_offset_y':0,
+            'text_depth_enabled':True,'text_depth_size':9.5,'text_depth_angle':75,
+            'text_depth_color':'#42130B',
+            'dynamic_box':True,'color_high_bg':'#F45754','opacity_high_bg':255,
+            'dynamic_radius':0,'high_padding':16,'high_offset_y':-1,
+        },layer={'caption_words':6,'caption_per_line':5,'height':24,'word_spacing':19}),
+        'sample': ('domu a znovu vryť', .2),
+    },
     PREFIX+'talk_highlight': preset('口播 · 白字黄词','口播',style={
         'karaoke_highlight':True,'color_high':'#FFD84D'},layer={'caption_words':6,'caption_per_line':3}),
     PREFIX+'talk_yellow': preset('口播 · 黄字粗描边','口播',style={

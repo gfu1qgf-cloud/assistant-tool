@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from qt_compat import QtCore, QtGui, QtTest, QtWidgets
+from qt_test_support import mock_menu_exec
 from app_plugins.builtin.ai_agent_assistant.plugin import AIAgentAssistantPlugin
 from app_plugins.builtin.ai_agent_assistant.sheets import _execute
 from model.AppDataStorage import data_directory
@@ -54,7 +55,7 @@ class AgentBulkUiTests(unittest.TestCase):
 
     def test_right_click_inside_selection_preserves_batch(self):
         self.stage(4); selected = self.dialog.selected_ids()
-        with patch.object(QtWidgets.QMenu, 'exec'):
+        with mock_menu_exec():
             self.dialog.show_context_menu(self.dialog.table.visualItemRect(self.dialog.table.item(1, 0)).center())
         self.assertEqual(self.dialog.selected_ids(), selected)
 

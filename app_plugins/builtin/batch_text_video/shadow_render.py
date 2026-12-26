@@ -39,7 +39,7 @@ def paint_blurred(painter, bounds, radius, draw):
     finally:
         local.end()
     pixels = Image.frombytes('RGBA', (surface.width(), surface.height()),
-        surface.constBits().asstring(surface.sizeInBytes()), 'raw', 'RGBA', surface.bytesPerLine())
+        bytes(surface.constBits()), 'raw', 'RGBA', surface.bytesPerLine())
     pixels = pixels.filter(ImageFilter.GaussianBlur(radius))
     data = pixels.tobytes()
     blurred = QtGui.QImage(data, surface.width(), surface.height(), surface.width()*4,

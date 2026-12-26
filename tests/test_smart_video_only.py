@@ -81,14 +81,17 @@ class VideoOnlyTests(unittest.TestCase):
         self.assertEqual(start.call_args.args[0], "export")
         self.assertEqual(start.call_args.args[1]["export_mode"], "video_only")
 
-    def test_settings_and_review_preserve_all_four_export_modes(self):
+    def test_settings_and_review_preserve_all_export_modes(self):
         page = SmartVideoEditorSettingsPage()
         dialog = SmartVideoReviewDialog(self.bundle)
         self.addCleanup(page.widget.deleteLater)
         self.addCleanup(dialog.deleteLater)
         self.addCleanup(dialog.close)
-        for mode in ("joined", "segments", "srt_only", "video_only"):
-            page.load_config({engine.SMART_VIDEO_EDITOR_CONFIG_KEY: {"export_mode": mode}})
+        page.load_config({engine.SMART_VIDEO_EDITOR_CONFIG_KEY: {"export_mode": "joined"}})
+        self.assertEqual(page.settings()["export_mode"], "resolve")
+        self.assertFalse(page.auto_export_checkbox.isEnabled())
+        for mode in ("joined", "segments", "srt_only", "video_only", "resolve"):
+            page.load_config({engine.SMART_VIDEO_EDITOR_CONFIG_KEY: {"default_export_destination": mode}})
             self.assertEqual(page.settings()["export_mode"], mode)
         self.assertEqual(dialog.export_mode_combo.currentData(), "video_only")
         self.assertEqual(dialog.export_button.text(), "确认并导出视频")

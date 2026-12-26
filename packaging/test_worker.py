@@ -1,5 +1,6 @@
 """One isolated unittest module; no real account state or unmocked network."""
 import faulthandler
+import gc
 import os
 from pathlib import Path
 import socket
@@ -52,7 +53,7 @@ def run_module(root, module):
             app_paths.APP_ROOT = isolated
             app_paths.DATA_ROOT = isolated
             from qt_compat import QtCore, QtWidgets
-            from PyQt6 import sip
+            from qt_compat import delete_qobject, is_qobject_deleted
             app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
             faulthandler.dump_traceback_later(120, repeat=True)
             suite = unittest.defaultTestLoader.discover(str(root / 'tests'), pattern=module+'.py')
@@ -60,24 +61,35 @@ def run_module(root, module):
             # Real close/queued destruction, not an exit-code override or forced termination.
             widgets = list(app.topLevelWidgets())
             for widget in widgets:
-                if not sip.isdeleted(widget):
+                if not is_qobject_deleted(widget):
                     widget.close()
             deadline = time.monotonic() + 10
             while True:
                 app.processEvents()
-                threads = [thread for widget in widgets if not sip.isdeleted(widget)
+                threads = [thread for widget in widgets if not is_qobject_deleted(widget)
                     for thread in widget.findChildren(QtCore.QThread)
-                    if not sip.isdeleted(thread) and not thread.wait(0)]
+                    if not is_qobject_deleted(thread) and not thread.wait(0)]
                 if not threads or time.monotonic() >= deadline:
                     break
                 time.sleep(.01)
             if threads:
                 callbacks.append('Test-owned QThreads did not finish')
             for widget in widgets:
-                if not sip.isdeleted(widget):
+                if not is_qobject_deleted(widget):
                     widget.deleteLater()
             QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
             app.processEvents()
+            # As in main.py, destroy the native Qt application before Python
+            # interpreter shutdown (but never underneath a live QThread).
+            if not threads:
+                # The offscreen backends retain custom QMimeData. Release
+                # this test-only clipboard while Python callbacks are alive.
+                # Do not clear the desktop clipboard on a native backend.
+                if app.platformName() in {'offscreen', 'minimal'}:
+                    app.clipboard().clear()
+                widgets.clear()
+                gc.collect()
+                delete_qobject(app)
             faulthandler.cancel_dump_traceback_later()
             print(f'RELEASE_TEST_RESULT: run={result.testsRun}, failures={len(result.failures)}, '
                 f'errors={len(result.errors)}, skipped={len(result.skipped)}, callbacks={len(callbacks)}', flush=True)

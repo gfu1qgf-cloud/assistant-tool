@@ -4,6 +4,7 @@ from qt_compat import QtCore, QtGui, QtWidgets
 from model.node_workflow.reroute import ROUTE_KINDS, insert_reroute, remove_reroute
 from .node_connection_paths import connection_path, closest_point
 from model.node_workflow.typing import resolve_port_types
+from model.node_workflow.wire_compatibility import WireCompatibility
 from model.node_workflow.preview import is_preview
 from model.node_workflow.workflow_types import output_kinds
 from model.node_workflow.loop_regions import loop_regions
@@ -35,15 +36,19 @@ class PortItem(QtWidgets.QGraphicsObject):
         self.setZValue(4)
         self.setAcceptHoverEvents(True)
         self.hovered = False
+        self.wire_hint = ''
         self.snap_state = ''
+        self._linked = False
+        self._required = port.required
+
+    def key(self):
+        return (self.node.data['id'], self.output, self.port.key)
 
     def connected(self):
         scene = self.scene()
         if scene is None:
             return False
-        return any((edge[0] == self.node.data['id'] and edge[1] == self.port.key) if self.output else
-                   (edge[2] == self.node.data['id'] and edge[3] == self.port.key)
-                   for edge in scene.graph['connections'])
+        return self.key() in scene.linked_ports
 
     def hoverEnterEvent(self, event):
         self.hovered = True
@@ -86,6 +91,8 @@ class PortItem(QtWidgets.QGraphicsObject):
 
     def refresh_type(self):
         dtype = self.effective_type()
+        self._linked = self.connected()
+        self._required = self.is_required()
         self.setToolTip(f"{self.port.title} · {dtype if dtype != 'any' else '接线后确定类型'} · " +
             self.connection_hint())
         self.update()
@@ -103,23 +110,29 @@ class PortItem(QtWidgets.QGraphicsObject):
             path.addEllipse(self.boundingRect())
         return path
 
+    def pin_color(self):
+        if self.wire_hint == 'dim':
+            return QtGui.QColor('#647280')
+        if self.snap_state == 'valid':
+            return QtGui.QColor('#f4f8ff')
+        color = QtGui.QColor(COLORS.get(self.effective_type(), "#cccccc"))
+        return color.lighter(150 if self.wire_hint == 'ready' else 130 if self.hovered else 100)
+
     def paint(self, painter, _option, _widget=None):
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-        color = QtGui.QColor(COLORS.get(self.effective_type(), "#cccccc"))
-        if self.snap_state == 'invalid': color = QtGui.QColor('#ff626e')
-        elif self.snap_state == 'valid': color = color.lighter(145)
-        painter.setPen(QtGui.QPen(color.lighter(130) if self.hovered else color, 3 if self.snap_state else 2))
-        painter.setBrush(color if self.output or self.connected() else QtGui.QColor("#192331"))
+        color = self.pin_color()
+        painter.setPen(QtGui.QPen(color, 3 if self.wire_hint == 'ready' else 2))
+        painter.setBrush(color if self.output or self._linked or self.wire_hint == 'ready' else QtGui.QColor("#192331"))
         if not self.output and self.port.multiple:
             pen = painter.pen()
-            if not self.is_required():
+            if not self._required:
                 pen.setStyle(QtCore.Qt.PenStyle.DashLine)
                 painter.setPen(pen)
             painter.drawRoundedRect(QtCore.QRectF(-7, -17, 14, 34), 7, 7)
             painter.setPen(QtGui.QPen(QtGui.QColor("#263343"), 1.5))
             painter.drawLine(QtCore.QPointF(-3, 0), QtCore.QPointF(3, 0))
             painter.drawLine(QtCore.QPointF(0, -3), QtCore.QPointF(0, 3))
-        elif not self.output and not self.is_required():
+        elif not self.output and not self._required:
             points = [QtCore.QPointF(-6,-6), QtCore.QPointF(7,0), QtCore.QPointF(-6,6)]
             if getattr(self.node, 'orientation', 'horizontal') == 'vertical':
                 points = [QtCore.QPointF(-point.y(), point.x()) for point in points]
@@ -136,7 +149,7 @@ class PortItem(QtWidgets.QGraphicsObject):
             super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
-        self.scene().move_wire(event.scenePos())
+        # NodeScene handles the move before Qt sends it to this grabbed item.
         event.accept()
 
     def mouseReleaseEvent(self, event):
@@ -234,6 +247,7 @@ class NodeItem(QtWidgets.QGraphicsObject):
                         if self.data["kind"] == "core.loop_end" else "")
         painter.drawText(QtCore.QRectF(12,self.height-28,self.WIDTH-24,20),
                          QtCore.Qt.AlignmentFlag.AlignLeft,
+                         "双击打开 LEX 工作台" if self.data['kind'] == 'core.lex' else
                          "双击打开预览内容" if self.can_preview() else
                          "需修正 · 详见右侧" if self.errors else loop_caption or "拖动节点 · 点击端口连线")
 
@@ -244,6 +258,8 @@ class NodeItem(QtWidgets.QGraphicsObject):
                     (is_preview(self.data['kind']) or can_preview_operations(scene.graph, scene.registry, self.data)))
 
     def mouseDoubleClickEvent(self, event):
+        if event.button() == QtCore.Qt.MouseButton.LeftButton and self.data['kind'] == 'core.lex':
+            self.scene().lexRequested.emit(self.data['id']); event.accept(); return
         if event.button() == QtCore.Qt.MouseButton.LeftButton and self.data['kind'] == 'core.subgraph':
             self.scene().subgraphRequested.emit(self.data['id']); event.accept(); return
         if event.button() == QtCore.Qt.MouseButton.LeftButton and self.can_preview():
@@ -329,9 +345,12 @@ class JunctionPort(PortItem):
         return QtCore.QRectF(-6, -6, 12, 12)
 
     def paint(self, painter, _option, _widget=None):
-        painter.setPen(QtGui.QPen(QtGui.QColor("#15202c"), 1))
-        painter.setBrush(QtGui.QColor(COLORS.get(self.effective_type(), "#cccccc")))
-        painter.drawEllipse(QtCore.QRectF(-3, -3, 6, 6))
+        color = self.pin_color()
+        active = self.wire_hint == 'ready'
+        painter.setPen(QtGui.QPen(QtGui.QColor("#f4f8ff" if active else "#15202c"), 1))
+        painter.setBrush(color)
+        radius = 4 if active else 3
+        painter.drawEllipse(QtCore.QRectF(-radius, -radius, radius * 2, radius * 2))
 
 
 class JunctionItem(NodeItem):
@@ -464,6 +483,7 @@ class EdgeItem(QtWidgets.QGraphicsPathItem):
 
 class NodeScene(QtWidgets.QGraphicsScene):
     subgraphRequested = QtCore.pyqtSignal(str)
+    lexRequested = QtCore.pyqtSignal(str)
     graphChanged = QtCore.pyqtSignal()
     connectionError = QtCore.pyqtSignal(str)
     previewRequested = QtCore.pyqtSignal(str)
@@ -475,9 +495,13 @@ class NodeScene(QtWidgets.QGraphicsScene):
         self.nodes, self.edges = {}, []
         self.regions = {}
         self.port_types = {}
+        self.linked_ports = set()
         self.pending = None
         self.wire = None
         self.snap_target = None
+        self._wire_pins = ()
+        self._wire_position = None
+        self._wire_cursor = None
         self.replacing = ()
         self.insertion_target = None
         self._select_after_refresh = None
@@ -488,10 +512,12 @@ class NodeScene(QtWidgets.QGraphicsScene):
 
     def schedule_refresh(self):
         # Do not destroy a QGraphicsItem while Qt is dispatching its mouse event.
+        self.cancel_wire()
         self.refresh_timer.start(0)
 
     def append_nodes(self, records, *, select=None):
         """Incremental insertion: no reconstruction, layout, fit or navigation."""
+        self.cancel_wire()
         blocked = self.blockSignals(True)
         try:
             self.clearSelection()
@@ -599,11 +625,13 @@ class NodeScene(QtWidgets.QGraphicsScene):
         self.graph.setdefault("view", {})["connection_style"] = style
         self.update_edges()
         if self.pending is not None and self.wire is not None:
-            end = self.wire.path().currentPosition()
-            self.move_wire(end)
+            self._wire_position = None
+            self.move_wire(self._wire_cursor)
         self.graphChanged.emit()
 
     def update_edges(self):
+        self.linked_ports = {(a, True, out) for a, out, _, _ in self.graph['connections']} | {
+                            (b, False, inp) for _, _, b, inp in self.graph['connections']}
         for node in self.nodes.values():
             for port in node.ports.values():
                 port.refresh_type()
@@ -698,6 +726,11 @@ class NodeScene(QtWidgets.QGraphicsScene):
 
     def begin_wire(self, port, replacing=()):
         self.cancel_wire()
+        compatibility = WireCompatibility(self.graph, self.registry, port.key(), replacing)
+        self._wire_pins = tuple(pin for node in self.nodes.values() for pin in node.ports.values())
+        for pin in self._wire_pins:
+            pin.wire_hint = 'ready' if pin is port or compatibility.accepts(pin.key()) else 'dim'
+            pin.update()
         self.pending, self.replacing = port, replacing
         self.wire = self.addPath(QtGui.QPainterPath(), QtGui.QPen(QtGui.QColor(color_for(port.effective_type())), 3))
         self.wire.setZValue(10)
@@ -705,22 +738,25 @@ class NodeScene(QtWidgets.QGraphicsScene):
 
     def nearest_port(self, position):
         if self.pending is None: return None
-        view = self.views()[0] if self.views() else None
+        views = self.views()
+        view = views[0] if views else None
         transform = view.viewportTransform() if view else QtGui.QTransform()
         point = transform.map(position)
+        radius = 14
+        region = transform.inverted()[0].mapRect(
+            QtCore.QRectF(point.x() - radius, point.y() - radius, radius * 2, radius * 2))
         candidates = []
-        for node in self.nodes.values():
-            for port in node.ports.values():
-                if port is self.pending or port.output == self.pending.output or not port.isVisible(): continue
-                rect = transform.mapRect(port.mapRectToScene(port.boundingRect()))
-                dx = max(rect.left()-point.x(), 0, point.x()-rect.right())
-                dy = max(rect.top()-point.y(), 0, point.y()-rect.bottom())
-                distance = math.hypot(dx, dy)
-                if distance <= 14:
-                    try: self.candidate(port); valid = True
-                    except ValueError: valid = False
-                    candidates.append((not valid, distance, -node.zValue(), port))
-        return min(candidates, key=lambda item: item[:3])[3] if candidates else None
+        # Qt's spatial index supplies nearby items only, already in stacking order.
+        for port in self.items(region, QtCore.Qt.ItemSelectionMode.IntersectsItemBoundingRect):
+            if not isinstance(port, PortItem) or port is self.pending or port.wire_hint != 'ready':
+                continue
+            rect = transform.mapRect(port.mapRectToScene(port.boundingRect()))
+            dx = max(rect.left()-point.x(), 0, point.x()-rect.right())
+            dy = max(rect.top()-point.y(), 0, point.y()-rect.bottom())
+            distance = math.hypot(dx, dy)
+            if distance <= radius:
+                candidates.append((distance, port))
+        return min(candidates, key=lambda item: item[0])[1] if candidates else None
 
     def finish_wire(self, position):
         port = self.nearest_port(position)
@@ -731,14 +767,21 @@ class NodeScene(QtWidgets.QGraphicsScene):
 
     def move_wire(self, position):
         if self.wire is not None and self.pending is not None:
-            if self.snap_target is not None:
-                self.snap_target.snap_state = ''; self.snap_target.update()
-            self.snap_target = self.nearest_port(position)
-            if self.snap_target is not None:
-                try: self.candidate(self.snap_target); state = 'valid'
-                except ValueError: state = 'invalid'
-                self.snap_target.snap_state = state; self.snap_target.update()
-                position = self.snap_target.scenePos()
+            self._wire_cursor = position
+            target = self.nearest_port(position)
+            if target is not self.snap_target:
+                if self.snap_target is not None:
+                    self.snap_target.snap_state = ''
+                    self.snap_target.update()
+                self.snap_target = target
+                if target is not None:
+                    target.snap_state = 'valid'
+                    target.update()
+            if target is not None:
+                position = target.scenePos()
+            if position == self._wire_position:
+                return
+            self._wire_position = position
             first, second = (self.pending.scenePos(), position) if self.pending.output else (position, self.pending.scenePos())
             self.wire.setPath(self.path_between(first, second, self.connection_style()))
 
@@ -798,7 +841,12 @@ class NodeScene(QtWidgets.QGraphicsScene):
 
     def cancel_wire(self):
         if self.snap_target is not None:
-            self.snap_target.snap_state = ''; self.snap_target.update()
+            self.snap_target.snap_state = ''
+        for pin in self._wire_pins:
+            pin.wire_hint = ''
+            pin.update()
+        self._wire_pins = ()
+        self._wire_position = self._wire_cursor = None
         self.snap_target, self.replacing = None, ()
         if self.wire is not None:
             self.removeItem(self.wire)

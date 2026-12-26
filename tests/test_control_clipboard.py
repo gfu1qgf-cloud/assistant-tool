@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from qt_compat import QtCore, QtGui, QtWidgets
-from PyQt6.QtTest import QTest
+from PySide6.QtTest import QTest
 from app_plugins.builtin.batch_text_video import layer_clipboard as clip
 from app_plugins.builtin.batch_text_video.layers import normalize_layers, DEFAULT_LAYERS, ImageCache
 from app_plugins.builtin.batch_text_video.watermarks import new_watermark

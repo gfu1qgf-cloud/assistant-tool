@@ -1,6 +1,7 @@
 """A disposable in-memory TOTP session. No storage or background job payloads."""
 import math
 from qt_compat import QtCore,QtGui,QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .core import TotpError,TotpSession,parse_input,code_at
 
 
@@ -11,7 +12,7 @@ class TemporaryTotpDialog(QtWidgets.QDialog):
         self.setWindowTitle('临时TOTP验证码');self.setMinimumWidth(490)
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose,False)
         layout=QtWidgets.QVBoxLayout(self)
-        note=QtWidgets.QLabel('粘贴Base32密钥或otpauth://totp/链接。只在当前会话生成，不联网、不保存。',self)
+        note=WrappedHint('粘贴Base32密钥或otpauth://totp/链接。只在当前会话生成，不联网、不保存。',self)
         note.setWordWrap(True);layout.addWidget(note)
         self.input=QtWidgets.QLineEdit(self);self.input.setEchoMode(QtWidgets.QLineEdit.EchoMode.Password)
         self.input.setMaxLength(8192)  # Above parser bound: oversize input is rejected, never silently used.
@@ -27,7 +28,7 @@ class TemporaryTotpDialog(QtWidgets.QDialog):
         for button in (self.paste_button,self.generate_button,self.clear_button):
             button.setAutoDefault(False);actions.addWidget(button)
         layout.addLayout(actions)
-        self.label=QtWidgets.QLabel(self);self.label.setTextFormat(QtCore.Qt.TextFormat.PlainText);self.label.setWordWrap(True)
+        self.label=WrappedHint(self);self.label.setTextFormat(QtCore.Qt.TextFormat.PlainText);self.label.setWordWrap(True)
         layout.addWidget(self.label)
         self.code=QtWidgets.QPushButton('— — — — — —',self);self.code.setEnabled(False)
         self.code.setAutoDefault(False)
@@ -50,9 +51,9 @@ class TemporaryTotpDialog(QtWidgets.QDialog):
         layout.addWidget(self.advanced);self.advanced.hide();self.advanced_toggle.toggled.connect(self._toggle_advanced)
         self.algorithm.currentIndexChanged.connect(self._parameters_changed);self.digits.currentIndexChanged.connect(self._parameters_changed)
         self.period.valueChanged.connect(self._parameters_changed)
-        self.status=QtWidgets.QLabel('点击大号验证码可复制。关闭窗口即清除当前会话。',self)
+        self.status=WrappedHint('点击大号验证码可复制。关闭窗口即清除当前会话。',self)
         self.status.setWordWrap(True);self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText);layout.addWidget(self.status)
-        privacy=QtWidgets.QLabel('复制后约20秒或到期时清空；不会清除后来复制的其他内容。\n原密钥的系统剪贴板历史、输入法和系统内存转储不由本插件控制。验证码不匹配时请检查系统时间。',self)
+        privacy=WrappedHint('复制后约20秒或到期时清空；不会清除后来复制的其他内容。\n原密钥的系统剪贴板历史、输入法和系统内存转储不由本插件控制。验证码不匹配时请检查系统时间。',self)
         privacy.setWordWrap(True);layout.addWidget(privacy)
         self.timer=QtCore.QTimer(self);self.timer.setInterval(200);self.timer.timeout.connect(self._tick)
         self._parameters_changed()

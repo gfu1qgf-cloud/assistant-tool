@@ -8,9 +8,12 @@ from datetime import datetime
 from pathlib import Path
 from model.BackgroundTasks import BackgroundTaskHandle
 from model.AppVersion import APP_VERSION
-from model.InventoryBackground import inventory_resources, run_material_job, run_material_check_job, run_material_stats_job
+from model.InventoryBackground import (
+    inventory_resources, run_material_job, run_material_check_job, run_material_stats_job, run_people_check_job,
+)
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from PYUI.release_notes_pyui import ReleaseNotesDialog
 
 from model.ClipboardHelper import set_internal_clipboard_text
@@ -48,6 +51,7 @@ STATUS_COLORS = {
 
 
 _SORT_VALUE_ROLE = int(QtCore.Qt.UserRole) + 1
+_TABLE_TEXT_COLLATOR = QtCore.QCollator()
 
 
 class _SortableTableItem(QtWidgets.QTableWidgetItem):
@@ -58,7 +62,8 @@ class _SortableTableItem(QtWidgets.QTableWidgetItem):
         right = other.data(_SORT_VALUE_ROLE)
         if left is not None and right is not None:
             return left < right
-        return super().__lt__(other)
+        # The PySide virtual comparator can re-enter this override via super().
+        return _TABLE_TEXT_COLLATOR.compare(self.text(), other.text()) < 0
 
 
 def _date_sort_value(value):
@@ -113,11 +118,11 @@ class AboutDialog(QtWidgets.QDialog):
         version = QtWidgets.QLabel(f"版本 {APP_VERSION} · Python {platform.python_version()}", self)
         layout.addWidget(version)
 
-        summary = QtWidgets.QLabel(ABOUT_SUMMARY, self)
+        summary = WrappedHint(ABOUT_SUMMARY, self)
         summary.setWordWrap(True)
         layout.addWidget(summary)
 
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             "下面记录已经确认过的低级错误及强制维护规则，保留、不粉饰，"
             "供以后维护程序的人或 AI 检查。",
             self,
@@ -250,7 +255,7 @@ class AppendMaterialDialog(QtWidgets.QDialog):
         self.resize(680, 390)
 
         layout = QtWidgets.QVBoxLayout(self)
-        intro = QtWidgets.QLabel(
+        intro = WrappedHint(
             f"追加到：{material.get('name', '')}\n"
             "可拖入多个本地文件/文件夹，也可粘贴 Google Drive 文件或文件夹链接。",
             self,
@@ -396,7 +401,7 @@ class PersonProfileDialog(QtWidgets.QDialog):
             choose_folder_button.clicked.connect(self.choose_material_folder)
             paste_link_button.clicked.connect(self.paste_material_links)
 
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             "人物资料使用可扩展结构保存；图片会复制到人物目录，原图移动后仍可显示。",
             self,
         )
@@ -510,7 +515,7 @@ class ImportMaterialsToPersonDialog(QtWidgets.QDialog):
         self.resize(820, 520)
 
         layout = QtWidgets.QVBoxLayout(self)
-        intro = QtWidgets.QLabel(
+        intro = WrappedHint(
             f"选择要导入到人物“{self.person.get('name', '')}”的素材。"
             "可一次选择多项，导入后会按素材名称分别建文件夹。",
             self,
@@ -578,7 +583,7 @@ class ImportMaterialsToPersonDialog(QtWidgets.QDialog):
         )
         layout.addWidget(self.remove_originals_checkbox)
 
-        warning = QtWidgets.QLabel(
+        warning = WrappedHint(
             "默认不勾选：人物目录得到一份副本，素材管理中的原记录和文件继续保留。",
             self,
         )
@@ -781,7 +786,7 @@ class MaterialGroupAssignmentDialog(QtWidgets.QDialog):
         )
         layout.addWidget(self.group_table, 1)
 
-        self.distribution_label = QtWidgets.QLabel("", self)
+        self.distribution_label = WrappedHint("", self)
         self.distribution_label.setWordWrap(True)
         self.distribution_label.setStyleSheet(
             "background:#F4F6F8;color:#202124;border:1px solid #D8DDE3;padding:8px;"
@@ -1142,6 +1147,72 @@ class InventoryItemDialog(QtWidgets.QDialog):
         )
 
 
+class _InventoryTableSearch(QtWidgets.QWidget):
+    """Filter the existing table rows without reloading the catalog or scanning the disk."""
+
+    def __init__(self, page, noun, placeholder):
+        super().__init__(page)
+        self.noun = noun
+        layout = QtWidgets.QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        label = QtWidgets.QLabel(f"搜索{noun}：", self)
+        self.edit = QtWidgets.QLineEdit(self)
+        self.edit.setPlaceholderText(placeholder)
+        self.edit.setToolTip("Ctrl+F 定位。多个关键词用空格分隔，需同时匹配。")
+        self.edit.setClearButtonEnabled(True)
+        label.setBuddy(self.edit)
+        self.count = QtWidgets.QLabel(self)
+        layout.addWidget(label)
+        layout.addWidget(self.edit, 1)
+        layout.addWidget(self.count)
+        self.shortcut = QtGui.QShortcut(QtGui.QKeySequence(QtGui.QKeySequence.StandardKey.Find), page)
+        self.shortcut.setContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.shortcut.activated.connect(self.focus_search)
+        self.timer = QtCore.QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.reapply)
+
+    def bind(self, table, columns, tooltips=()):
+        self.table, self.columns, self.tooltips = table, columns, tooltips
+        self.edit.textChanged.connect(lambda _text: self.reapply())
+        # Qt must finish moving the rows before we reapply their hidden states.
+        table.horizontalHeader().sortIndicatorChanged.connect(lambda *_args: self.timer.start(0))
+
+    def focus_search(self):
+        self.edit.setFocus()
+        self.edit.selectAll()
+
+    def reapply(self):
+        terms = self.edit.text().casefold().split()
+        table = self.table
+        total = table.rowCount()
+        visible = 0
+        for row in range(total):
+            matches = True
+            if terms:
+                fields = []
+                for column in self.columns:
+                    cell = table.item(row, column)
+                    if cell is not None:
+                        fields.append(cell.text().casefold())
+                        if column in self.tooltips:
+                            fields.append(cell.toolTip().casefold())
+                matches = all(any(term in field for field in fields) for term in terms)
+            if table.isRowHidden(row) == matches:
+                table.setRowHidden(row, not matches)
+            visible += matches
+        if table.currentRow() >= 0 and table.isRowHidden(table.currentRow()):
+            table.clearSelection()
+            table.setCurrentCell(-1, -1)
+        if not terms:
+            label = f"共 {total} 项"
+        elif visible:
+            label = f"找到 {visible} / {total} 项"
+        else:
+            label = f"没找到匹配{self.noun}（共 {total} 项）"
+        self.count.setText(label)
+
+
 class InventoryManagerDialog(QtWidgets.QDialog):
     changed = QtCore.pyqtSignal()
     log = QtCore.pyqtSignal(str)
@@ -1180,6 +1251,9 @@ class InventoryManagerDialog(QtWidgets.QDialog):
         self.tabs = QtWidgets.QTabWidget(self)
         self.inventory_tab = QtWidgets.QWidget(self.tabs)
         inventory_layout = QtWidgets.QVBoxLayout(self.inventory_tab)
+        self.inventory_search = _InventoryTableSearch(self.inventory_tab, "库存", "输入库存名称或报警状态")
+        inventory_layout.addWidget(self.inventory_search)
+
         toolbar = QtWidgets.QHBoxLayout()
         self.add_button = QtWidgets.QPushButton("添加库存")
         self.edit_button = QtWidgets.QPushButton("修改")
@@ -1208,8 +1282,10 @@ class InventoryManagerDialog(QtWidgets.QDialog):
         self.table.sortItems(6, QtCore.Qt.SortOrder.DescendingOrder)
         self.table.doubleClicked.connect(self.edit_item)
         inventory_layout.addWidget(self.table)
+        self.inventory_search.bind(self.table, (0, 4))
+        self.table.itemSelectionChanged.connect(self._sync_inventory_actions)
 
-        legend = QtWidgets.QLabel(
+        legend = WrappedHint(
             "颜色：黄色＝不足 2 天（初步）　橙色＝不足 1 天（中度）　粉红＝已经耗尽（高危）\n"
             "剩余数量按实际经过时间持续估算，不要求程序一直开着。"
         )
@@ -1265,7 +1341,7 @@ class InventoryManagerDialog(QtWidgets.QDialog):
 
     def _build_material_tab(self):
         layout = QtWidgets.QVBoxLayout(self.material_tab)
-        intro = QtWidgets.QLabel(
+        intro = WrappedHint(
             "填写名称后，可混合添加本地文件、文件夹及 Google Drive 文件/文件夹链接。"
             "网盘内容会在后台下载；Google 文档、表格和演示文稿会自动导出。"
             "全部成功后才会写入素材库，双击列表可打开目录。",
@@ -1320,12 +1396,16 @@ class InventoryManagerDialog(QtWidgets.QDialog):
         library_toolbar = QtWidgets.QHBoxLayout()
         self.material_check_btn = QtWidgets.QPushButton("查库", self.material_tab)
         self.material_append_btn = QtWidgets.QPushButton("追加素材", self.material_tab)
+        self.material_rename_btn = QtWidgets.QPushButton("重命名…", self.material_tab)
+        self.material_rename_btn.setEnabled(False)
+        self.material_rename_btn.setToolTip("更改选中条目的显示名称（F2）；不搬动文件或修改来源。")
         self.material_open_library_btn = QtWidgets.QPushButton("打开素材库", self.material_tab)
         self.material_remove_btn = QtWidgets.QPushButton("移除记录", self.material_tab)
         self.material_copy_sources_btn = QtWidgets.QPushButton("复制来源", self.material_tab)
         self.material_remove_btn.setToolTip("只移除管理记录，不删除素材库中的文件")
         library_toolbar.addWidget(self.material_check_btn)
         library_toolbar.addWidget(self.material_append_btn)
+        library_toolbar.addWidget(self.material_rename_btn)
         library_toolbar.addWidget(self.material_open_library_btn)
         library_toolbar.addWidget(self.material_remove_btn)
         library_toolbar.addWidget(self.material_copy_sources_btn)
@@ -1356,9 +1436,12 @@ class InventoryManagerDialog(QtWidgets.QDialog):
         )
         self.material_table.setSortingEnabled(True)
         self.material_table.sortItems(6, QtCore.Qt.SortOrder.DescendingOrder)
+        self.material_search = _InventoryTableSearch(self.material_tab, "素材", "输入素材名称、来源、状态或保存路径")
+        self.material_search.bind(self.material_table, (0, 1, 2, 7), tooltips=(2,))
+        layout.addWidget(self.material_search)
         layout.addWidget(self.material_table, 1)
 
-        self.material_status_label = QtWidgets.QLabel(
+        self.material_status_label = WrappedHint(
             f"素材库位置：{self.store.material_root}",
             self.material_tab,
         )
@@ -1384,6 +1467,11 @@ class InventoryManagerDialog(QtWidgets.QDialog):
         )
         self.material_check_btn.clicked.connect(self.check_materials)
         self.material_append_btn.clicked.connect(self.append_material)
+        self.material_rename_btn.clicked.connect(self.rename_selected_material)
+        self.material_table.itemSelectionChanged.connect(self._sync_material_rename_action)
+        self.material_rename_shortcut = QtGui.QShortcut(QtGui.QKeySequence("F2"), self.material_table)
+        self.material_rename_shortcut.setContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.material_rename_shortcut.activated.connect(self.rename_selected_material)
         self.material_open_library_btn.clicked.connect(self.open_material_library)
         self.material_remove_btn.clicked.connect(self.remove_material_record)
         self.material_copy_sources_btn.clicked.connect(self.copy_selected_material_sources)
@@ -1432,7 +1520,7 @@ class InventoryManagerDialog(QtWidgets.QDialog):
 
     def _build_person_tab(self):
         layout = QtWidgets.QVBoxLayout(self.person_tab)
-        intro = QtWidgets.QLabel(
+        intro = WrappedHint(
             "每个人物可以保存独立图片、多个 Google 表格链接和专属素材。"
             "双击人物可打开其素材目录，右键可快速追加素材或管理绑定信息。",
             self.person_tab,
@@ -1461,6 +1549,7 @@ class InventoryManagerDialog(QtWidgets.QDialog):
         self.person_open_sheet_btn = QtWidgets.QPushButton("打开绑定表格", self.person_tab)
         self.person_copy_sheets_btn = QtWidgets.QPushButton("复制表格链接", self.person_tab)
         self.person_check_btn = QtWidgets.QPushButton("查库", self.person_tab)
+        self.person_check_btn.setToolTip("检查人物记录并清理空文件夹；保留已登记的人物目录及其「素材」根目录。")
         self.person_remove_btn = QtWidgets.QPushButton("移除记录", self.person_tab)
         self.person_remove_btn.setToolTip("只移除人物记录，不删除人物目录和素材文件")
         for button in (
@@ -1498,9 +1587,12 @@ class InventoryManagerDialog(QtWidgets.QDialog):
         )
         self.people_table.setSortingEnabled(True)
         self.people_table.sortItems(5, QtCore.Qt.SortOrder.DescendingOrder)
+        self.people_search = _InventoryTableSearch(self.person_tab, "人物", "输入人物名称、素材来源、路径或绑定表格链接")
+        self.people_search.bind(self.people_table, (0, 1, 2, 6), tooltips=(1, 2))
+        layout.addWidget(self.people_search)
         layout.addWidget(self.people_table, 1)
 
-        self.person_status_label = QtWidgets.QLabel(
+        self.person_status_label = WrappedHint(
             f"人物素材库位置：{self.store.people_root}",
             self.person_tab,
         )
@@ -1523,12 +1615,28 @@ class InventoryManagerDialog(QtWidgets.QDialog):
         )
 
     def _selected(self):
-        row = self.table.currentRow()
-        if row < 0:
+        item = self._current_inventory_item()
+        if item is None:
             QtWidgets.QMessageBox.information(self, "请选择库存", "请先选择一行库存。")
+        return item
+
+    def _current_inventory_item(self):
+        return self._visible_selected_record(self.table)
+
+    @staticmethod
+    def _visible_selected_record(table):
+        row = table.currentRow()
+        if (row < 0 or table.isRowHidden(row)
+                or not table.selectionModel().isRowSelected(row, QtCore.QModelIndex())):
             return None
-        item = self.table.item(row, 0)
-        return item.data(QtCore.Qt.UserRole) if item else None
+        cell = table.item(row, 0)
+        item = cell.data(QtCore.Qt.UserRole) if cell else None
+        return item if isinstance(item, dict) else None
+
+    def _sync_inventory_actions(self):
+        selected = self.add_button.isEnabled() and self._current_inventory_item() is not None
+        for button in (self.edit_button, self.stock_button, self.delete_button):
+            button.setEnabled(selected)
 
     def _handle_error(self, error):
         QtWidgets.QMessageBox.critical(self, "库存操作失败", str(error))
@@ -1710,6 +1818,8 @@ class InventoryManagerDialog(QtWidgets.QDialog):
             self.people_table,
         ):
             widget.setEnabled(not foreground)
+        self._sync_inventory_actions()
+        self._sync_material_rename_action()
         for widget in (self.material_remove_btn, self.material_check_btn,
                        self.person_edit_btn, self.person_remove_btn, self.person_check_btn):
             widget.setEnabled(not foreground and not self.material_background_jobs)
@@ -1846,12 +1956,16 @@ class InventoryManagerDialog(QtWidgets.QDialog):
             return
         payload = {"state_path": str(self.store.path.resolve()),
             "material_root": str(self.store.material_root.resolve()), "name": thread.name,
+            "auto_extract": self.store.auto_extract,
             "source_paths": [str(path) for path in thread.source_paths], "material_id": thread.material_id,
             "operation": thread.operation, "profile": thread.profile,
             "use_drive_folder_name": thread.use_drive_folder_name}
         thread.deleteLater()  # Never started; no native worker is owned by this window.
         operation = copy.deepcopy(self.material_copy_operation or {})
         try:
+            from model.TransferConcurrency import transfer_limits
+            load_config = getattr(self.context, "load_config", None)
+            payload["download_workers"] = transfer_limits(load_config() if callable(load_config) else {})["inventory"]
             handle = self.context.submit_background_task(
                 title="素材导入／下载 · " + str(operation.get("name") or "素材"), runner=run_material_job, payload=payload,
                 kind="network" if any(str(path).startswith(("https://", "http://"))
@@ -2052,6 +2166,8 @@ class InventoryManagerDialog(QtWidgets.QDialog):
             return
         menu = QtWidgets.QMenu(self.material_table)
         append_action = menu.addAction("追加素材…")
+        rename_action = menu.addAction("重命名…")
+        rename_action.setEnabled(self._can_rename_material())
         open_action = menu.addAction("打开素材目录")
         copy_sources_action = menu.addAction("复制来源")
         monitor_folder_url = self._material_drive_folder_url(material)
@@ -2068,6 +2184,8 @@ class InventoryManagerDialog(QtWidgets.QDialog):
         selected = menu.exec(self.material_table.viewport().mapToGlobal(position))
         if selected == append_action:
             self.append_material()
+        elif selected == rename_action:
+            self.rename_selected_material()
         elif selected == open_action:
             self.open_selected_material()
         elif selected == copy_sources_action:
@@ -2114,18 +2232,10 @@ class InventoryManagerDialog(QtWidgets.QDialog):
         self.refresh_materials()
 
     def _selected_person(self, show_message=True):
-        row = self.people_table.currentRow()
-        if row < 0:
-            if show_message:
-                QtWidgets.QMessageBox.information(
-                    self,
-                    "请选择人物",
-                    "请先选择一行人物。",
-                )
-            return None
-        cell = self.people_table.item(row, 0)
-        data = cell.data(QtCore.Qt.UserRole) if cell else None
-        return data if isinstance(data, dict) else None
+        person = self._visible_selected_record(self.people_table)
+        if person is None and show_message:
+            QtWidgets.QMessageBox.information(self, "请选择人物", "请先选择一行人物。")
+        return person
 
     def refresh_people(self, selected_id=None, schedule_stats=True):
         if selected_id is None:
@@ -2194,6 +2304,7 @@ class InventoryManagerDialog(QtWidgets.QDialog):
                 self.people_table.setItem(row, column, cell)
             self.people_table.setRowHeight(row, 64)
         self._finish_table_refresh(self.people_table, sort_state, selected_id)
+        self.people_search.reapply()
         if schedule_stats:
             self._request_directory_stats(person.get("material_path") or person.get("path") for person in people)
 
@@ -2412,32 +2523,52 @@ class InventoryManagerDialog(QtWidgets.QDialog):
     def check_people(self):
         if self.material_copy_thread is not None or self.material_background_jobs:
             return
+        submit = getattr(self.context, "submit_background_task", None)
+        if callable(submit):
+            operation = {"kind": "person_check", "name": "人物查库"}
+            try:
+                handle = submit(title="人物素材查库", runner=run_people_check_job,
+                    payload={"state_path": str(self.store.path.resolve()),
+                             "material_root": str(self.store.material_root.resolve())},
+                    kind="cpu", resources=inventory_resources(self.store))
+            except (OSError, ValueError, RuntimeError) as error:
+                self._handle_person_error(error)
+                return
+            self.material_copy_thread = handle
+            self.material_copy_operation = operation
+            self._set_material_copying(True)
+            handle.completed.connect(self._people_check_completed)
+            handle.failed.connect(lambda message, current=handle: self._background_material_failed(current, message, operation))
+            handle.finished.connect(self._material_copy_finished)
+            self.person_status_label.setText("正在后台查库并清理空文件夹。")
+            return
         try:
             result = self.store.check_people()
-            self.refresh_people()
+            message = self._people_check_completed(result)
         except (OSError, ValueError) as error:
             self._handle_person_error(error)
             return
+        QtWidgets.QMessageBox.information(self, "人物查库完成", message)
+
+    def _people_check_completed(self, result):
+        self.refresh_people()
         removed = result.get("removed", [])
         cleared = result.get("cleared_avatars", [])
-        if removed or cleared:
-            details = []
-            if removed:
-                details.append(f"移除 {len(removed)} 条目录失效记录")
-            if cleared:
-                details.append(f"清除 {len(cleared)} 个失效人物图片")
-            QtWidgets.QMessageBox.information(
-                self,
-                "人物查库完成",
-                "；".join(details) + "。磁盘上的其他文件没有被删除。",
-            )
+        cleaned = result.get("empty_folders_removed", 0)
+        skipped = result.get("empty_folders_skipped", 0)
+        details = [f"已检查 {len(result.get('kept', []))} 个人物", f"清理 {cleaned} 个空文件夹"]
+        if removed:
+            details.append(f"移除 {len(removed)} 条目录失效记录")
+        if cleared:
+            details.append(f"清除 {len(cleared)} 个失效人物图片")
+        if skipped:
+            details.append(f"{skipped} 个目录无法访问或清理，已保留")
+        message = "；".join(details) + "。未删除素材文件。"
+        self.person_status_label.setText(message)
+        self.log.emit("人物查库：" + message)
+        if removed or cleared or cleaned:
             self.changed.emit()
-        else:
-            QtWidgets.QMessageBox.information(
-                self,
-                "人物查库完成",
-                f"已检查 {len(result.get('kept', []))} 个人物，记录正常。",
-            )
+        return message
 
     def remove_person_record(self):
         if self.material_copy_thread is not None or self.material_background_jobs:
@@ -2466,6 +2597,8 @@ class InventoryManagerDialog(QtWidgets.QDialog):
             return
         self.people_table.selectRow(index.row())
         person = self._selected_person(show_message=False)
+        if not person:
+            return
         menu = QtWidgets.QMenu(self.people_table)
         edit_action = menu.addAction("编辑人物资料…")
         edit_action.setEnabled(not self.material_background_jobs and self.material_copy_thread is None)
@@ -2501,18 +2634,41 @@ class InventoryManagerDialog(QtWidgets.QDialog):
             self.remove_person_record()
 
     def _selected_material(self, show_message=True):
-        row = self.material_table.currentRow()
-        if row < 0:
-            if show_message:
-                QtWidgets.QMessageBox.information(
-                    self,
-                    "请选择素材",
-                    "请先选择一行素材。",
-                )
-            return None
-        cell = self.material_table.item(row, 0)
-        data = cell.data(QtCore.Qt.UserRole) if cell else None
-        return data if isinstance(data, dict) else None
+        material = self._visible_selected_record(self.material_table)
+        if material is None and show_message:
+            QtWidgets.QMessageBox.information(self, "请选择素材", "请先选择一行素材。")
+        return material
+
+    def _can_rename_material(self):
+        return (self.material_table.isEnabled() and self.material_copy_thread is None
+                and not self.material_background_jobs
+                and self._selected_material(show_message=False) is not None)
+
+    def _sync_material_rename_action(self):
+        self.material_rename_btn.setEnabled(self._can_rename_material())
+
+    def rename_selected_material(self):
+        if not self._can_rename_material():
+            return
+        material = self._selected_material(show_message=False)
+        name, accepted = QtWidgets.QInputDialog.getText(
+            self, "重命名素材", "新的显示名称（文件夹和来源不变）：", text=material["name"],
+        )
+        if not accepted or name.strip() == material["name"]:
+            return
+        # A copy or import may have started while the input dialog was open.
+        if self.material_copy_thread is not None or self.material_background_jobs:
+            self.material_status_label.setText("素材任务仍在处理，请完成后再重命名。")
+            return
+        try:
+            renamed = self.store.rename_material(material["id"], name)
+        except (KeyError, OSError, ValueError) as error:
+            self._handle_material_error(error)
+            return
+        self.refresh_materials(selected_id=material["id"], schedule_stats=False)
+        self.refresh_people(schedule_stats=False)
+        self.material_status_label.setText(f"已重命名为“{renamed['name']}”，素材原位置不变。")
+        self.changed.emit()
 
     def _directory_stats(self, path):
         if not callable(getattr(self.context, "submit_background_task", None)):
@@ -2614,6 +2770,8 @@ class InventoryManagerDialog(QtWidgets.QDialog):
                     cell.setBackground(warning_color)
                 self.material_table.setItem(row, column, cell)
         self._finish_table_refresh(self.material_table, sort_state, selected_id)
+        self.material_search.reapply()
+        self._sync_material_rename_action()
         if schedule_stats:
             self._request_directory_stats(material["path"] for material in materials)
 
@@ -2801,14 +2959,12 @@ class InventoryManagerDialog(QtWidgets.QDialog):
                     cell.setBackground(color)
                 self.table.setItem(row, column, cell)
         self._finish_table_refresh(self.table, sort_state, selected_id)
+        self.inventory_search.reapply()
+        self._sync_inventory_actions()
 
     def _selected_id_without_message(self):
-        row = self.table.currentRow()
-        if row < 0:
-            return None
-        item = self.table.item(row, 0)
-        data = item.data(QtCore.Qt.UserRole) if item else None
-        return data.get("id") if isinstance(data, dict) else None
+        item = self._current_inventory_item()
+        return item.get("id") if item else None
 
     def add_item(self):
         dialog = InventoryItemDialog("添加库存", parent=self)

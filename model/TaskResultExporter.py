@@ -1,13 +1,17 @@
 
 from model.AppDataStorage import data_directory
+import os
 import re
+import stat
+import time
 from datetime import date
 from pathlib import Path
 from string import Formatter
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
+from model.TaskExportProfiles import resolve_task_export_profiles
 from model.TaskResultFileGuard import (
-    FileStillWritingError, copy_if_ready_and_updated, is_copy_temporary,
+    FileStillWritingError, SETTLE_SECONDS, VIDEO_SUFFIXES, copy_if_ready_and_updated, is_copy_temporary,
 )
 
 try:
@@ -60,7 +64,65 @@ def copy_if_updated(src: Path, dst: Path) -> bool:
     return copy_if_ready_and_updated(src, dst)
 
 
-def _copy_output(src, dst, destination_callback=None, deferred_file_callback=None, updated_file_callback=None):
+class ExportScan:
+    """Fast-skip stable, unqueued copies without opening their source handles."""
+
+    def __init__(self, *, fast=False, pending=()):
+        self.fast = fast
+        self.kinds = set()
+        self.paths = set()
+        self.skipped = self.fast_skipped = 0
+        for path in pending:
+            self.protect(path)
+
+    @staticmethod
+    def _key(path):
+        return os.path.normcase(os.path.abspath(path))
+
+    def protect(self, path):
+        self.paths.add(self._key(path))
+        try:
+            current = Path(path).stat()
+        except OSError:
+            # Cannot verify possible aliases of a queued file.
+            self.fast = False
+        else:
+            if current.st_ino:
+                self.kinds.add((current.st_dev, current.st_ino))
+            else:
+                self.fast = False
+
+    @staticmethod
+    def _ordinary(info):
+        return stat.S_ISREG(info.st_mode) and not (
+            getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+    def unchanged(self, src, dst):
+        if not self.fast or Path(src).suffix.lower() not in VIDEO_SUFFIXES:
+            return False
+        if self.paths and self._key(dst) in self.paths:
+            return False
+        try:
+            before, existing = Path(src).lstat(), Path(dst).lstat()
+        except OSError:
+            return False  # The regular copy path handles missing/inaccessible files.
+        if (not self._ordinary(before) or not self._ordinary(existing)
+                or (self.kinds and (not existing.st_ino or (existing.st_dev, existing.st_ino) in self.kinds))
+                or not before.st_size or before.st_size != existing.st_size
+                or before.st_mtime_ns != existing.st_mtime_ns
+                or time.time() - before.st_mtime < SETTLE_SECONDS):
+            return False
+        self.skipped += 1
+        self.fast_skipped += 1
+        return True
+
+
+def _copy_output(src, dst, destination_callback=None, deferred_file_callback=None, updated_file_callback=None,
+                 scan=None):
+    if scan is not None and scan.unchanged(src, dst):
+        # Fast skips only occur for files outside the upload plan. Do not
+        # resolve/register thousands of output paths that will not be used.
+        return False
     try:
         updated = copy_if_updated(src, dst)
     except FileStillWritingError as error:
@@ -72,6 +134,8 @@ def _copy_output(src, dst, destination_callback=None, deferred_file_callback=Non
         updated_file_callback(Path(dst))
     if destination_callback is not None:
         destination_callback(Path(dst))
+    if not updated and scan is not None:
+        scan.skipped += 1
     return updated
 
 
@@ -81,6 +145,7 @@ def copytree_if_updated(
     destination_callback: Optional[Callable[[Path], None]] = None,
     deferred_file_callback=None,
     updated_file_callback=None,
+    scan=None,
 ) -> List[Path]:
     src_dir = Path(src_dir)
     dst_dir = Path(dst_dir)
@@ -94,7 +159,7 @@ def copytree_if_updated(
             continue
         if src_file.is_file() and not is_copy_temporary(src_file):
             dst_file = dst_dir / src_file.relative_to(src_dir)
-            if _copy_output(src_file, dst_file, destination_callback, deferred_file_callback, updated_file_callback):
+            if _copy_output(src_file, dst_file, destination_callback, deferred_file_callback, updated_file_callback, scan):
                 updated_files.append(dst_file)
     return updated_files
 
@@ -240,6 +305,7 @@ def export_task(
     exported_file_callback: Optional[Callable[[Path, Any], None]] = None,
     deferred_file_callback=None,
     updated_file_callback=None,
+    scan=None,
 ) -> List[Path]:
     def remember_output(file_path: Path) -> None:
         if exported_file_callback is not None:
@@ -254,6 +320,8 @@ def export_task(
     if not task_dir_name:
         return []
     task_dir = root_dir / task_dir_name / task.task_id
+    if mode in {"single", "all_videos", "copy_tree"} and not task_dir.is_dir():
+        return []
 
     if mode == "single":
         candidate_names = [
@@ -267,7 +335,7 @@ def export_task(
             legacy_name = legacy_output_name(task, task_date, config, profile)
             current_name = output_name(task, task_date, config, profile)
             dst = compatible_output_path(output_dir, current_name, legacy_name)
-            if _copy_output(result_file, dst, remember_output, deferred_file_callback, remember_updated):
+            if _copy_output(result_file, dst, remember_output, deferred_file_callback, remember_updated, scan):
                 updated.append(dst)
 
         wsp_name = str(profile.get("wsp_candidate") or "").strip()
@@ -279,13 +347,11 @@ def export_task(
                 dst = compatible_output_path(
                     output_dir_wsp, current_name, legacy_name
                 )
-                if _copy_output(wsp_file, dst, remember_output, deferred_file_callback, remember_updated):
+                if _copy_output(wsp_file, dst, remember_output, deferred_file_callback, remember_updated, scan):
                     updated.append(dst)
         return updated
 
     if mode == "all_videos":
-        if not task_dir.exists():
-            return []
         updated = []
         from model.MediaStorage import generated_media_path
         videos = sorted((path for path in task_dir.rglob('*.mp4') if not generated_media_path(path)),
@@ -311,13 +377,11 @@ def export_task(
             destinations[identity] = video_file
             planned.append((video_file, dst))
         for video_file, dst in planned:
-            if _copy_output(video_file, dst, remember_output, deferred_file_callback, remember_updated):
+            if _copy_output(video_file, dst, remember_output, deferred_file_callback, remember_updated, scan):
                 updated.append(dst)
         return updated
 
     if mode == "copy_tree":
-        if not task_dir.exists():
-            return []
         directory_template = (
             profile.get("output_directory_template")
             or config.get("task_output_directory_template")
@@ -330,6 +394,7 @@ def export_task(
             destination_callback=remember_output,
             deferred_file_callback=deferred_file_callback,
             updated_file_callback=remember_updated,
+            scan=scan,
         )
 
     print(f"未知导出模式，已跳过：{mode}")
@@ -344,6 +409,7 @@ def export_one_date(
     exported_file_callback: Optional[Callable[[Path, Any], None]] = None,
     deferred_file_callback=None,
     updated_file_callback=None,
+    scan=None,
 ) -> Optional[ExportResult]:
     config = dict(config or {})
     if base_dir is None:
@@ -358,9 +424,7 @@ def export_one_date(
     )
     table_file_name = str(config.get("task_table_file_name") or "tasks.ods")
     doc_path = root_dir / table_file_name
-    profiles = config.get("task_export_profiles") or {}
-    if not isinstance(profiles, dict):
-        raise ValueError("task_export_profiles 必须是对象")
+    profiles = resolve_task_export_profiles(config)
 
     print(f"\n开始整理：{task_date:%Y-%m-%d}")
     print(f"任务目录：{root_dir}")
@@ -371,6 +435,8 @@ def export_one_date(
     data_directory(output_dir).ensure(parents=True, exist_ok=True)
     data_directory(output_dir_wsp).ensure(parents=True, exist_ok=True)
     updated_files = []
+    scan = scan if scan is not None else ExportScan()
+    skipped_before, fast_before = scan.skipped, scan.fast_skipped
     for task in ReadTaskOds(doc_path):
         if (
             getattr(task, "review_required_text", "")
@@ -397,9 +463,13 @@ def export_one_date(
             exported_file_callback=exported_file_callback,
             deferred_file_callback=deferred_file_callback,
             updated_file_callback=updated_file_callback,
+            scan=scan,
         )
         updated_files.extend(task_updated_files)
 
     print(f"整理完成：{output_dir}")
+    skipped = scan.skipped - skipped_before
+    if skipped:
+        print(f"未变化，跳过 {skipped} 个文件（其中 {scan.fast_skipped - fast_before} 个仅检查文件信息）。")
     print(f"本次新增/更新文件数：{len(updated_files)}")
     return ExportResult(output_dir=output_dir, updated_files=updated_files)

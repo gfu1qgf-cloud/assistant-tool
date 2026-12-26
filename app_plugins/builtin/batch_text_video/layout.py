@@ -49,10 +49,10 @@ def _render_component(layer, width, height, settings):
     return render_text_box(layer, width, height)
 
 
-def render_preview_overlay(title, body, width, height, settings, image_cache=None):
+def render_preview_overlay(title, body, width, height, settings, image_cache=None, *, drag_frame=None):
     """Keep valid components visible; never relax the strict export validation."""
     try:
-        return render_overlay(title, body, width, height, settings, image_cache)
+        return render_overlay(title, body, width, height, settings, image_cache, drag_frame=drag_frame)
     except (TextDoesNotFit, CaptionPreviewError) as error:
         from .layers import normalize_layers, compose_layers
         from .components import resolve_sources
@@ -61,10 +61,11 @@ def render_preview_overlay(title, body, width, height, settings, image_cache=Non
         from .captions import design_layers
         layers, _ = resolve_sources(expand_watermarks(design_layers(normalize_layers(settings.get("layers")), title, body)), title, body)
         from .text_colors import resolve_colors
-        layers = resolve_colors(layers, settings.get("_color_scope", "design"))
+        layers = resolve_colors(layers, settings.get("_color_scope", "design"), palette_scope=settings.get('_palette_scope'))
         from .text_wrap import bind_exclusions
         bind_exclusions(layers, settings.get('_text_wrap_layers'))
-        active = [layer for layer in layers if layer["kind"] != "image" and layer["enabled"] and layer["opacity"]]
+        from .layers import TEXT_KINDS
+        active = [layer for layer in layers if layer["kind"] in TEXT_KINDS and layer["enabled"] and layer["opacity"]]
         if not active or any("font_min" not in layer for layer in active) or sum(len(layer["text"]) for layer in active) > 40000:
             raise
         images, sizes, warnings = {}, {}, []
@@ -100,7 +101,8 @@ def render_preview_overlay(title, body, width, height, settings, image_cache=Non
         warnings = warnings or [str(error)]
         return compose_layers(images,layers,width,height,settings["darkness"],image_cache,
             settings.get("background_tint_color","#000000"),settings.get("background_tint_strength",0),
-            editor_timing=settings.get('_editor_timing')),{
+            editor_timing=settings.get('_editor_timing'), drag_frame=drag_frame,
+            scroll_offsets=settings.get('_scroll_follow_offsets')),{
             "title_size":sizes.get("title",0),"body_size":sizes.get("body",0),
             "component_sizes":sizes,"warnings":warnings,"export_blocked":True}
 
@@ -156,7 +158,8 @@ def _text_layout(text, family, size, width, alignment, spacing,font_options=None
     return layouts, height
 
 
-def render_overlay(title, body, width, height, settings, image_cache=None, *, allow_empty=False):
+def render_overlay(title, body, width, height, settings, image_cache=None, *, allow_empty=False, drag_frame=None,
+                   text_rasters=None):
     from .palette_rules import resolve_settings
     settings=resolve_settings(settings,settings.get('_color_scope','design'))
     from .layers import normalize_layers, compose_layers
@@ -165,14 +168,15 @@ def render_overlay(title, body, width, height, settings, image_cache=None, *, al
     from .captions import design_layers
     layers, _ = resolve_sources(expand_watermarks(design_layers(normalize_layers(settings.get("layers")), title, body)), title, body)
     from .text_colors import resolve_colors
-    layers = resolve_colors(layers, settings.get("_color_scope", "design"))
+    layers = resolve_colors(layers, settings.get("_color_scope", "design"), palette_scope=settings.get('_palette_scope'))
     from .text_wrap import bind_exclusions
     bind_exclusions(layers, settings.get('_text_wrap_layers'))
     enabled = {layer["kind"] for layer in layers if layer["enabled"] and layer["opacity"] > 0}
     title = next((layer["text"] for layer in layers if layer["kind"] == "title" and "font_min" not in layer), "") if "title" in enabled else ""
     body = next((layer["text"] for layer in layers if layer["kind"] == "body" and "font_min" not in layer), "") if "body" in enabled else ""
     custom = [layer for layer in layers if layer["kind"] != "image" and "font_min" in layer and layer["enabled"] and layer["opacity"]]
-    if not title.strip() and not body.strip() and not any(layer["text"].strip() for layer in custom) and "image" not in enabled:
+    if (not title.strip() and not body.strip() and not any(layer["text"].strip() for layer in custom)
+            and not enabled.intersection({'image', 'audio_visualizer'})):
         if allow_empty or settings.get('_still_background') or "node_effect" in enabled:
             return compose_layers({}, [], width, height, settings["darkness"], image_cache,
                 settings.get("background_tint_color", "#000000"), settings.get("background_tint_strength", 0)), {
@@ -180,16 +184,34 @@ def render_overlay(title, body, width, height, settings, image_cache=None, *, al
         raise TextDoesNotFit("没有启用的文字或图片图层，请填写文案或添加图片。")
     if len(title) + len(body) + sum(len(layer["text"]) for layer in custom) > 40000:
         raise TextDoesNotFit("文案过长，请拆分后生成。")
+
+    def raster(layer):
+        if text_rasters is None:
+            return _render_component(layer, width, height, settings)
+        identifier = layer['id']
+        old = text_rasters.get(identifier)
+        # Check the fully resolved layer, including wrapping exclusions and
+        # colours, since those can differ between the full layout and a plane.
+        if old is not None and old[0] == layer:
+            return old[1]
+        result = _render_component(layer, width, height, settings)
+        # Bound the extra raster lifetime when many lanes prepare at once.
+        if len(text_rasters) < 2 and result[0].sizeInBytes() <= 8 * 1024**2:
+            text_rasters[identifier] = (layer, result)
+        return result
+
     if all("font_min" in layer for layer in layers if layer["kind"] in {"title","body"}):
         # Fully independent components never consult obsolete global text fields.
         from .text_components import render_text_box
         text_images,component_sizes = {},{}
         for layer in custom:
-            text_images[layer["id"]],size = _render_component(layer,width,height,settings)
+            text_images[layer["id"]],size = raster(layer)
             if size:
                 component_sizes[layer["id"]] = size
         return compose_layers(text_images,layers,width,height,settings["darkness"],image_cache,
-            settings.get("background_tint_color","#000000"),settings.get("background_tint_strength",0)),{
+            settings.get("background_tint_color","#000000"),settings.get("background_tint_strength",0),
+            editor_timing=settings.get('_editor_timing'), drag_frame=drag_frame,
+            scroll_offsets=settings.get('_scroll_follow_offsets')),{
             "title_size":component_sizes.get("title",0),"body_size":component_sizes.get("body",0),
             "text_height":0,"available_height":height,"component_sizes":component_sizes}
     for kind in ("title", "body"):
@@ -254,10 +276,11 @@ def render_overlay(title, body, width, height, settings, image_cache=None, *, al
     component_sizes = {}
     from .text_components import render_text_box
     for layer in custom:
-        text_images[layer["id"]], component_sizes[layer["id"]] = _render_component(layer,width,height,settings)
+        text_images[layer["id"]], component_sizes[layer["id"]] = raster(layer)
     image = compose_layers(text_images, layers, width, height, settings["darkness"], image_cache,
         settings.get("background_tint_color","#000000"),settings.get("background_tint_strength",0),
-        editor_timing=settings.get('_editor_timing'))
+        editor_timing=settings.get('_editor_timing'), drag_frame=drag_frame,
+        scroll_offsets=settings.get('_scroll_follow_offsets'))
     return image, {"title_size": sizes["title"] / scale, "body_size": sizes["body"] / scale,
                    "text_height": total, "available_height": available_height,
                    "component_sizes": component_sizes}

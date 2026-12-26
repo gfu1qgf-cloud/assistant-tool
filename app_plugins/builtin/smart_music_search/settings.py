@@ -1,10 +1,10 @@
 from pathlib import Path
 
 from qt_compat import QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .encoder import COVERAGE_LABELS, MODEL_SPECS
 
 CONFIG_KEY = "smart_music_search"
-DEFAULT_LIBRARY = r"D:\2.配乐库"
 
 
 def normalize_settings(value=None):
@@ -14,7 +14,7 @@ def normalize_settings(value=None):
     except (TypeError, ValueError):
         limit = 50
     return {
-        "library_root": str(value.get("library_root") or DEFAULT_LIBRARY).strip(),
+        "library_root": str(value.get("library_root") or "").strip(),
         "ffmpeg_path": str(value.get("ffmpeg_path") or "").strip(),
         "result_limit": max(10, min(200, limit)),
         "model_key": value.get("model_key") if value.get("model_key") in MODEL_SPECS else "general",
@@ -27,8 +27,9 @@ class SmartMusicSearchSettingsPage:
     def __init__(self, parent=None):
         self.widget = QtWidgets.QWidget(parent)
         layout = QtWidgets.QVBoxLayout(self.widget)
-        note = QtWidgets.QLabel(
-            "在本机后台建立配乐片段索引；不会移动原曲，也不会在程序启动时加载模型。"
+        note = WrappedHint(
+            "仅为手动选择的配乐库建立片段索引；不会自动指定目录，也不会在打开窗口时更新索引。"
+            "原曲不会移动，也不会在程序启动时加载模型。"
             "首次建索引需要下载音频模型和中文翻译模型，此后只更新变化的文件。"
         )
         note.setWordWrap(True)

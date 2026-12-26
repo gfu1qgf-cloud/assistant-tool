@@ -3,6 +3,7 @@ from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 import math
 
 from .contracts import NodeParameter
+from model.MediaEncoding import nvenc_video_args
 
 PRESETS = ('ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow')
 
@@ -91,13 +92,34 @@ def checked(settings):
     raise TypeError('编码设置必须来自压缩节点。')
 
 
-def video_encoder_args(settings=None):
+def nvenc_codec(settings):
     if settings is None:
-        return ['-c:v','libx264','-preset','fast','-crf','18','-pix_fmt','yuv420p']
+        return 'h264'
+    settings = checked(settings)
+    if (settings.tune != 'none' or (settings.rate_control == 'crf' and settings.crf == 0)
+            or (settings.rate_control == 'qp' and settings.qp == 0)):
+        return None  # Preserve codec-specific tuning and lossless settings.
+    return 'hevc' if settings.codec == 'libx265' else 'h264'
+
+
+def video_encoder_args(settings=None, *, nvenc=False):
+    if settings is None:
+        args = nvenc_video_args(preset='p4', cq=18) if nvenc else ['-c:v','libx264','-preset','fast','-crf','18']
+        return args + ['-pix_fmt', 'yuv420p']
     settings=checked(settings)
-    args = ['-c:v',settings.codec,'-preset',settings.preset]
-    args += (['-crf',f'{settings.crf:g}'] if settings.rate_control == 'crf' else
-             ['-qp',str(settings.qp)] if settings.rate_control == 'qp' else ['-b:v',f'{settings.video_kbps}k'])
+    codec = nvenc_codec(settings) if nvenc else None
+    if codec:
+        preset = ('p1', 'p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p7')[PRESETS.index(settings.preset)]
+        rate_args = (None if settings.rate_control == 'crf' else
+                     ['-rc', 'constqp', '-qp', str(settings.qp)] if settings.rate_control == 'qp' else
+                     ['-rc', 'vbr', '-b:v', f'{settings.video_kbps}k'])
+        args = nvenc_video_args(codec, preset=preset, cq=f'{settings.crf:g}', rate_args=rate_args)
+        if settings.profile == 'baseline':
+            args += ['-bf', '0']
+    else:
+        args = ['-c:v',settings.codec,'-preset',settings.preset]
+        args += (['-crf',f'{settings.crf:g}'] if settings.rate_control == 'crf' else
+                 ['-qp',str(settings.qp)] if settings.rate_control == 'qp' else ['-b:v',f'{settings.video_kbps}k'])
     if settings.profile != 'auto': args += ['-profile:v',settings.profile]
     if settings.tune != 'none': args += ['-tune',settings.tune]
     if settings.cfr: args += ['-fps_mode','cfr']

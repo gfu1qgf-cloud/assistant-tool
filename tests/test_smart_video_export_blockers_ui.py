@@ -3,7 +3,10 @@
 import copy
 import json
 import os
+import shutil
+import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -11,6 +14,8 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from model.BackgroundTasks import BackgroundTaskHandle, BackgroundTaskManager
+from qt_test_support import mock_menu_exec
 from app_plugins.builtin.smart_video_editor.engine import (
     build_script_word_records,
     export_smart_video_bundle,
@@ -89,6 +94,91 @@ class ExportBlockersUiTests(unittest.TestCase):
         dialog = SmartVideoReviewDialog(bundle or self.bundle())
         self.dialogs.append(dialog)
         return dialog
+
+    def single_export_dialog(self):
+        bundle = self.wrong_speech_bundle()
+        bundle["tasks"][0]["task_dir"] = str(self.root / "clean")
+        bundle["settings"]["export_mode"] = "video_only"
+        manager = QtCore.QObject()
+        manager.get = mock.Mock(return_value={"status": "succeeded"})
+        handle = BackgroundTaskHandle(manager, "single-export")
+        submit = mock.Mock(return_value=handle)
+        dialog = SmartVideoReviewDialog(bundle, export_current_task=submit)
+        self.dialogs.append(dialog)
+        dialog.timeline_review._select_task_index(0)
+        return dialog, submit, handle
+
+    def test_single_export_removes_only_completed_task_and_keeps_other_draft(self):
+        dialog, submit, handle = self.single_export_dialog()
+        row = dialog._row_for_clip(1, 0)
+        dialog.table.item(row, dialog.COL_END).setText("unfinished edit")
+        dialog.export_current_button.click()
+        dialog.export_current_button.click()
+        submit.assert_called_once()
+        queued = submit.call_args.args[0]
+        self.assertEqual([task["task_id"] for task in queued["tasks"]], ["clean"])
+        self.assertEqual(len(dialog.bundle["tasks"]), 2)
+        dialog.timeline_review._select_task_index(1)
+        handle.completed.emit({"completed": [{"task_id": "clean", "video": "out.mp4"}]})
+        handle.finished.emit()
+        self.app.processEvents()
+
+        self.assertEqual([task["task_id"] for task in dialog.bundle["tasks"]], ["wrong"])
+        self.assertEqual(dialog.timeline_review.task_combo.currentData(), 0)
+        self.assertEqual(dialog.table.item(0, dialog.COL_END).text(), "unfinished edit")
+        self.assertTrue(dialog._export_blockers)
+        self.assertIn("已完成", dialog.single_export_status.text())
+
+    def test_single_export_cancel_and_later_edits_keep_task_available(self):
+        dialog, submit, handle = self.single_export_dialog()
+        handle.manager.get.return_value = {"status": "canceled", "error": "已取消"}
+        dialog.export_current_button.click()
+        handle.finished.emit()
+        self.assertEqual(len(dialog.bundle["tasks"]), 2)
+        self.assertTrue(dialog.export_current_button.isEnabled())
+        self.assertIn("已取消", dialog.single_export_status.text())
+
+        handle.manager.get.return_value = {"status": "succeeded"}
+        dialog.export_current_button.click()
+        row = dialog._row_for_clip(0, 0)
+        dialog.table.item(row, dialog.COL_END).setText("3.650")
+        handle.completed.emit({"completed": [{"task_id": "clean", "video": "out.mp4"}]})
+        handle.finished.emit()
+        self.app.processEvents()
+        self.assertEqual(submit.call_count, 2)
+        self.assertEqual(len(dialog.bundle["tasks"]), 2)
+        self.assertIn("之后的修改", dialog.single_export_status.text())
+
+    def test_single_export_publishes_a_video_through_the_host_queue(self):
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg is None:
+            self.skipTest("本机没有 FFmpeg")
+        bundle = self.wrong_speech_bundle()
+        task = bundle["tasks"][0]
+        task.update(task_dir=str(self.root), output_dir=str(self.root / "out"))
+        bundle["settings"].update(export_mode="video_only", ffmpeg_path=ffmpeg)
+        subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                        "color=blue:s=160x120:r=25:d=4", "-c:v", "libx264", task["clips"][0]["source"]],
+                       check=True, timeout=20, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        manager = BackgroundTaskManager()
+        self.addCleanup(manager.shutdown)
+        plugin = SmartVideoEditorPlugin()
+        plugin.context = mock.Mock(background_tasks=manager, parent_widget=None)
+        plugin.context.submit_background_task.side_effect = lambda **job: manager.submit(owner=plugin.plugin_id, **job)
+        dialog = SmartVideoReviewDialog(bundle, export_current_task=plugin._queue_review_export)
+        self.dialogs.append(dialog)
+        dialog.timeline_review._select_task_index(0)
+        dialog.export_current_button.click()
+        deadline = time.monotonic() + 12
+        while len(dialog.bundle["tasks"]) == 2 and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(.005)
+        self.assertEqual([item["task_id"] for item in dialog.bundle["tasks"]], ["wrong"],
+                         dialog.single_export_status.toolTip())
+        job, = manager.records()
+        self.assertEqual(job["status"], "succeeded")
+        self.assertTrue(Path(job["paths"][0]).is_file())
+        plugin.context.notify.assert_not_called()
 
     def test_green_extra_is_visible_and_automatically_located_among_many_clips(self):
         dialog = self.dialog()
@@ -416,6 +506,65 @@ class ExportBlockersUiTests(unittest.TestCase):
         dialog.accept()
         self.assertEqual(dialog.result(), QtWidgets.QDialog.Accepted)
 
+    def missing_and_extra_bundle(self, extra_covers_more=False):
+        main_text = "alpha bravo charlie delta echo foxtrot golf hotel"
+        extra_text = "india juliet kilo"
+        script = f"{main_text}\n{extra_text}\nmissing final sentence"
+        lines, words = build_script_word_records(script)
+        return {"tasks": [{
+            "task_id": "reviewed", "label": "人工核对任务", "task_dir": str(self.root),
+            "report_path": str(self.root / "review.json"), "script": script,
+            "script_lines": lines, "script_words": words,
+            "clips": [
+                self.clip("kept.mp4", 0, 7, main_text),
+                self.clip("extra.mp4", 0, 10 if extra_covers_more else 7,
+                          f"{main_text} {extra_text}" if extra_covers_more else main_text, 0.8),
+            ],
+        }], "settings": {"export_mode": "video_only"}, "summary": {}}
+
+    def test_excluding_extra_keeps_approved_gaps_and_persists_in_report(self):
+        dialog = self.dialog(self.missing_and_extra_bundle())
+        task = dialog.bundle["tasks"][0]
+        with mock.patch.object(QtWidgets.QMessageBox, "question", return_value=QtWidgets.QMessageBox.Yes):
+            dialog.timeline_review.approve_task_button.click()
+        self.assertEqual([block["kind"] for block in dialog._export_blockers], ["extra_clip"])
+
+        dialog.exclude_blocker_button.click()
+
+        self.assertFalse(task["clips"][1]["included"])
+        self.assertEqual(smart_video_task_review_decision(task), "approved")
+        self.assertTrue(dialog.export_button.isEnabled())
+        save_analysis_reports(dialog.collect())
+        restored = json.loads((self.root / "review.json").read_text(encoding="utf-8-sig"))["task"]
+        self.assertEqual(smart_video_task_review_decision(restored), "approved")
+        self.assertFalse(smart_video_export_blockers({"tasks": [restored]}))
+
+    def test_excluding_extra_in_table_keeps_deferred_task_skipped(self):
+        dialog = self.dialog(self.missing_and_extra_bundle(extra_covers_more=True))
+        task = dialog.bundle["tasks"][0]
+        dialog.timeline_review.skip_task_button.click()
+        self.assertEqual(smart_video_task_review_decision(task), "skipped")
+
+        row = dialog._row_for_clip(0, 1)
+        dialog.table.item(row, dialog.COL_INCLUDE).setCheckState(QtCore.Qt.Unchecked)
+
+        self.assertFalse(task["clips"][1]["included"])
+        self.assertEqual(smart_video_task_review_decision(task), "skipped")
+        self.assertEqual(dialog._export_blockers, [])
+        self.assertEqual(dialog.export_button.text(), "保存暂缓并结束")
+
+    def test_excluding_extra_with_unique_coverage_exposes_a_new_gap(self):
+        dialog = self.dialog(self.missing_and_extra_bundle(extra_covers_more=True))
+        with mock.patch.object(QtWidgets.QMessageBox, "question", return_value=QtWidgets.QMessageBox.Yes):
+            dialog.timeline_review.approve_task_button.click()
+        self.assertEqual([block["kind"] for block in dialog._export_blockers], ["extra_clip"])
+
+        dialog.exclude_blocker_button.click()
+
+        self.assertFalse(dialog.export_button.isEnabled())
+        self.assertEqual(len(dialog._export_blockers), 1)
+        self.assertEqual(dialog._export_blockers[0]["script_word_start"], 8)
+
     def test_trimming_duplicate_content_checks_retained_word_timeline(self):
         bundle = self.bundle()
         bundle["tasks"] = bundle["tasks"][1:]
@@ -505,6 +654,26 @@ class ExportBlockersUiTests(unittest.TestCase):
         self.assertEqual(deleted, [segment])
         self.assertEqual(whole, [(segment["clip_index"], False)])
 
+    def test_split_at_playhead_keeps_precise_time_even_if_mouse_points_later(self):
+        bundle = self.bundle()
+        bundle["tasks"] = bundle["tasks"][:1]
+        dialog = self.dialog(bundle)
+        timeline = dialog.timeline_review
+        timeline._seek_output(1.25)
+        widget = timeline.timeline
+        segment, = timeline.segments
+        left = widget._x_for_time(segment["timeline_start"])
+        right = widget._x_for_time(segment["timeline_end"])
+        widget._segment_rects = [(QtCore.QRectF(left, widget.VIDEO_TOP, right - left, widget.VIDEO_HEIGHT), segment)]
+        point = QtCore.QPoint(round(widget._x_for_time(2.75)), widget.VIDEO_TOP + 5)
+        event = QtGui.QContextMenuEvent(QtGui.QContextMenuEvent.Reason.Mouse, point, point)
+        with mock_menu_exec(lambda menu, *_: next(
+            action for action in menu.actions() if action.text().startswith("在播放头切开小段"))):
+            widget.contextMenuEvent(event)
+        self.assertEqual([(part["source_start"], part["source_end"]) for part in timeline.segments],
+                         [(0.0, 1.25), (1.25, 4.0)])
+        self.assertAlmostEqual(timeline.output_position, 1.25)
+
     def test_restoring_one_piece_of_excluded_source_does_not_restore_other_pieces(self):
         dialog = self.dialog()
         timeline = dialog.timeline_review
@@ -541,7 +710,7 @@ class ExportBlockersUiTests(unittest.TestCase):
         widget._segment_rects = [(QtCore.QRectF(200, 36, 100, 35), segment)]
         event = QtGui.QContextMenuEvent(QtGui.QContextMenuEvent.Reason.Mouse,
                                        QtCore.QPoint(250, 50), QtCore.QPoint(250, 50))
-        with mock.patch.object(QtWidgets.QMenu, "exec", lambda menu, *_args: next(
+        with mock_menu_exec(lambda menu, *_args: next(
             action for action in menu.actions() if action.text().startswith("确认保留"))):
             widget.contextMenuEvent(event)
         self.assertTrue(clip["included"])

@@ -86,13 +86,16 @@ class ChineseImageEncoder:
         self._runtime = None
 
     def model_is_cached(self):
+        return self._files_are_cached(("model.safetensors",))
+
+    def _files_are_cached(self, names):
         try:
             from huggingface_hub import try_to_load_from_cache
-            cached = try_to_load_from_cache(
-                self.repository_id, "model.safetensors",
-                revision=self.revision,
-            )
-            return isinstance(cached, str) and Path(cached).is_file()
+            for name in names:
+                cached = try_to_load_from_cache(self.repository_id, name, revision=self.revision)
+                if not isinstance(cached, str) or not Path(cached).is_file():
+                    return False
+            return True
         except Exception:
             return False
 
@@ -105,13 +108,16 @@ class ChineseImageEncoder:
             except Exception as error:
                 raise ModelLoadError(f"中文搜图模型依赖无法加载：{error}") from error
             try:
+                local_only = self._files_are_cached((
+                    "model.safetensors", "config.json", "preprocessor_config.json", "vocab.txt",
+                ))
                 processor = ChineseCLIPProcessor.from_pretrained(
                     self.repository_id, revision=self.revision,
-                    use_fast=False,
+                    use_fast=False, local_files_only=local_only,
                 )
                 model = ChineseCLIPModel.from_pretrained(
                     self.repository_id, revision=self.revision,
-                    use_safetensors=True,
+                    use_safetensors=True, local_files_only=local_only,
                 ).eval()
             except Exception as error:
                 raise ModelLoadError(

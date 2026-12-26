@@ -71,6 +71,106 @@ class ColorPaletteTests(unittest.TestCase):
             self.assertEqual(color.red(),color.green());self.assertEqual(color.green(),color.blue());self.assertEqual(color.alpha(),128)
         self.assertEqual(QtGui.QColor(rules.choose('#80ffffff',{**rule,'alpha':False},'x','a','color')).alpha(),128)
 
+    def test_screenshot_pairs_keep_fill_and_get_a_visible_coloured_outline(self):
+        from app_plugins.builtin.batch_text_video.text_color_contrast import (
+            DEFAULT_THRESHOLD, SETTING, contrast, linear_channel, luminance, stroke_for)
+        for fill, stroke in (('#e3a000', '#f0bfaf'), ('#a000ff', '#147ba7')):
+            with self.subTest(fill=fill, stroke=stroke):
+                layer = dict(id='sample', kind='text', color=fill, outline_width=10,
+                             outline_color=stroke, color_rules={'outline_color': choice([stroke])})
+                resolved = resolve_colors([layer], 'sample')[0]
+                self.assertEqual(resolved['color'], fill)
+                self.assertEqual(resolved['outline_color'], stroke)
+                rendered = stroke_for(resolved, fill)
+                self.assertLess(contrast(fill, stroke), 1.6)
+                self.assertGreaterEqual(contrast(fill, rendered), 3)
+                self.assertGreaterEqual(luminance(rendered), linear_channel(DEFAULT_THRESHOLD / 100))
+                self.assertGreater(QtGui.QColor(rendered).hsvSaturationF(), .3)
+                self.assertEqual(stroke_for({**resolved, SETTING: False}, fill), stroke)
+                self.assertEqual(resolve_colors([resolved], 'other sample')[0], resolved)
+
+    def test_near_black_threshold_is_adjustable_and_fixed_colours_default_off(self):
+        from app_plugins.builtin.batch_text_video.text_color_contrast import (
+            SETTING, THRESHOLD, contrast, luminance, stroke_for)
+        layer = dict(kind='text', outline_color='#512849', outline_width=10)
+        self.assertEqual(stroke_for(layer, '#ffffff'), '#512849')
+        relaxed = stroke_for({**layer, SETTING: True, THRESHOLD: 8}, '#ffffff')
+        strict = stroke_for({**layer, SETTING: True, THRESHOLD: 42}, '#ffffff')
+        self.assertEqual(relaxed, '#512849')
+        self.assertGreater(luminance(strict), luminance(relaxed))
+        self.assertGreaterEqual(contrast(strict, '#ffffff'), 3)
+        self.assertEqual(stroke_for({**layer, SETTING: True, 'outline_width': 0}, '#ffffff'), '#512849')
+        layer.update(id='text', text='Grace')
+        for threshold in (-1, 61, None, True):
+            with self.subTest(threshold=threshold), self.assertRaisesRegex(ValueError, '近黑阈值'):
+                normalize_layers([{**layer, THRESHOLD: threshold}])
+
+    def test_inspector_opt_out_stays_off_after_palette_edit(self):
+        from app_plugins.builtin.batch_text_video.component_ui import TextBoxProperties
+        from app_plugins.builtin.batch_text_video.text_color_contrast import SETTING, THRESHOLD
+        layer = normalize_layers([dict(id='test', kind='text', text='Grace')])[0]
+        editor = TextBoxProperties()
+        self.addCleanup(editor.deleteLater)
+        editor.set_layer(layer)
+        changes = []
+        editor.changed.connect(changes.append)
+        checkbox, threshold = editor.controls[SETTING], editor.controls[THRESHOLD]
+        self.assertFalse(checkbox.isChecked())
+        rules.set_rule(editor.layer, 'outline_color', choice())
+        editor._palette_changed('outline_color')
+        self.assertTrue(checkbox.isChecked())
+        self.assertNotIn(SETTING, changes[-1])
+        self.assertTrue(threshold.isEnabled())
+        threshold.setValue(34)
+        self.assertEqual(changes[-1][THRESHOLD], 34)
+        checkbox.setChecked(False)
+        self.assertIs(changes[-1][SETTING], False)
+        editor.set_layer(normalize_layers([editor.layer])[0])
+        self.assertFalse(checkbox.isChecked())
+        self.assertFalse(threshold.isEnabled())
+
+    def test_rotating_caption_keeps_its_contrast_when_materialized_for_retry(self):
+        from app_plugins.builtin.batch_text_video.caption_rotation import frozen, snapshot
+        from app_plugins.builtin.batch_text_video.components import resolve_sources
+        from app_plugins.builtin.batch_text_video.text_color_contrast import SETTING, THRESHOLD, enabled, stroke_for
+        layer = new_caption()
+        layer.update(color='#a000ff', outline_width=10, outline_color='#147ba7',
+                     color_rules={'outline_color': choice(['#147ba7'])}, **{THRESHOLD: 31})
+        layer = normalize_layers([layer])[0]
+        layer.update(caption_rotation_enabled=True,
+                     caption_variants=[dict(id='style', name='Purple', settings=snapshot(layer))])
+        first = rules.resolve_settings({'layers': [layer]}, 'job')
+        selected, _ = resolve_sources(first['layers'])
+        prepared = rules.resolve_settings({'layers': selected}, 'job')['layers'][0]
+        self.assertTrue(enabled(prepared))
+        saved = frozen(prepared)['settings']
+        self.assertTrue(saved[SETTING])
+        self.assertEqual(saved[THRESHOLD], 31)
+        self.assertEqual(stroke_for(saved, saved['color']), stroke_for(prepared, prepared['color']))
+
+    def test_caption_main_and_highlight_outlines_share_protection_in_qt_and_ass(self):
+        from app_plugins.builtin.batch_text_video.caption_basic_render import make_primitives
+        from app_plugins.builtin.batch_text_video.caption_follow import new_follow_caption
+        from app_plugins.builtin.batch_text_video.captions import write_caption_ass, _ass_color
+        from app_plugins.builtin.batch_text_video.text_color_contrast import contrast, stroke_for
+        from app_plugins.builtin.batch_text_video.text_outline import preview_geometry
+        words = [dict(text='Boh', start=.1, end=.4), dict(text='chce', start=.4, end=.8)]
+        for layer in (new_caption(), new_follow_caption()):
+            layer.update(color='#a000ff', outline_width=10, outline_color='#147ba7',
+                         outline_position='center', color_rules={'outline_color': choice(['#147ba7'])})
+            layer.setdefault('caption_effects', {}).update(karaoke_highlight=True, color_high='#e3a000')
+            layer = resolve_colors(normalize_layers([layer]), 'caption')[0]
+            with preview_geometry():
+                primitives, _ = make_primitives(words, layer, 540, 960, 1.2)
+            outlined = [item for item in primitives if item['border'] > 0 and item['z'] == 0]
+            self.assertTrue(outlined)
+            for item in outlined:
+                self.assertGreaterEqual(contrast(item['color'][0], item['border_color']), 3)
+            ass = self.root / 'contrast.ass'
+            write_caption_ass(ass, words, layer, 540, 960, 1.2)
+            script = ass.read_text(encoding='utf8')
+            self.assertIn(_ass_color(stroke_for(layer, '#e3a000')), script)
+
     def test_bad_paths_ranges_flags_and_group_single_colour_rejected(self):
         for path in ('path','caption_effects/anim_in_type','__class__/color','caption_effects/color_text/0'):
             with self.assertRaises(ValueError):rules.normalize({path:choice()})
@@ -251,8 +351,10 @@ class ColorPaletteTests(unittest.TestCase):
         from model.node_workflow.library import WorkflowLibrary
         background=self.root/'background.mp4'
         subprocess.run([FF,'-v','error','-y','-f','lavfi','-i','color=black:s=240x160:r=10:d=0.6','-c:v','libx264',str(background)],check=True,capture_output=True)
-        layer=normalize_layers([dict(id='one',kind='text',source='fixed',text='Grace',font_min=50,font_max=50,
-            color='#ffffff',outline_width=0,shadow_enabled=False,width=95,height=90,color_rules={'color':choice()})])[0]
+        layer=normalize_layers([dict(id='one',kind='text',source='fixed',text='Grace',font_min=70,font_max=70,
+            color='#a000ff',outline_width=12,outline_opacity=100,outline_position='outside',
+            shadow_enabled=False,width=95,height=90,
+            color_rules={'color':choice(['#a000ff']), 'outline_color':choice(['#147ba7'])})])[0]
         registry=fallback_registry();graph,_=component_graph(layer,DEFAULTS,registry);library=WorkflowLibrary(self.root/'workflows')
         stored=library.save(graph,'colour match',registry);effect=new_effect();effect['workflow_id']=stored['workflow_id']
         services=SimpleNamespace(available_nodes=lambda:registry,workflow_library=library);outputs=[]
@@ -266,5 +368,10 @@ class ColorPaletteTests(unittest.TestCase):
             data=subprocess.run([FF,'-v','error','-i',str(output),'-f','rawvideo','-pix_fmt','rgb24','pipe:1'],check=True,capture_output=True).stdout
             outputs.append(np.frombuffer(data,np.uint8).reshape(-1,160,240,3))
         for frames in outputs[1:]:self.assertLess(np.abs(frames.astype(float)-outputs[0]).mean(),2.)
+        from app_plugins.builtin.batch_text_video.text_color_contrast import stroke_for
+        runtime = rules.resolve_object(layer, 'job')
+        outline = QtGui.QColor(stroke_for(runtime, runtime['color']))
+        expected = np.array([outline.red(), outline.green(), outline.blue()])
+        self.assertTrue(np.any(np.max(np.abs(outputs[0][0].astype(int) - expected), axis=2) < 38))
 
 if __name__=='__main__':unittest.main()

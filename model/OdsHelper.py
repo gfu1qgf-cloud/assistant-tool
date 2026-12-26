@@ -1,5 +1,6 @@
 import io
 import re
+import time
 import unicodedata
 from zipfile import ZipFile
 
@@ -16,6 +17,7 @@ from model.TaskTableSchema import (
     normalize_task_table_schema,
     render_field_default,
 )
+from model.TableRuleLex import CURRENT_RULE, ODS_HEADER_LIMIT, active_code, task_layout
 
 
 MAX_TABLE_COLUMNS = 512
@@ -67,16 +69,40 @@ def _repeat_count(cell, attribute, maximum):
     return min(maximum, max(1, value))
 
 
-def _row_records(row, max_columns=MAX_TABLE_COLUMNS):
+def _row_records(row, max_columns=MAX_TABLE_COLUMNS, *, link_columns=()):
     records = []
     for cell in row.getElementsByType(TableCell):
-        if len(records) >= max_columns:
+        start = len(records)
+        if start >= max_columns:
             break
+        repeat = _repeat_count(cell, "numbercolumnsrepeated", max_columns - start)
         visible = "\n".join(cell_text_values(cell)).strip()
-        with_links = "\n".join(cell_text_values(cell, include_hrefs=True)).strip()
-        repeat = _repeat_count(cell, "numbercolumnsrepeated", max_columns - len(records))
+        with_links = ("\n".join(cell_text_values(cell, include_hrefs=True)).strip()
+                      if any(start <= column < start + repeat for column in link_columns) else visible)
         records.extend([(visible, with_links)] * repeat)
     return records
+
+
+def _copy_text(row, columns):
+    from odf import teletype
+
+    fields = ('task_name', 'task_audio_text')
+    needed = {column for field in fields for column in columns[field]}
+    values = {}
+    index = 0
+    for cell in row.getElementsByType(TableCell):
+        if not needed or index > max(needed):
+            break
+        repeat = _repeat_count(cell, 'numbercolumnsrepeated', MAX_TABLE_COLUMNS - index)
+        positions = [column for column in needed if index <= column < index + repeat]
+        if positions:
+            value = "\n".join(teletype.extractText(p) for p in cell.getElementsByType(P))
+            if value.strip():
+                values.update(dict.fromkeys(positions, value))
+            needed.difference_update(positions)
+        index += repeat
+    return {field: next(values[column] for column in columns[field] if column in values)
+            for field in fields if any(column in values for column in columns[field])}
 
 
 def _trim_headers(records):
@@ -255,7 +281,8 @@ class TaskData:
     def safe_filename(name: str, replacement: str = "_") -> str:
         return re.sub(r'[\\/:*?"<>|]', replacement, str(name or "")).strip()
 
-def ReadTaskOds2(doc_path, schema=None, return_report=False, *, source_bytes=None, cancelled=None):
+def ReadTaskOds2(doc_path, schema=None, return_report=False, *, source_bytes=None, cancelled=None,
+                 preserve_copy_text=False, layout_rule=CURRENT_RULE):
     effective_schema = (
         load_task_table_schema() if schema is None else normalize_task_table_schema(schema)
     )
@@ -264,16 +291,33 @@ def ReadTaskOds2(doc_path, schema=None, return_report=False, *, source_bytes=Non
     doc = _load_task_document(doc_path, source_bytes)
     sheet, sheet_name = _select_sheet(doc, effective_schema)
     rows = sheet.getElementsByType(TableRow)
-    header_index, headers, header_score = _find_header(rows, effective_schema)
-    columns, matched_headers = _field_columns(headers, effective_schema)
+    code = active_code("task_read") if layout_rule is CURRENT_RULE else layout_rule
+    if code is None:
+        header_index, headers, header_score = _find_header(rows, effective_schema)
+        columns, matched_headers = _field_columns(headers, effective_schema)
+    else:
+        def check():
+            if cancelled is not None and cancelled():
+                raise InterruptedError("任务读取已取消")
+        preview = []
+        for row in rows[:max(ODS_HEADER_LIMIT, effective_schema["header_row"])]:
+            check()
+            preview.append(_trim_headers(_row_records(row)))
+        header_row, mapping = task_layout(code, preview, effective_schema, "ods", check=check)
+        header_index, headers, header_score = header_row - 1, preview[header_row - 1], len(mapping)
+        columns = {key: [index - 1 for index in mapping.get(key, [])] for key in FIELD_ORDER}
+        matched_headers = {key: [headers[i] for i in indices] for key, indices in columns.items()}
 
     tasks = []
+    copy_text = {}
     invalid_required_rows = []
     defaulted_counts = {field_name: 0 for field_name in FIELD_ORDER}
     for physical_index in range(header_index + 1, len(rows)):
         if cancelled is not None and cancelled():
             raise InterruptedError('任务读取已取消')
-        records = _row_records(rows[physical_index], len(headers))
+        if (physical_index - header_index) % 50 == 0:
+            time.sleep(0)
+        records = _row_records(rows[physical_index], len(headers), link_columns=columns["task_reference_link"])
         if len(records) < len(headers):
             records.extend([("", "")] * (len(headers) - len(records)))
         raw = {
@@ -343,7 +387,10 @@ def ReadTaskOds2(doc_path, schema=None, return_report=False, *, source_bytes=Non
         mapped["_source_row"] = sheet_row_number
         mapped["_raw"] = raw
         mapped["_defaulted_fields"] = defaulted_fields
-        tasks.append(TaskData(mapped))
+        task = TaskData(mapped)
+        tasks.append(task)
+        if preserve_copy_text:
+            copy_text[sheet_row_number] = _copy_text(rows[physical_index], columns)
 
     if invalid_required_rows:
         raise TaskTableSchemaError(
@@ -367,6 +414,8 @@ def ReadTaskOds2(doc_path, schema=None, return_report=False, *, source_bytes=Non
         "labels": dict(effective_schema.get("labels", {})),
         "task_count": len(tasks),
     }
+    if preserve_copy_text:
+        report["copy_text"] = copy_text
     if return_report:
         return tasks, report
     return tasks

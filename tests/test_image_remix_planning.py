@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from qt_compat import QtWidgets, QtCore
 from model.AppDataStorage import data_file, data_directory
 from app_plugins.builtin.image_remix.planning import Planner, request_body, checked_variants, parse_response, image_prompt
+from app_plugins.builtin.image_remix.prompts import generation_prompt
 from app_plugins.builtin.image_remix.store import Store, summary
 from app_plugins.builtin.image_remix.service import Service, run_operation, batch_lines, new_attempt
 from app_plugins.builtin.image_remix.instant import InstantService
@@ -87,6 +88,20 @@ class PlanningTests(unittest.TestCase):
         self.assertTrue(all(not i['prompt'] for i in self.job['items']))
         self.assertFalse(self.job['attempts'])
 
+    def test_batch_model_retirement_error_is_visible_and_retry_uses_replacement(self):
+        self.batch_job()
+        self.operation()
+        self.client.cloud.update(status='failed', errors={'data': [
+            {'code': 'model_not_found', 'message': 'gpt-5-mini has been deprecated'}]})
+        self.operation()
+        job = self.reload()
+        self.assertEqual(job['status'], 'planning_failed')
+        self.assertIn('model_not_found', job['planning']['chunks'][0]['error'])
+        self.client.cloud.update(status='in_progress')
+        self.operation('retry_planning')
+        body = json.loads(self.client.uploads[-1][0].splitlines()[0])['body']
+        self.assertEqual(body['model'], 'gpt-6.1-terra')
+
     def test_new_schema_rejects_older_clients_and_never_downgrades_for_legacy_job(self):
         old = self.store.create(spec(self.root, mode='instant'), 'identity')
         self.store.save(old)
@@ -113,6 +128,28 @@ class PlanningTests(unittest.TestCase):
         prompt = self.client.calls[0][0]['prompt']
         self.assertIn('雪山', prompt); self.assertNotIn(self.job['spec']['prompt'], prompt)
         self.assertNotIn('若与原提示词', prompt); self.assertNotIn('本版本优先尝试', prompt)
+
+    def test_bright_night_is_preserved_in_planning_and_both_image_submission_paths(self):
+        original = '深夜的橄榄园，画面明亮，人物面容清楚，不要白天。'
+        self.job = self.store.create(spec(self.root, mode='instant', innovation=100,
+                                         rewrite_enabled=True, prompt=original), 'identity')
+        self.operation()
+        request = self.client.rewrites[0]
+        self.assertIn('画面时段固定为夜晚', json.loads(request['input'][1]['content'])['scene_time_requirement'])
+        self.assertIn('调整布光和曝光，保持原定时段', request['input'][0]['content'])
+        batch_job = deepcopy(self.reload())
+        batch_job['spec']['mode'] = 'batch'
+        _, lines = batch_lines(batch_job, new_attempt(batch_job))
+        batch_prompt = json.loads(lines.splitlines()[0])['body']['prompt']
+        self.operation()
+        instant_prompt = self.client.calls[0][0]['prompt']
+        self.assertEqual(batch_prompt, instant_prompt)
+        self.assertIn('画面时段固定为夜晚', instant_prompt)
+        self.assertIn('月光、灯火或柔和补光', instant_prompt)
+
+    def test_daytime_and_time_transitions_do_not_get_a_night_override(self):
+        for source in ('清晨的花园，不要夜景。', '不要出现夜晚元素，画面通透。', '从傍晚到深夜的延时场景'):
+            self.assertEqual(generation_prompt(source, '改写后的场景'), '改写后的场景')
 
     def test_plans_and_usage_are_persistent_before_images(self):
         self.operation(); self.reload()
@@ -279,7 +316,7 @@ class PlanningUITests(unittest.TestCase):
             parent = QtWidgets.QWidget(); plugin = ImageRemixPlugin()
             plugin.context = SimpleNamespace(storage=data_directory(Path(root) / 'private'))
             dialog = RemixDialog(plugin, parent)
-            self.assertTrue(dialog.spec()['rewrite_enabled']); self.assertEqual(dialog.spec()['rewrite_model'], 'gpt-5-mini')
+            self.assertTrue(dialog.spec()['rewrite_enabled']); self.assertEqual(dialog.spec()['rewrite_model'], 'gpt-6.1-terra')
             self.assertTrue(dialog.rewrite_model.isEditable())
             dialog.mode.setCurrentIndex(1); self.assertIn('两轮24小时', dialog.mode_note.text())
             dialog.close(); parent.deleteLater(); self.app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)

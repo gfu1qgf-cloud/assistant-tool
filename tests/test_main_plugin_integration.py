@@ -93,10 +93,23 @@ class MainPluginIntegrationTests(unittest.TestCase):
                 self.assertIs(window.background_tasks, window.plugin_host.background_tasks)
                 menu_titles = [action.text() for action in window.main_menu_bar.actions()]
                 tool_titles = [action.text() for action in window.tools_menu.actions()]
-                plugin_titles = [action.text() for action in window.plugin_host.menu.actions()]
+                plugin_menu = window.plugin_host.menu
+                direct_titles = [action.text() for action in plugin_menu.actions()]
+                def plugin_actions(menu):
+                    for action in menu.actions():
+                        yield action
+                        if action.menu() is not None:
+                            yield from plugin_actions(action.menu())
+                plugin_titles = [action.text() for action in plugin_actions(plugin_menu)]
                 self.assertIn("插件", menu_titles)
                 self.assertIn("任务提交表自查", tool_titles)
                 self.assertIn("批量切分音频…", tool_titles)
+                self.assertIn("快捷工作台 · 悬浮球", tool_titles)
+                self.assertIn("二维码识别与生成…", tool_titles)
+                self.assertIn("快捷工作台", direct_titles)
+                self.assertIn("二维码识别与生成…", direct_titles)
+                self.assertIn("更多插件", direct_titles)
+                self.assertIn("全部插件", direct_titles)
                 self.assertIn("库存与素材管理器", plugin_titles)
                 self.assertNotIn("素材整理…", plugin_titles)
                 self.assertNotIn("图片/视频素材分类…", plugin_titles)
@@ -122,9 +135,10 @@ class MainPluginIntegrationTests(unittest.TestCase):
                 self.assertIn("批量文案视频…", plugin_titles)
                 self.assertIn("智能文案分段助手…", plugin_titles)
                 self.assertIn("监听剪贴板中的 Google 链接", plugin_titles)
-                self.assertIn("Chrome 与 Flow 助手…", plugin_titles)
-                self.assertNotIn("Chrome 启动器", plugin_titles)
-                self.assertNotIn('chrome_launcher', plugin_ids)
+                self.assertIn("Chrome 启动器", plugin_titles)
+                self.assertIn('chrome_launcher', plugin_ids)
+                self.assertNotIn("Chrome 与 Flow 助手…", plugin_titles)
+                self.assertIn("Flow 参数守卫", tool_titles)
                 self.assertNotIn("启动下一个 Chrome", plugin_titles)
                 self.assertIn("Codex 多账号切换…", plugin_titles)
                 self.assertIsNotNone(window.antigravity_account_switcher_plugin,
@@ -133,7 +147,7 @@ class MainPluginIntegrationTests(unittest.TestCase):
                 self.assertIn("antigravity_account_switcher", plugin_ids)
                 self.assertIsNone(window.antigravity_account_switcher_plugin.store)
                 self.assertNotIn("Flow 视频助手…", plugin_titles)
-                self.assertIn("flow_assistant", plugin_ids)
+                self.assertNotIn("flow_assistant", plugin_ids)
                 self.assertIn("智能剪辑", plugin_titles)
                 self.assertNotIn("智能剪辑并生成 SRT…", plugin_titles)
                 self.assertNotIn("剪辑气口…", plugin_titles)
@@ -141,14 +155,19 @@ class MainPluginIntegrationTests(unittest.TestCase):
                 self.assertIn("任务交付", plugin_titles)
                 delivery_action = next(
                     action
-                    for action in window.plugin_host.menu.actions()
+                    for action in plugin_actions(plugin_menu)
                     if action.text() == "任务交付"
                 )
                 self.assertEqual(
                     [action.text() for action in delivery_action.menu().actions()],
-                    ["整理任务结果", "查看每日链接", "审核提醒", "交付待办…", "简易上传…", "每日数量统计…"],
+                    ["整理任务结果", "查看每日链接", "审核提醒", "今日审核表…", "交付待办…", "简易上传…", "每日数量统计…"],
                 )
                 self.assertIsNotNone(window.task_delivery_plugin.quick_actions)
+                window.task_delivery_plugin.quick_actions.review_drafts_button.click()
+                draft_dialog = window.task_delivery_plugin.review_draft_dialog
+                self.assertTrue(draft_dialog.isVisible())
+                self.assertEqual(draft_dialog.table.columnCount(), 3)
+                draft_dialog.close()
                 self.assertIsNotNone(window.task_audio_subtitle_plugin.quick_actions)
                 self.assertIsNotNone(window.chrome_plugin.quick_actions)
                 self.assertIsNotNone(window.music_ducker_plugin.quick_actions)

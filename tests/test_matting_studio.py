@@ -114,7 +114,7 @@ class MattingTests(unittest.TestCase):
         with self.assertRaises(MattingCancelled): models.ensure_model('isnet', folder, cancel)
 
     def test_real_canvas_brush_event_uses_material_coordinates(self):
-        from PyQt6.QtTest import QTest
+        from PySide6.QtTest import QTest
         from app_plugins.builtin.batch_text_video.matting_canvas import MattingCanvas
         canvas = MattingCanvas(); self.addCleanup(canvas.deleteLater); canvas.resize(320, 240)
         canvas.set_images(render.qimage(self.pixels)); canvas.mode = 'keep'; canvas.brush_size = 3; canvas.show()

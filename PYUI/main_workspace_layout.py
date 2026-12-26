@@ -2,6 +2,7 @@
 from copy import deepcopy
 
 from qt_compat import QtCore, QtWidgets
+from PYUI.task_pages import TaskPages
 
 
 MAIN_SPLITTERS_CONFIG_KEY = "main_window_splitters"
@@ -75,6 +76,8 @@ class MainWorkspaceLayout:
         layout = QtWidgets.QVBoxLayout(tasks)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(window.task_list_header_layout)
+        window.task_pages = TaskPages(window.task_table_widget, tasks)
+        layout.addWidget(window.task_pages.tabs)
         layout.addWidget(self.directory, 1)
         self.main.addWidget(tasks)
         self.main.addWidget(window.tabWidget)

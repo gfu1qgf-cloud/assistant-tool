@@ -1,8 +1,10 @@
 from qt_compat import QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 from .engine import (
     SMART_VIDEO_EDITOR_CONFIG_KEY,
     normalize_smart_video_editor_settings,
+    preferred_editor_export_mode,
     describe_breath_detection_mode,
 )
 
@@ -116,8 +118,7 @@ class SmartVideoEditorSettingsPage:
             "并集删除更多，交集删除更少。"
         )
         form.addRow("气口判断方式：", self.breath_detection_mode_combo)
-        self.breath_mode_hint = QtWidgets.QLabel(content)
-        self.breath_mode_hint.setWordWrap(True)
+        self.breath_mode_hint = WrappedHint(parent=content)
         self.breath_mode_hint.setStyleSheet("color:#666;")
         form.addRow(self.breath_mode_hint)
         form.addRow("", self.silence_detection_checkbox)
@@ -180,15 +181,14 @@ class SmartVideoEditorSettingsPage:
         )
         form.addRow("任务识别/对齐模型：", self.whisper_model_combo)
 
-        model_note = QtWidgets.QLabel(
+        model_note = WrappedHint(
             "模型越大，外语短词和词尾时间通常越准确，但 CPU 用时和内存占用"
             "也会明显增加。程序会优先复用本机缓存；未缓存模型首次使用需要"
             "下载；切换模型后需要重启程序。",
             content,
         )
-        model_note.setWordWrap(True)
         model_note.setStyleSheet("color:#555;")
-        form.addRow("", model_note)
+        form.addRow(model_note)
 
         self.use_main_subtitle_settings_checkbox = QtWidgets.QCheckBox(
             "沿用主界面的字幕生成参数", content
@@ -212,15 +212,14 @@ class SmartVideoEditorSettingsPage:
         form.addRow("相邻字幕块间隔：", self.subtitle_gap_spinbox)
         form.addRow("", self.subtitle_line_break_checkbox)
 
-        subtitle_note = QtWidgets.QLabel(
+        subtitle_note = WrappedHint(
             "间隔 -1 表示保留模型时间，0 ms 表示字幕延长至下一块（会覆盖中间静音）；"
             "时间线的模型原始时间轨不受此项影响。单词数和"
             "字符数同时启用时，任何一个达到上限都会切分。",
             content,
         )
-        subtitle_note.setWordWrap(True)
         subtitle_note.setStyleSheet("color:#555;")
-        form.addRow("", subtitle_note)
+        form.addRow(subtitle_note)
 
         self.output_folder_edit = QtWidgets.QLineEdit(content)
         self.ffmpeg_path_edit = QtWidgets.QLineEdit(content)
@@ -239,6 +238,7 @@ class SmartVideoEditorSettingsPage:
         self.existing_output_combo.addItem("覆盖旧输出", "overwrite")
         self.existing_output_combo.addItem("已有输出时跳过", "skip")
         self.export_mode_combo = QtWidgets.QComboBox(content)
+        self.export_mode_combo.addItem("导出到达芬奇", "resolve")
         self.export_mode_combo.addItem("合并视频 + SRT", "joined")
         self.export_mode_combo.addItem("导出分段视频（不拼接，不生成 SRT）", "segments")
         self.export_mode_combo.addItem("仅导出 SRT（按核对时间线）", "srt_only")
@@ -255,11 +255,10 @@ class SmartVideoEditorSettingsPage:
         from .seam_cover_ui import SeamCoverControls
         self.seam_cover_controls = SeamCoverControls({}, content)
         form.addRow(self.seam_cover_controls)
-        self.export_mode_combo.currentIndexChanged.connect(
-            lambda _index: self.seam_cover_controls.setEnabled(self.export_mode_combo.currentData() in ("joined", "video_only")))
+        self.export_mode_combo.currentIndexChanged.connect(self._update_export_controls)
         form.addRow("", self.auto_export_checkbox)
 
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             "该功能从“插件”菜单或任务列表右键菜单启动：以任务语音文案为"
             "正确内容，Whisper 只负责定位和核对。原视频永不覆盖，分析报告和"
             "识别缓存保存在输出目录中。气口可以按分贝、人声或两者的"
@@ -267,7 +266,6 @@ class SmartVideoEditorSettingsPage:
             "视频内部长停顿裁剪默认关闭，可保存设置并在时间线核对删除区。",
             content,
         )
-        note.setWordWrap(True)
         note.setStyleSheet("color:#666;")
         form.addRow(note)
 
@@ -330,6 +328,11 @@ class SmartVideoEditorSettingsPage:
         self.subtitle_gap_spinbox.setEnabled(enabled)
         self.subtitle_line_break_checkbox.setEnabled(enabled)
 
+    def _update_export_controls(self, _index=None):
+        mode = self.export_mode_combo.currentData()
+        self.seam_cover_controls.setEnabled(mode in ("joined", "video_only"))
+        self.auto_export_checkbox.setEnabled(mode != "resolve")
+
     def load_config(self, config):
         source = config.get(SMART_VIDEO_EDITOR_CONFIG_KEY) if isinstance(config, dict) else None
         settings = normalize_smart_video_editor_settings(source)
@@ -387,10 +390,10 @@ class SmartVideoEditorSettingsPage:
         self.ffmpeg_path_edit.setText(settings["ffmpeg_path"])
         index = self.existing_output_combo.findData(settings["existing_output"])
         self.existing_output_combo.setCurrentIndex(index if index >= 0 else 0)
-        self.export_mode_combo.setCurrentIndex(self.export_mode_combo.findData(settings["export_mode"]))
+        self.export_mode_combo.setCurrentIndex(self.export_mode_combo.findData(preferred_editor_export_mode(source)))
         self.auto_export_checkbox.setChecked(settings["auto_export_clean"])
         self.seam_cover_controls.load_settings(settings)
-        self.seam_cover_controls.setEnabled(settings["export_mode"] in ("joined", "video_only"))
+        self._update_export_controls()
         self._update_enabled_state()
         self._update_subtitle_state()
 
@@ -435,6 +438,7 @@ class SmartVideoEditorSettingsPage:
             "ffmpeg_path": self.ffmpeg_path_edit.text().strip(),
             "existing_output": self.existing_output_combo.currentData(),
             "export_mode": self.export_mode_combo.currentData(),
+            "default_export_destination": self.export_mode_combo.currentData(),
             "auto_export_clean": self.auto_export_checkbox.isChecked(),
             **self.seam_cover_controls.selection(),
         })

@@ -1,10 +1,12 @@
+import sqlite3
+
 from app_plugins.api import MAIN_MENU, TASK_CONTEXT_MENU, PluginCommand
 
 
 class BatchTextVideoPlugin:
     plugin_id = "batch_text_video"
     display_name = "批量文案视频"
-    version = "1.90"
+    version = "2.41"
     required_api_version = 1
 
     def __init__(self):
@@ -30,7 +32,7 @@ class BatchTextVideoPlugin:
         context.register_command(PluginCommand(
             command_id="tasks", title="批量文案视频（表格文案）…", callback=self.import_tasks,
             locations=frozenset({TASK_CONTEXT_MENU}), order=70, enabled=lambda rows: bool(rows),
-            tooltip="读取所选任务文案，可选第一行标题或无标题全文正文；支持原文／中文及统一分配背景",
+            tooltip="读取所选任务文案，可自动识别标题、使用第一行或仅导入正文；支持原文／中文及统一分配背景",
         ))
 
     def start(self):
@@ -47,8 +49,24 @@ class BatchTextVideoPlugin:
 
     def open_dialog(self):
         if self.dialog is None:
+            from .store import Store
             from .ui import BatchTextVideoDialog
-            self.dialog = BatchTextVideoDialog(self.context, parent=self.context.parent_widget)
+
+            store = Store()
+            manager = getattr(self.context, 'background_tasks', None)
+            owner_settled = getattr(manager, 'is_owner_settled', None)
+            migration_error = None
+            if callable(owner_settled) and owner_settled(self.plugin_id):
+                try:
+                    store.enable_indexed_storage()
+                except (OSError, sqlite3.Error) as error:
+                    if store.database.exists():
+                        raise
+                    migration_error = str(error)
+            self.dialog = BatchTextVideoDialog(self.context, store, parent=self.context.parent_widget)
+            if migration_error:
+                self.context.log('SQLite 项目存储启用失败：'+migration_error)
+                self.dialog.status.setText('SQLite 项目存储暂未启用，仍在使用原项目记录：'+migration_error)
         self.dialog.show()
         self.dialog.showNormal()
         self.dialog.raise_()
@@ -83,10 +101,35 @@ class BatchTextVideoPlugin:
             return False, "批量文案视频正在停止，请稍候再退出；已完成的视频和音乐进度会保留。"
         return True, ""
 
+    def can_reload(self):
+        if self.dialog is not None:
+            return self.dialog.reload_status()
+        return True, ""
+
+    def stop_for_reload(self):
+        # Normal stop() may cancel local work or invoke closeEvent. Reload
+        # only retires an already closed, idle editor; it does neither.
+        if not self.can_reload()[0]:
+            return False
+        if self.dialog is not None:
+            self.dialog.deleteLater()
+            self.dialog = None
+        self._detach_font_cache()
+        return True
+
+    @staticmethod
+    def _detach_font_cache():
+        from sys import modules
+        fonts = modules.get(__package__ + ".fonts")
+        if fonts is not None:
+            fonts.detach_font_cache()
+
     def stop(self):
         if self.dialog is not None:
             if not self.can_close()[0]:
                 return False
             self.dialog.close()
-            return not getattr(self.dialog, '_close_save_failed', False)
+            if getattr(self.dialog, '_close_save_failed', False):
+                return False
+        self._detach_font_cache()
         return True

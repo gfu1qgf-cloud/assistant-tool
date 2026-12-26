@@ -28,8 +28,6 @@ class SmartSearchDialog(QtWidgets.QDialog):
                     panel = SmartImageSearchDialog(controller.settings, parent=page)
                     controller.dialog = panel
                     panel.settingsChanged.connect(controller._save_search_settings)
-                    if (panel.index.count(panel.encoder.model_id) and panel.encoder.model_is_cached()):
-                        QtCore.QTimer.singleShot(0, panel.update_index)
                 elif number == 1:
                     from ..smart_music_search.ui import SmartMusicSearchDialog
                     controller = self.plugin.music

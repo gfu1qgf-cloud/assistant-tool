@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from app_paths import APP_ROOT
 from davinci_remote_worker import RESULT_PREFIX
 
@@ -40,7 +41,7 @@ class DaVinciRemotePanel(QtWidgets.QWidget):
         self.plugin = plugin
         layout = QtWidgets.QVBoxLayout(self)
         layout.addWidget(QtWidgets.QLabel("达芬奇工具", self))
-        self.status = QtWidgets.QLabel("尚未检测达芬奇连接", self)
+        self.status = WrappedHint("尚未检测达芬奇连接", self)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         refresh = QtWidgets.QPushButton("连接并刷新时间线", self)
@@ -140,7 +141,7 @@ class DaVinciRemoteDialog(QtWidgets.QDialog):
         self._review_dialog = None
         root = QtWidgets.QVBoxLayout(self)
         top = QtWidgets.QHBoxLayout()
-        self.connection = QtWidgets.QLabel("尚未连接达芬奇", self)
+        self.connection = WrappedHint("尚未连接达芬奇", self)
         self.connection.setWordWrap(True)
         top.addWidget(self.connection, 1)
         refresh = QtWidgets.QPushButton("刷新当前项目 / 时间线", self)
@@ -180,7 +181,7 @@ class DaVinciRemoteDialog(QtWidgets.QDialog):
         self.export_name = QtWidgets.QLineEdit("", page)
         self.export_name.setPlaceholderText("刷新时间线后自动填入日期或时间线名称")
         form.addRow("任务名", self.export_name)
-        self.video_info = QtWidgets.QLabel("刷新后显示视频轨道和片段数量。", page)
+        self.video_info = WrappedHint("刷新后显示视频轨道和片段数量。", page)
         self.video_info.setWordWrap(True)
         form.addRow("当前视频轨", self.video_info)
         self.export_category = _combo((("reels", "reels"), ("口播", "口播")),
@@ -395,7 +396,7 @@ class DaVinciRemoteDialog(QtWidgets.QDialog):
 
     def _build_fusion_tab(self):
         page, outer = self._page("批量 Fusion 节点")
-        hint = QtWidgets.QLabel(
+        hint = WrappedHint(
             "从 Fusion 节点面板复制节点并粘贴到下方。先预览空闲图像端口和轨道片段，"
             "再指定哪些空闲输入端接原画面，以及最终输出端。只粘贴可信的节点文本；"
             "已有节点链不会清空，复杂或失败的片段会逐项列出。", page)
@@ -454,7 +455,7 @@ class DaVinciRemoteDialog(QtWidgets.QDialog):
         preview = QtWidgets.QPushButton("分析节点与预览轨道", page)
         preview.clicked.connect(self._run_fusion_preview)
         left_layout.addWidget(preview)
-        input_hint = QtWidgets.QLabel("空闲输入端（可分别选择是否接原画面）", page)
+        input_hint = WrappedHint("空闲输入端（可分别选择是否接原画面）", page)
         input_hint.setWordWrap(True)
         left_layout.addWidget(input_hint)
         self.fusion_inputs = QtWidgets.QTableWidget(0, 2, page)
@@ -467,7 +468,7 @@ class DaVinciRemoteDialog(QtWidgets.QDialog):
         self.fusion_exit = QtWidgets.QComboBox(page)
         mapping.addRow("接回最终画面", self.fusion_exit)
         left_layout.addLayout(mapping)
-        self.fusion_graph = QtWidgets.QLabel("尚未分析节点。", page)
+        self.fusion_graph = WrappedHint("尚未分析节点。", page)
         self.fusion_graph.setWordWrap(True)
         self.fusion_graph.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         left_layout.addWidget(self.fusion_graph)

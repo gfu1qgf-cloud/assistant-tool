@@ -15,7 +15,9 @@ POPPINS_FILES = tuple(
 )
 _loaded_application = None
 OPEN_SANS_FILES = ('OpenSans[wdth,wght].ttf', 'OpenSans-Italic[wdth,wght].ttf')
-BUNDLED_FONTS = {'poppins': POPPINS_FILES, 'opensans': OPEN_SANS_FILES}
+BUNDLED_FONTS = {'poppins': POPPINS_FILES, 'opensans': OPEN_SANS_FILES,
+                 'playball': ('Playball-Regular.ttf',), 'cinzel': ('Cinzel[wght].ttf',),
+                 'lobster': ('Lobster-Regular.ttf',)}
 POPPINS_STYLES = dict(zip(range(100, 1000, 100),
     ("Thin", "ExtraLight", "Light", "Regular", "Medium", "SemiBold", "Bold", "ExtraBold", "Black")))
 
@@ -125,15 +127,31 @@ def ensure_bundled_fonts():
         return
     if QtCore.QThread.currentThread() != app.thread():
         raise RuntimeError("请先在主线程加载视频字体，再启动预览或导出。")
+    # The font database belongs to QApplication, not a source generation.
+    # Don't register another copy of every font when a plugin is reloaded.
+    registered = vars(app).setdefault("_batch_text_video_registered_fonts", set())
     directory = Path(__file__).with_name("fonts")
     for family, names in BUNDLED_FONTS.items():
         for name in names:
-            path = directory / family / name
-            if not path.is_file() or QtGui.QFontDatabase.addApplicationFont(str(path)) < 0:
-                raise RuntimeError("视频字体资源缺失或无法加载：" + str(path))
+            if (family, name) not in registered:
+                path = directory / family / name
+                if not path.is_file() or QtGui.QFontDatabase.addApplicationFont(str(path)) < 0:
+                    raise RuntimeError("视频字体资源缺失或无法加载：" + str(path))
+                registered.add((family, name))
     _clear_font_cache()
     app.fontDatabaseChanged.connect(_clear_font_cache)
     _loaded_application = app
+
+
+def detach_font_cache():
+    """Remove this generation's Qt callback without unloading shared fonts."""
+    global _loaded_application
+    if _loaded_application is not None:
+        try:
+            _loaded_application.fontDatabaseChanged.disconnect(_clear_font_cache)
+        except (TypeError, RuntimeError):
+            pass
+        _loaded_application = None
 
 
 def font_weight_status(family, weight, italic=False):

@@ -32,6 +32,6 @@ def exit_after_whisper_failure(error, *, app, storage, config_path, log_path=Non
         shutdown_application_logging(close=True)
         if storage is not None:
             storage.close()
-        from PyQt6 import sip
-        sip.delete(app)
+        from qt_compat import delete_qobject
+        delete_qobject(app)
     return 3

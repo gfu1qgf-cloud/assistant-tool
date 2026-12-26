@@ -1,5 +1,6 @@
 """Small editor for the persistent quantity category catalog."""
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.DailyQuantityCategories import validate_categories
 
 
@@ -11,7 +12,7 @@ class CategoryEditorDialog(QtWidgets.QDialog):
         self.setWindowTitle("管理统计类别")
         self.resize(760, 540)
         layout = QtWidgets.QVBoxLayout(self)
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             "这是固定的本地列表，不会从网上更新。分页、类别名称需与统计表一致。\n"
             "修改或删除选项不会改动历史视频分类，也不会重命名线上表格。"
         )
@@ -36,7 +37,7 @@ class CategoryEditorDialog(QtWidgets.QDialog):
             actions.addWidget(button)
         actions.addStretch()
         layout.addLayout(actions)
-        self.status = QtWidgets.QLabel()
+        self.status = WrappedHint()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         buttons = QtWidgets.QDialogButtonBox(

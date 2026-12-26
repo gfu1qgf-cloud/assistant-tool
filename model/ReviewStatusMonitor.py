@@ -8,13 +8,18 @@ from model.GoogleSheetsHelper import (
     extract_spreadsheet_id,
     get_sheet_info,
     load_sheets_service,
-    normalize_header,
     sheet_range,
 )
 from model.ReviewSubmissionHistory import (
     apply_review_statuses,
-    canonical_review_link,
     review_history_snapshot,
+)
+from model.ReviewSheetLex import (
+    DEFAULT_RANGE,
+    detect_review_columns,
+    load_rule,
+    review_status_from_row,
+    statuses_from_values as statuses_from_review_values,
 )
 
 
@@ -66,143 +71,6 @@ def normalize_review_status_settings(config=None):
     }
 
 
-def _indices(headers, text):
-    wanted = normalize_header(text)
-    return [
-        index
-        for index, header in enumerate(headers)
-        if normalize_header(header) == wanted
-    ]
-
-
-def detect_review_columns(headers):
-    """Recognize the current review sheet while tolerating moved columns."""
-    normalized = [normalize_header(value) for value in headers]
-
-    def exact(*names):
-        for name in names:
-            wanted = normalize_header(name)
-            if wanted in normalized:
-                return normalized.index(wanted)
-        return None
-
-    link = exact("成品-视频链接", "成品视频链接", "视频链接", "成品链接")
-    if link is None:
-        link = next(
-            (
-                index
-                for index, value in enumerate(normalized)
-                if "链接" in value and ("成品" in value or "视频" in value)
-                and "返修" not in value
-            ),
-            None,
-        )
-    notes = _indices(headers, "文字建议")
-    severities = _indices(headers, "严重程度")
-    columns = {
-        "link": link,
-        "result1": exact("审核结果1"),
-        "result2": exact("审核结果2"),
-        "note1": notes[0] if len(notes) > 0 else None,
-        "note2": notes[1] if len(notes) > 1 else None,
-        "severity1": severities[0] if len(severities) > 0 else None,
-        "severity2": severities[1] if len(severities) > 1 else None,
-        "rework_link": exact("返修链接"),
-        "rework_result1": exact("返修审核结果1"),
-        "rework_result2": exact("返修审核结果2"),
-        "rework_note1": notes[2] if len(notes) > 2 else None,
-        "rework_note2": notes[3] if len(notes) > 3 else None,
-    }
-    if columns["link"] is None:
-        raise ValueError("审核表中没有找到成品视频链接列")
-    if columns["result1"] is None and columns["result2"] is None:
-        raise ValueError("审核表中没有找到审核结果列")
-    return columns
-
-
-def _cell(row, index):
-    if index is None or index < 0 or index >= len(row):
-        return ""
-    return str(row[index] or "").strip()
-
-
-def _combine(row, columns, names):
-    result = []
-    for name in names:
-        value = _cell(row, columns.get(name))
-        if value and value not in result:
-            result.append(value)
-    return "；".join(result)
-
-
-def _review_state(results):
-    values = [str(value or "").strip() for value in results]
-    nonempty = [value for value in values if value]
-    if any("需要修改" in value for value in nonempty):
-        return "needs_changes"
-    # The sheet has two independent reviewers.  Do not announce approval
-    # until every configured result column explicitly says it can be used.
-    if values and all(value and "可以使用" in value for value in values):
-        return "passed"
-    return "pending"
-
-
-def review_status_from_row(row, columns, sheet_row=0):
-    rework_link = _cell(row, columns.get("rework_link"))
-    rework_results = [
-        _cell(row, columns.get(name))
-        for name in ("rework_result1", "rework_result2")
-        if columns.get(name) is not None
-    ]
-    use_rework = bool(rework_link or any(rework_results))
-    if use_rework:
-        return {
-            "status": _review_state(rework_results),
-            "phase": "返修",
-            "rework_link": rework_link,
-            "note": _combine(row, columns, ("rework_note1", "rework_note2")),
-            "severity": "",
-            "sheet_row": sheet_row,
-        }
-    initial_results = [
-        _cell(row, columns.get(name))
-        for name in ("result1", "result2")
-        if columns.get(name) is not None
-    ]
-    return {
-        "status": _review_state(initial_results),
-        "phase": "初审",
-        "rework_link": "",
-        "note": _combine(row, columns, ("note1", "note2")),
-        "severity": _combine(row, columns, ("severity1", "severity2")),
-        "sheet_row": sheet_row,
-    }
-
-
-def statuses_from_review_values(values):
-    header_index = None
-    columns = None
-    for index, row in enumerate((values or [])[:10]):
-        try:
-            candidate = detect_review_columns(row)
-        except ValueError:
-            continue
-        header_index = index
-        columns = candidate
-        break
-    if header_index is None:
-        raise ValueError("审核表前 10 行中没有找到可识别的表头")
-    result = {}
-    for offset, row in enumerate(values[header_index + 1 :], start=header_index + 2):
-        key = canonical_review_link(_cell(row, columns["link"]))
-        if key:
-            # New submissions are inserted directly below the header.  When
-            # an updated video reuses its Drive link, the newer row must win
-            # over an older approval/rejection farther down the sheet.
-            result.setdefault(key, review_status_from_row(row, columns, offset))
-    return result
-
-
 class ReviewStatusMonitorThread(QtCore.QThread):
     status = QtCore.pyqtSignal(str)
     snapshot = QtCore.pyqtSignal(object)
@@ -231,7 +99,7 @@ class ReviewStatusMonitorThread(QtCore.QThread):
         self._wake_event.wait(settings["review_status_monitor_poll_seconds"])
         self._wake_event.clear()
 
-    def _read_values(self, service):
+    def _read_values(self, service, area=DEFAULT_RANGE):
         spreadsheet_id = extract_spreadsheet_id(
             str(self.config.get("review_sheet_url") or "")
         )
@@ -241,7 +109,7 @@ class ReviewStatusMonitorThread(QtCore.QThread):
         sheet_name, _sheet_id = get_sheet_info(service, spreadsheet_id, gid)
         return service.spreadsheets().values().get(
             spreadsheetId=spreadsheet_id,
-            range=sheet_range(sheet_name, "A:X"),
+            range=sheet_range(sheet_name, area),
             valueRenderOption="FORMULA",
         ).execute().get("values", [])
 
@@ -255,10 +123,14 @@ class ReviewStatusMonitorThread(QtCore.QThread):
         attempts = len(REVIEW_NETWORK_RETRY_DELAYS) + 1
         for attempt in range(attempts):
             try:
+                code, area = load_rule()
                 if service is None:
                     service = load_sheets_service(self.config)
-                values = self._read_values(service)
-                return service, statuses_from_review_values(values)
+                values = self._read_values(service, area) if area != DEFAULT_RANGE else self._read_values(service)
+                def check():
+                    if self.isInterruptionRequested():
+                        raise InterruptedError("审核结果监视器已停止")
+                return service, statuses_from_review_values(values, code, check)
             except (Exception, SystemExit) as error:
                 can_retry = (
                     is_transient_review_error(error)

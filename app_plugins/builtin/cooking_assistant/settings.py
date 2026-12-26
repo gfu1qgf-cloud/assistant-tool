@@ -1,4 +1,5 @@
 from qt_compat import QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 CONFIG_KEY = "cooking_assistant"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
@@ -41,7 +42,7 @@ class CookingSettingsPage:
         keys = QtWidgets.QPushButton("管理共享 Gemini 密钥…")
         keys.clicked.connect(lambda: context.open_gemini_key_manager())
         layout.addWidget(keys)
-        note = QtWidgets.QLabel("库存与最近菜谱保存在本机，不自动联网。点击生成时，只把选中的食材、调料和偏好发给 Gemini。"
+        note = WrappedHint("库存与最近菜谱保存在本机，不自动联网。点击生成时，只把选中的食材、调料和偏好发给 Gemini。"
                                "检查日期是你设置的提醒，不代表食材一定安全；包装食用截止日与实际储存情况优先。")
         note.setWordWrap(True)
         layout.addWidget(note)

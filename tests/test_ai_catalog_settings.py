@@ -9,6 +9,7 @@ from model.BackgroundTasks import BackgroundTaskManager
 from model.AIProviderClient import AIProviderError
 from app_plugins.builtin.ai_model_client.settings import ClientSettingsPage
 from app_plugins.builtin.ai_model_client.catalog import openai_identity
+from PYUI.ai_service_keys_pyui import AIServiceKeysPage
 
 
 MODELS = [{'id': name, 'name': name, 'vision': None, 'free': None}
@@ -25,26 +26,40 @@ class SettingsCatalogTests(TestCase):
         self.dialog.provider.setCurrentIndex(self.dialog.provider.findData('openai'))
 
     def test_program_settings_show_only_selected_service_and_keep_unsaved_fields(self):
-        page = ClientSettingsPage(self.context)
-        page.widget.resize(680, 540); page.widget.show(); self.app.processEvents()
+        page = AIServiceKeysPage()
+        page.load_config(self.context.load_config())
+        page.resize(680, 540); page.show(); self.app.processEvents()
         try:
             self.assertEqual(page.service.currentData(), 'openai')
             self.assertTrue(page.editors['openai'].isVisible())
             self.assertFalse(page.editors['groq'].isVisible())
             page.editors['openai'].add_key('synthetic-unsaved','尚未保存的Key')
-            page.service.setCurrentIndex(page.service.findData('cloudflare'))
+            page.select_provider('cloudflare')
             self.app.processEvents()
             self.assertFalse(page.editors['openai'].isVisible())
-            self.assertTrue(page.account.isVisible())
-            self.assertTrue(page.cf_free_only.isVisible())
-            self.assertFalse(page.free_only.isVisible())
-            page.service.setCurrentIndex(page.service.findData('openai'))
+            self.assertTrue(page.editors['cloudflare'].isVisible())
+            page.select_provider('openai')
             self.assertEqual(page.editors['openai'].pool['items'][0]['name'],'尚未保存的Key')
-            page.service.setCurrentIndex(page.service.findData('gemini'))
-            self.assertTrue(page.gemini_button.isVisible())
-            self.assertTrue(all(not edit.isVisible() for edit in page.editors.values()))
         finally:
-            page.widget.close(); page.widget.deleteLater()
+            page.close(); page.deleteLater()
+
+    def test_workbench_settings_only_link_to_main_key_manager(self):
+        self.context.config['ai_provider_keys'] = {'openai': 'dpapi:old'}
+        self.context.open_ai_service_keys = Mock()
+        self.context.open_gemini_key_manager = Mock()
+        page = ClientSettingsPage(self.context)
+        try:
+            page.service.setCurrentIndex(page.service.findData('openrouter'))
+            page.manage_button.click()
+            self.context.open_ai_service_keys.assert_called_once_with('openrouter', parent=page.widget)
+            page.service.setCurrentIndex(page.service.findData('gemini'))
+            page.manage_button.click()
+            self.context.open_gemini_key_manager.assert_called_once_with()
+            config = {}
+            page.update_config(config)
+            self.assertNotIn('ai_provider_keys', config)
+        finally:
+            page.widget.deleteLater()
 
     def test_available_credentials_auto_load_multiple_models_once_then_manual_refresh(self):
         self.context.config['ai_provider_keys'] = {'openai': 'dpapi:synthetic-first'}

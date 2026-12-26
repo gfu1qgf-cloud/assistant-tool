@@ -1,16 +1,20 @@
 """Local style thumbnails from the existing subtitle renderer; no model/network."""
 from qt_compat import QtCore, QtGui, QtWidgets
-from .caption_styles import preset_choices, apply_style, is_catalog
+from .caption_heygen_presets import CATEGORY as HEYGEN_CATEGORY, PRESETS as HEYGEN_PRESETS
+from .caption_modern_presets import PRESETS as MODERN_PRESETS
+from .caption_styles import preset_choices, apply_style
+
+GALLERY_PRESETS = {**MODERN_PRESETS, **HEYGEN_PRESETS}
 
 def sample(preset, width=440, height=248):
     from .captions import new_caption
     from .layers import normalize_layers
-    from .text_components import render_text_box
     layer = apply_style(new_caption(), preset, reset_layout=True)
-    layer.update(text="Božia láska dáva nádej", x=50, y=50, width=94, height=90)
+    text, time = GALLERY_PRESETS.get(preset, {}).get('sample', ('Božia láska dáva nádej', None))
+    layer.update(text=text, x=50, y=50, width=94, height=90)
     layer = normalize_layers([layer])[0]
     from .caption_style_render import render_design
-    image, _ = render_design(layer, width, height)
+    image, _ = render_design(layer, width, height, time=time)
     canvas = QtGui.QImage(width, height, QtGui.QImage.Format.Format_ARGB32_Premultiplied)
     canvas.fill(QtGui.QColor("#263748"))
     painter = QtGui.QPainter(canvas)
@@ -19,19 +23,27 @@ def sample(preset, width=440, height=248):
     return canvas
 
 class CaptionGallery(QtWidgets.QDialog):
-    def __init__(self, selected="pop", parent=None):
+    def __init__(self, selected="pop", parent=None, *, cloud_style=None):
         super().__init__(parent)
         self.setWindowTitle("字幕样式 · 点击预览图选择")
         self.resize(850, 650)
         self.selected = selected
+        self.cloud_style = cloud_style
+        self.selected_cloud = ''
         layout = QtWidgets.QVBoxLayout(self)
         self.search = QtWidgets.QLineEdit()
         self.search.setPlaceholderText("搜索样式名称")
         self.search.textChanged.connect(self.filter)
         filters=QtWidgets.QHBoxLayout();filters.addWidget(self.search,1)
-        from .caption_modern_presets import PRESETS
         self.families=QtWidgets.QComboBox()
-        for name,key in [('全部样式','all'),('新增常用 · 20款','new'),('原有样式','legacy')]+[(name,name) for name in dict.fromkeys(value['category'] for value in PRESETS.values())]:
+        families = [
+            ('全部样式', 'all'),
+            (f'HeyGen 风格 · {len(HEYGEN_PRESETS)}款', HEYGEN_CATEGORY),
+            (f'常用字幕 · {len(MODERN_PRESETS)}款', 'new'),
+            ('原有样式', 'legacy'),
+        ]
+        families.extend((name, name) for name in dict.fromkeys(v['category'] for v in MODERN_PRESETS.values()))
+        for name, key in families:
             self.families.addItem(name,key)
         self.families.currentIndexChanged.connect(lambda _index:self.filter(self.search.text()))
         filters.addWidget(self.families);layout.addLayout(filters)
@@ -46,6 +58,9 @@ class CaptionGallery(QtWidgets.QDialog):
         layout.addWidget(self.list, 1)
         layout.addWidget(QtWidgets.QLabel("本机渲染的样式示意图；真实人声时机及动画请用播放预览核对。"))
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        if cloud_style is not None:
+            cloud = buttons.addButton('字幕云样式…', QtWidgets.QDialogButtonBox.ButtonRole.ActionRole)
+            cloud.clicked.connect(self.choose_cloud)
         buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self.pending = []
@@ -53,7 +68,7 @@ class CaptionGallery(QtWidgets.QDialog):
             item = QtWidgets.QListWidgetItem(name)
             item.setSizeHint(QtCore.QSize(246, 164))
             item.setData(QtCore.Qt.ItemDataRole.UserRole, key)
-            item.setData(int(QtCore.Qt.ItemDataRole.UserRole)+1,PRESETS.get(key,{}).get('category','legacy'))
+            item.setData(int(QtCore.Qt.ItemDataRole.UserRole)+1,GALLERY_PRESETS.get(key,{}).get('category','legacy'))
             item.setToolTip(name)
             self.list.addItem(item)
             self.pending.append((item, key))
@@ -62,6 +77,20 @@ class CaptionGallery(QtWidgets.QDialog):
         self.timer.timeout.connect(self.load_next)
         self.list.verticalScrollBar().valueChanged.connect(self.schedule)
         self.timer.start(0)
+
+    def choose_cloud(self):
+        from .cloud_subtitle_gallery import CloudSubtitleGallery
+        try:
+            window = CloudSubtitleGallery(self.cloud_style, self)
+        except (OSError, ValueError) as error:
+            QtWidgets.QMessageBox.warning(self, '字幕云样式', str(error))
+            return
+        try:
+            if window.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+                self.selected_cloud = window.selected
+                super().accept()
+        finally:
+            window.deleteLater()
     def schedule(self,*_args):
         if hasattr(self,'timer') and self.pending:self.timer.start(0)
     def resizeEvent(self,event):
@@ -86,15 +115,24 @@ class CaptionGallery(QtWidgets.QDialog):
             item.setToolTip(item.text() + "\n样式示意无法生成：" + str(error))
             item.setText(item.text() + "（需调整）")
     def filter(self, text):
+        family = self.families.currentData()
+        query = text.casefold()
+        first = None
         for index in range(self.list.count()):
             item = self.list.item(index)
-            group=item.data(int(QtCore.Qt.ItemDataRole.UserRole)+1)
-            family=self.families.currentData()
-            allowed=family=='all' or (family=='new' and group!='legacy') or family==group
-            item.setHidden(not allowed or text.casefold() not in item.text().casefold())
+            group = item.data(int(QtCore.Qt.ItemDataRole.UserRole)+1)
+            key = item.data(QtCore.Qt.ItemDataRole.UserRole)
+            allowed = family == 'all' or family == group or (family == 'new' and key in MODERN_PRESETS)
+            visible = allowed and query in item.text().casefold()
+            item.setHidden(not visible)
+            if visible and first is None:
+                first = item
+        current = self.list.currentItem()
+        if current is None or current.isHidden():
+            self.list.setCurrentItem(first)
         self.schedule()
     def accept(self):
         item = self.list.currentItem()
-        if not item: return
+        if not item or item.isHidden(): return
         self.selected = item.data(QtCore.Qt.ItemDataRole.UserRole)
         super().accept()

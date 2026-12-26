@@ -164,6 +164,45 @@ class ParserTests(unittest.TestCase):
         parsed = parse_pdf((BUNDLED_DATA/"sources/valle_lomellina_2026.pdf").read_bytes(), 2026)
         self.assertEqual(parsed["dates"], DOCUMENT["dates"])
 
+    def test_merged_date_grid_reads_single_double_and_empty_cells(self):
+        from PIL import Image, ImageDraw
+        from app_plugins.builtin.waste_reminder.parser import MERGED_DATE_PALETTE, grid_lines
+
+        original = self._first_half()
+        hs, vs = grid_lines(original, "h"), grid_lines(original, "v")
+        weekdays = {
+            date(2026, 1, day).weekday(): original.crop(
+                (vs[1]+3, hs[day]+3, vs[2]-3, hs[day+1]-2))
+            for day in range(1, 8)
+        }
+        table = Image.new("RGB", (1621, 673), "white")
+        draw = ImageDraw.Draw(table)
+        for row in range(33):
+            draw.line((0, row*21, 1620, row*21), fill="black")
+        for x in range(0, 1621, 270):
+            draw.line((x, 0, x, 672), fill="black")
+        for column in range(6):
+            x = column*270
+            draw.line((x+94, 21, x+94, 672), fill="black")
+            for day in range(1, std_calendar.monthrange(2027, column+1)[1]+1):
+                glyph = weekdays[date(2027, column+1, day).weekday()]
+                glyph = glyph.resize((34, 14), Image.Resampling.NEAREST)
+                table.paste(glyph, (x+52, day*21+3))
+        draw.rectangle((95, 43, 269, 62), fill=MERGED_DATE_PALETTE["plastica"])
+        draw.rectangle((95, 85, 181, 104), fill=MERGED_DATE_PALETTE["umido"])
+        draw.rectangle((182, 85, 269, 104), fill=MERGED_DATE_PALETTE["verde"])
+
+        parsed = read_table(table, 2027, 1)
+        self.assertEqual(len(parsed), 181)
+        self.assertEqual(parsed["2027-01-01"], [])
+        self.assertEqual(parsed["2027-01-02"], ["plastica"])
+        self.assertEqual(parsed["2027-01-04"], ["umido", "verde"])
+        with self.assertRaises(ParseError):
+            read_table(table, 2027, 7)
+        draw.rectangle((182, 85, 269, 104), fill=(160, 10, 200))
+        with self.assertRaises(ParseError):
+            read_table(table, 2027, 1)
+
     def test_wrong_year_wrong_commune_not_pdf(self):
         pdf = (BUNDLED_DATA/"sources/valle_lomellina_2026.pdf").read_bytes()
         for year, commune in ((2027, "Valle Lomellina"), (2026, "Lomello")):

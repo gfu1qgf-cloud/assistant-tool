@@ -1,6 +1,8 @@
 """Resource libraries and explicit batch pairing. Never deletes source files."""
 from model.AppDataStorage import data_file
+from collections import defaultdict
 import copy
+from functools import lru_cache
 from pathlib import Path
 import uuid
 
@@ -98,8 +100,8 @@ def pairing_plan(copies, videos, mode="copies", *, quantity=None):
             for index in range(length)]
 
 
-def pair_identity(copy_id, path, quantity=None):
-    key = (copy_id, file_identity(path) if path else '')
+def pair_identity(copy_id, path, quantity=None, *, resolve=file_identity):
+    key = (copy_id, resolve(path) if path else '')
     if quantity is not None:
         if not isinstance(quantity, (tuple, list)) or len(quantity) != 2 or any(not isinstance(p, str) or not p for p in quantity):
             raise ValueError('成品数量基准记录无效。')
@@ -109,21 +111,36 @@ def pair_identity(copy_id, path, quantity=None):
 
 def apply_pairs(state, pairs):
     # Validate the whole plan before changing the queue.
-    keys = [pair_identity(pair['copy']['id'] if pair['copy'] else '', pair['path'], pair.get('quantity_key')) for pair in pairs]
+    resolve = lru_cache(maxsize=None)(file_identity)
+    def is_file(path):
+        return Path(path).is_file()
+
+    exists = lru_cache(maxsize=None)(is_file)
+    keys = [pair_identity(pair['copy']['id'] if pair['copy'] else '', pair['path'],
+                          pair.get('quantity_key'), resolve=resolve) for pair in pairs]
     if len(set(keys)) != len(keys):
         raise ValueError("搭配中有重复的文案＋背景组合，请先调整；队列未变。")
     for pair in pairs:
-        if pair["path"] and not Path(pair["path"]).is_file():
+        if pair["path"] and not exists(pair["path"]):
             raise ValueError("背景素材不存在：" + Path(pair["path"]).name)
-        if pair.get("voice_path") and not Path(pair["voice_path"]).is_file():
+        if pair.get("voice_path") and not exists(pair["voice_path"]):
             raise ValueError("人声文件不存在：" + Path(pair["voice_path"]).name)
+    jobs_by_key, jobs_by_id, names = defaultdict(dict), defaultdict(list), defaultdict(set)
+    for index, job in enumerate(state['jobs']):
+        jobs_by_key[tuple(job.get('pair_key', []))][index] = job
+        jobs_by_id[job['id']].append(index)
+        names[job.get('task_dir', '')].add(job.get('name'))
+    suffixes = {}
     added = updated = 0
     for pair, key in zip(pairs, keys):
         source = pair["copy"] or {"title": "", "body": "", "name": Path(pair["path"]).stem + "_文字版" if pair["path"] else "控件合成"}
-        existing = next((job for job in state["jobs"] if tuple(job.get("pair_key", [])) == key), None)
-        if not existing and pair["copy"] and not pair.get('quantity_key'):
-            existing = next((job for job in state["jobs"] if job.get("id") == source["id"]
-                             and (file_identity(job["path"]) if job.get("path") else "") == key[1]), None)
+        matches = jobs_by_key.get(key, {})
+        index = min(matches, default=None)
+        if index is None and pair["copy"] and not pair.get('quantity_key'):
+            index = next((i for i in jobs_by_id.get(source["id"], ())
+                          if (resolve(state["jobs"][i]["path"]) if state["jobs"][i].get("path") else "") == key[1]),
+                         None)
+        existing = state["jobs"][index] if index is not None else None
         fields = {field: copy.deepcopy(source.get(field, "")) for field in
                   ("title", "body", "voice_path", "task_subtitle_path", "task_audio_name", "task_background_path", "task_dir", "task_id", "task_type", "label", "text_source")}
         fields.update(path=pair["path"], copy_id=key[0], pair_key=list(key),
@@ -142,19 +159,37 @@ def apply_pairs(state, pairs):
         if existing:
             changed = any(existing.get(field, existing.get("voice_path", "") if field == "task_voice_path" else "") != value
                           for field, value in fields.items())
+            previous_key = tuple(existing.get('pair_key', []))
+            previous_dir = existing.get('task_dir', '')
             existing.update(fields)
+            if previous_key != key:
+                jobs_by_key[previous_key].pop(index)
+                jobs_by_key[key][index] = existing
+            if previous_dir != existing['task_dir']:
+                # A reassignment can free a name in a directory, including an
+                # earlier numeric suffix. Rebuild only those two name indexes.
+                for directory in {previous_dir, existing['task_dir']}:
+                    names[directory] = {job.get('name') for job in state['jobs']
+                                        if job.get('task_dir', '') == directory}
+                suffixes.clear()
             if changed:
                 existing.update(status="待生成", error="")
                 updated += 1
         else:
             name = source.get("name") or source.get("label") or "文字版"
-            used = {job.get("name") for job in state["jobs"]
-                    if job.get("task_dir", "") == source.get("task_dir", "")}
-            base, number = name, 2
+            directory = fields['task_dir']
+            used = names[directory]
+            base = name
+            number = suffixes.get((directory, base), 2)
             while name in used:
                 name, number = f"{base}_{number}", number + 1
-            state["jobs"].append({**fields, "id": uuid.uuid4().hex, "name": name,
-                                  "status": "待生成", "output": "", "error": ""})
+            suffixes[directory, base] = number
+            used.add(name)
+            job = {**fields, "id": uuid.uuid4().hex, "name": name,
+                   "status": "待生成", "output": "", "error": ""}
+            jobs_by_key[key][len(state['jobs'])] = job
+            jobs_by_id[job['id']].append(len(state['jobs']))
+            state["jobs"].append(job)
             added += 1
     return added, updated
 
@@ -162,7 +197,7 @@ def apply_pairs(state, pairs):
 def bind_pool_layers(layers, state):
     """Keep the next item by stable ID across edits/reordering of a pool."""
     result = copy.deepcopy(layers)
-    for layer in result:
+    for index, layer in enumerate(result):
         if layer['kind']=='caption':
             from .caption_rotation import bind as bind_styles, active as rotating
             bind_styles(layer,state)
@@ -172,6 +207,10 @@ def bind_pool_layers(layers, state):
             layer["corners"] = dict(zip(layer["corners"], bind_pool_layers(list(layer["corners"].values()), state)))
             continue
         if layer.get("source") != "pool":
+            continue
+        if layer['kind'] == 'audio_visualizer':
+            from .audio_visualizer import bind_pool
+            result[index] = bind_pool(layer, state)
             continue
         old = layer.get("sequence_items", [])
         cursor = layer.get("sequence_cursor", 0)

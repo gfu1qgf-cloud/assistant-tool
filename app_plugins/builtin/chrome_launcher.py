@@ -1,6 +1,7 @@
 import logging
 
 from qt_compat import QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 from app_plugins.api import (
     MAIN_MENU,
@@ -28,13 +29,16 @@ class ChromeLauncherQuickActions(QtWidgets.QWidget):
         layout.setSpacing(8)
         self.open_button = QtWidgets.QPushButton("开启谷歌浏览器", self)
         self.open_button.setObjectName("open_chrome_btn")
+        self.previous_button = QtWidgets.QPushButton("启动上一个浏览器", self)
+        self.previous_button.setObjectName("launch_previous_chrome_btn")
         self.next_button = QtWidgets.QPushButton("启动下一个浏览器", self)
         self.next_button.setObjectName("launch_next_chrome_btn")
         self.bookmarks_button = QtWidgets.QPushButton("书签库", self)
         self.bookmarks_button.setObjectName("open_bookmarks_btn")
         self.bookmarks_button.setToolTip("直接打开统一书签库；沿用原来的本地受保护存储。")
-        layout.addWidget(self.open_button, 0, 0)
-        layout.addWidget(self.next_button, 0, 1)
+        layout.addWidget(self.open_button, 0, 0, 1, 2)
+        layout.addWidget(self.previous_button, 1, 0)
+        layout.addWidget(self.next_button, 1, 1)
         layout.setColumnStretch(0, 1)
         layout.setColumnStretch(1, 1)
         self.open_button.clicked.connect(
@@ -43,17 +47,13 @@ class ChromeLauncherQuickActions(QtWidgets.QWidget):
         self.next_button.clicked.connect(
             lambda _checked=False: plugin.launch_next_profile()
         )
+        self.previous_button.clicked.connect(
+            lambda _checked=False: plugin.launch_previous_profile()
+        )
         self.bookmarks_button.clicked.connect(
             lambda _checked=False: plugin.open_bookmarks()
         )
-        if getattr(plugin, 'flow_controller', None) is not None:
-            self.open_button.setText('浏览器配置／分组')
-            self.flow_button = QtWidgets.QPushButton('Flow 视频生成', self)
-            layout.addWidget(self.bookmarks_button, 1, 0)
-            layout.addWidget(self.flow_button, 1, 1)
-            self.flow_button.clicked.connect(lambda _checked=False: plugin.flow_controller.open_flow_queue())
-        else:
-            layout.addWidget(self.bookmarks_button, 1, 0, 1, 2)
+        layout.addWidget(self.bookmarks_button, 2, 0, 1, 2)
 
 
 class ChromeLauncherSettingsPage:
@@ -75,7 +75,7 @@ class ChromeLauncherSettingsPage:
         form.addRow("启动下一个浏览器：", self.hotkey_edit)
         layout.addLayout(form)
 
-        hint = QtWidgets.QLabel(
+        hint = WrappedHint(
             "该快捷键在主程序运行时全局生效。Chrome Profile、预设网站、"
             "分组及各分组的迭代位置继续保存在原配置中，可从"
             "浏览器配置页维护。",
@@ -127,8 +127,6 @@ class ChromeLauncherPlugin:
         self.hotkey_manager = None
         self.global_hotkey = DEFAULT_CHROME_NEXT_HOTKEY
         self.quick_actions = None
-        self.flow_controller = None
-        self.profile_skip_factory = None
 
     def register(self, context):
         self.context = context
@@ -190,7 +188,6 @@ class ChromeLauncherPlugin:
             language_storage=self.context.storage,
             bookmark_context=self.context,
         )
-        self.dialog.profile_skip_factory = self.profile_skip_factory
         self.hotkey_manager = GlobalHotkeyManager(
             self.context.parent_widget,
             hotkey_id=CHROME_NEXT_HOTKEY_ID,
@@ -238,8 +235,7 @@ class ChromeLauncherPlugin:
         )
         if open_button is not None:
             open_button.setToolTip(
-                "打开统一浏览器配置、分组、外语环境及书签管理。" if self.flow_controller is not None
-                else "打开 Chrome 启动器；配置由 Chrome 插件管理。"
+                "打开统一浏览器配置、分组、外语环境及书签管理。"
             )
         next_button = (
             self.quick_actions.next_button if self.quick_actions is not None
@@ -248,15 +244,18 @@ class ChromeLauncherPlugin:
         if next_button is not None:
             next_button.setToolTip(
                 "启动已保存迭代队列中的下一个 Chrome Profile。"
-                + ("自动跳过 Flow 已确认积分不足且仍在冷却的账号。" if self.flow_controller is not None else "") +
+                "已停用的浏览器配置会自动跳过。"
                 f"系统全局快捷键：{self.global_hotkey}"
+            )
+        if self.quick_actions is not None:
+            self.quick_actions.previous_button.setToolTip(
+                "从最近成功启动的 Chrome 配置往回走一项。"
+                "已停用的浏览器配置会自动跳过。"
             )
 
     def open_launcher(self):
         if self.dialog is None:
             raise RuntimeError("Chrome 启动器尚未初始化")
-        if self.flow_controller is not None:
-            return self.flow_controller.open_browser_manager()
         return self.dialog.exec()
 
     def open_bookmarks(self):
@@ -284,6 +283,14 @@ class ChromeLauncherPlugin:
                 f"已按顺序启动 Chrome：{profile['name']} "
                 f"({profile['directory']})"
             )
+        return profile
+
+    def launch_previous_profile(self):
+        if self.dialog is None:
+            raise RuntimeError("Chrome 启动器尚未初始化")
+        profile = self.dialog.launch_previous_profile()
+        if profile:
+            self.context.log(f"已回退并启动 Chrome：{profile['name']} ({profile['directory']})")
         return profile
 
     def apply_settings(self, config):

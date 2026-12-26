@@ -177,7 +177,8 @@ class GoogleAccountsTests(unittest.TestCase):
             with self.assertRaises(PermissionError): authorize({}, run, manager=self.manager)
         browser.assert_not_called()
 
-    def oauth(self, *, callback_state='fixture-state', granted=None, cancel=False, requested=None):
+    def oauth(self, *, callback_state='fixture-state', granted=None, cancel=False, requested=None, extra=None,
+              browser_open=True, publish_url=None):
         import io
         flow = Mock()
         flow.authorization_url.return_value = ('https://accounts.google.com/fixture', 'fixture-state')
@@ -197,14 +198,15 @@ class GoogleAccountsTests(unittest.TestCase):
         run = SimpleNamespace(check_canceled=Mock(), report=Mock())
         if cancel: run.check_canceled.side_effect = [None, BackgroundTaskCanceled()]
         patches = [patch.object(auth, 'HTTPServer', FakeServer), patch.object(auth.secrets, 'token_urlsafe', return_value='fixture-path'),
-                   patch.object(auth.webbrowser, 'open', return_value=True), patch.object(auth, '_identity', return_value=IDENTITY),
+                   patch.object(auth.webbrowser, 'open', return_value=browser_open), patch.object(auth, '_identity', return_value=IDENTITY),
                    patch('google_auth_oauthlib.flow.InstalledAppFlow.from_client_config', return_value=flow),
                    patch.object(auth.time, 'monotonic', side_effect=[0, 0, 181])]
         from contextlib import ExitStack
         with ExitStack() as stack:
             mocks = [stack.enter_context(item) for item in patches]
             payload = {'client_id': self.client, 'features': ['sheets', 'drive']} if requested is None else {'client_id': self.client, 'scopes': requested}
-            result = authorize(payload, run, manager=self.manager)
+            payload.update(extra or {})
+            result = authorize(payload, run, manager=self.manager, publish_url=publish_url)
         return result, flow, mocks, run
 
     def test_oauth_pkce_verified_identity_saved_after_state_callback(self):
@@ -216,6 +218,47 @@ class GoogleAccountsTests(unittest.TestCase):
         self.assertEqual(flow.fetch_token.call_args.kwargs['timeout'], 30)
         self.assertIn('openid', mocks[4].call_args.args[1])
         self.assertEqual(len(self.manager.snapshot()['accounts']), 1)
+
+    def test_copied_url_can_complete_same_auth_if_default_browser_fails(self):
+        published = Mock()
+        result, flow, mocks, run = self.oauth(browser_open=False, publish_url=published)
+        url = 'https://accounts.google.com/fixture'
+        self.assertIn('account_id', result)
+        published.assert_called_once_with(url)
+        mocks[2].assert_called_once_with(url)
+        flow.fetch_token.assert_called_once()
+        stages = str(run.report.call_args_list)
+        self.assertIn('未能打开默认浏览器', stages)
+        self.assertNotIn(url, stages)
+
+    def test_display_name_and_alias_survive_relogin_and_wrong_account_is_rejected(self):
+        key=self.manager.save_login(self.client,{**IDENTITY,'name':'  Google  Name  '},token())
+        self.assertEqual(self.manager.snapshot()['accounts'][0]['label'],'Google Name')
+
+        self.manager.set_account_alias(key,'我的工作号')
+        self.manager.save_login(self.client,IDENTITY,token(),expected_account_id=key)
+        row=self.manager.snapshot()['accounts'][0]
+        self.assertEqual((row['label'],row['display_name']),('我的工作号','Google Name'))
+        before=self.manager.file.path.read_bytes()
+        with self.assertRaisesRegex(ValueError,'不是你所选'):
+            self.manager.save_login(self.client,{**IDENTITY,'sub':'different'},token(),expected_account_id=key)
+        self.assertEqual(before,self.manager.file.path.read_bytes())
+        self.manager.set_account_alias(key,'')
+        self.assertEqual(self.manager.snapshot()['accounts'][0]['label'],'Google Name')
+
+    def test_identity_only_add_can_read_display_name_without_drive_or_sheets_scope(self):
+        result, _flow, mocks, _run = self.oauth(requested=[], extra={'identity_only': True,'read_profile_name': True})
+        scopes = mocks[4].call_args.args[1]
+        self.assertEqual(set(scopes),{'openid','https://www.googleapis.com/auth/userinfo.email',auth.PROFILE_SCOPE})
+        self.assertEqual(self.manager.snapshot()['bindings'], {})
+        self.assertEqual(self.manager.account(result['account_id'])['credentials']['scopes'], [])
+
+    def test_adding_same_identity_without_permissions_cannot_remove_existing_grants(self):
+        self.login()
+        before = self.manager.file.path.read_bytes()
+        with self.assertRaisesRegex(ValueError,'原授权未覆盖'):
+            self.login(features=())
+        self.assertEqual(self.manager.file.path.read_bytes(),before)
 
     def test_oauth_new_registered_scope_does_not_require_fixed_feature_name(self):
         scope = 'https://www.googleapis.com/auth/tasks'

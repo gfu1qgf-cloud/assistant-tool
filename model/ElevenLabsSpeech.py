@@ -3,10 +3,41 @@ import base64
 from pathlib import Path
 import subprocess
 import os
+import time
 import wave
 
+import httpx
 from model.AppDataStorage import data_io, data_file
 from model.ElevenLabsTimings import TimedAudio, character_words, field, validate_words
+
+
+class SpeechTransportFailure(RuntimeError):
+    """Safe-to-display transport diagnosis, without the request or credentials."""
+
+
+def request_speech(send, report, *, is_canceled=lambda: False, stage='配音'):
+    """Retry only a failed connection, never replay a potentially accepted POST."""
+    from model.BackgroundTasks import BackgroundTaskCanceled
+    delays = (0.5, 1.0)
+    for attempt in range(len(delays) + 1):
+        if is_canceled():
+            raise BackgroundTaskCanceled()
+        try:
+            return send()
+        except (httpx.ConnectError, httpx.ConnectTimeout) as error:
+            if attempt == len(delays):
+                raise SpeechTransportFailure(
+                    f'{stage}：ElevenLabs 连不上（{type(error).__name__}，已自动重试 {attempt} 次）'
+                ) from None
+            report(f'{stage}：ElevenLabs 连接未建立，稍后自动重试（{attempt + 1}/{len(delays)}）')
+            deadline = time.monotonic() + delays[attempt]
+            while not is_canceled() and (remaining := deadline - time.monotonic()) > 0:
+                time.sleep(min(.1, remaining))
+        except (httpx.ReadError, httpx.ReadTimeout, httpx.WriteError, httpx.WriteTimeout,
+                httpx.RemoteProtocolError) as error:
+            raise SpeechTransportFailure(
+                f'{stage}：ElevenLabs 请求结果未确认（{type(error).__name__}），为避免重复扣费未自动重发'
+            ) from None
 
 
 def timed_response(response):
@@ -37,12 +68,13 @@ def duration(path, ffmpeg):
     return float(json.loads(raw)['format']['duration'])
 
 
-def dialogue_audio(client, chunks, filename, voice_id, model_id, ffmpeg, report):
+def dialogue_audio(client, chunks, filename, voice_id, model_id, ffmpeg, report, *, is_canceled=lambda: False):
     from elevenlabs import DialogueInput
-    def request(text):
-        return timed_response(client.text_to_dialogue.convert_with_timestamps(
+    def request(text, stage='配音'):
+        return timed_response(request_speech(lambda: client.text_to_dialogue.convert_with_timestamps(
             inputs=[DialogueInput(text=text,voice_id=voice_id)],model_id=model_id,
-            output_format='mp3_44100_128',request_options={'max_retries':0,'timeout_in_seconds':180}))
+            output_format='mp3_44100_128',request_options={'max_retries':0,'timeout_in_seconds':180}),
+            report, is_canceled=is_canceled, stage=stage))
     if len(chunks)==1: return request(chunks[0])
     result=TimedAudio(None)
     result.completed_requests=0
@@ -51,7 +83,7 @@ def dialogue_audio(client, chunks, filename, voice_id, model_id, ffmpeg, report)
             folder=Path(temporary); names=[]; words=[]; offset=0.; complete=True
             for index,text in enumerate(chunks,1):
                 report(f'ELE 长文音频与时间戳 {index}/{len(chunks)}')
-                speech=request(text)
+                speech=request(text, f'配音第 {index}/{len(chunks)} 段')
                 result.completed_requests+=1
                 mp3=folder/f'part-{index:04}.mp3'; wav=mp3.with_suffix('.wav')
                 data_file(mp3).write_bytes(b''.join(speech))

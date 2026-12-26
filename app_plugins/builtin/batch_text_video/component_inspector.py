@@ -3,6 +3,7 @@ import copy
 import importlib
 import sys
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .property_sections import PropertySections
 
 EDITOR_FACTORIES = {
@@ -14,6 +15,7 @@ EDITOR_FACTORIES = {
     'background': ('.background_visual', 'background_property_panel'),
     'watermark': ('.watermarks', 'watermark_property_panel'),
     'node_effect': ('.node_effect_ui', 'node_property_panel'),
+    'audio_visualizer': ('.audio_visualizer_ui', 'visualizer_property_panel'),
 }
 
 
@@ -57,6 +59,7 @@ class ComponentPropertyPanel(PropertySections):
         self.mode, self.layer, self.loading = mode, None, False
         self.bindings = []
         self.geometry_editor = None
+        self.pages = None
         from .layer_timing_ui import LayerTimingEditor
         self.timing_editor = self.add_bound('timing', '', LayerTimingEditor(),
             fields={'show_start', 'show_end'}, section=False)
@@ -103,6 +106,8 @@ class ComponentPropertyPanel(PropertySections):
 
     def bind(self, layer, canvas_size, state, unit):
         self.loading = True
+        if self.pages is not None and (self.layer or {}).get('id') != (layer or {}).get('id'):
+            self.pages.reset_search()
         self.layer = copy.deepcopy(layer) if layer else None
         try:
             for key, editor in self.bindings:
@@ -132,6 +137,13 @@ class ComponentPropertyPanel(PropertySections):
         if self.geometry_editor: self.geometry_editor.bind(layer, canvas_size, unit)
         if hasattr(self, 'scroll_properties'): self.scroll_properties.set_layer(layer, canvas_size.height())
 
+    def reveal(self, key):
+        target = self.sections.get(key) or self.targets.get(key)
+        if self.pages is not None and target is not None:
+            self.pages.reveal(target)
+        else:
+            super().reveal(key)
+
 
 class ComponentInspector(QtWidgets.QWidget):
     edited = QtCore.pyqtSignal(str, object)
@@ -152,10 +164,11 @@ class ComponentInspector(QtWidgets.QWidget):
         self.body = QtWidgets.QVBoxLayout(self)
         self.body.setContentsMargins(0,0,0,0)
         self.body.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop)
-        self.empty = QtWidgets.QLabel('在画布或图层列表中选择一个控件，便可在这里修改。')
+        self.empty = WrappedHint('在画布或图层列表中选择一个控件，便可在这里修改。')
         self.empty.setWordWrap(True); self.body.addWidget(self.empty)
         self.setMinimumWidth(0)
-        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,
+                           QtWidgets.QSizePolicy.Policy.Expanding if mode == 'batch' else QtWidgets.QSizePolicy.Policy.Preferred)
 
     def show_layer(self, layer, canvas_size, state, unit, *, layers=None):
         target = None
@@ -165,6 +178,9 @@ class ComponentInspector(QtWidgets.QWidget):
                 module, function = EDITOR_FACTORIES[kind]
                 factory = getattr(importlib.import_module(module, __package__), function)
                 editor = factory(self.services, mode=self.mode)
+                if self.mode == 'batch':
+                    from .inspector_pages import install_pages
+                    install_pages(editor, kind)
                 for name in ('edited','unitChanged','addImages','selectCopy','selectImagePool','mattingRequested','polygonRequested','message'):
                     getattr(editor, name).connect(getattr(self, name))
                 self.editors[kind] = editor
@@ -176,11 +192,14 @@ class ComponentInspector(QtWidgets.QWidget):
                 self.active.hide(); self.active.setParent(self.cache_parent)
             self.active = target
             if target:
-                self.body.addWidget(target); target.show()
+                self.body.addWidget(target, 1 if self.mode == 'batch' else 0); target.show()
         self.empty.setVisible(target is None)
         if target:
+            project_layers = layers if layers is not None else state.get('settings', {}).get('layers', [])
             if hasattr(target, 'wrap_properties'):
-                target.wrap_properties.set_layers(layers if layers is not None else state.get('settings', {}).get('layers', []))
+                target.wrap_properties.set_layers(project_layers)
+            if hasattr(target, 'scroll_properties'):
+                target.scroll_properties.set_follow_layers(project_layers, available=self.mode == 'batch')
             target.bind(layer, canvas_size, state, unit)
             if hasattr(target, 'visual_properties'):
                 target.visual_properties.matting_button.setVisible(self.matting_available and layer['kind'] != 'background')

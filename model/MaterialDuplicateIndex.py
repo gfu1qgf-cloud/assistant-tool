@@ -7,6 +7,7 @@ from model.AppDataStorage import data_io, data_file, data_directory
 import hashlib
 import os
 import re
+import stat
 from collections import defaultdict
 from pathlib import Path
 
@@ -14,12 +15,20 @@ from pathlib import Path
 _MD5_RE = re.compile(r"[0-9a-fA-F]{32}\Z")
 
 
-def _digest(path, algorithm):
+def _digest(path, algorithm, check):
     checksum = hashlib.new(algorithm)
     with data_io.open(Path(path),"rb") as stream:
-        for chunk in iter(lambda: stream.read(4 * 1024 * 1024), b""):
+        while True:
+            check()
+            chunk = stream.read(4 * 1024 * 1024)
+            if not chunk:
+                break
             checksum.update(chunk)
     return checksum.hexdigest()
+
+
+def _version(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 class MaterialDuplicateIndex:
@@ -30,12 +39,14 @@ class MaterialDuplicateIndex:
     caught without rescanning the whole library.
     """
 
-    def __init__(self, roots):
+    def __init__(self, roots, *, check=None, inspect=None):
         if isinstance(roots, (str, os.PathLike)):
             roots = [roots]
         self._by_size = defaultdict(list)
         self._digests = {}
         self._known_sizes = {}
+        self._check = check or (lambda: None)
+        self._inspect = inspect or Path.stat
         for root in roots:
             root = Path(root)
             if not root.is_dir():
@@ -55,8 +66,11 @@ class MaterialDuplicateIndex:
         if path.is_symlink():
             return
         try:
-            size = path.stat().st_size
-        except (FileNotFoundError, OSError):
+            info = self._inspect(path)
+            if not stat.S_ISREG(info.st_mode):
+                return
+            size = info.st_size
+        except (OSError, ValueError):
             return
         key = os.path.normcase(str(path.absolute()))
         if self._known_sizes.get(key) != size:
@@ -72,23 +86,31 @@ class MaterialDuplicateIndex:
                 if child.is_file():
                     self.register(child)
 
-    def _matching_size(self, size, exclude=None):
+    def _matching_size(self, size, exclude=None, *, strict=False):
         excluded = os.path.normcase(str(Path(exclude).absolute())) if exclude else None
         for candidate in self._by_size.get(size, ()):
+            self._check()
             if os.path.normcase(str(candidate.absolute())) == excluded:
                 continue
             try:
-                if candidate.is_file() and candidate.stat().st_size == size:
+                info = self._inspect(candidate)
+                if stat.S_ISREG(info.st_mode) and info.st_size == size:
                     yield candidate
+            except (FileNotFoundError, ValueError):
+                pass
             except OSError:
-                continue
+                if strict:
+                    raise
 
     def _hash(self, path, algorithm):
         path = Path(path)
-        stat = path.stat()
-        key = (os.path.normcase(str(path.absolute())), stat.st_size, stat.st_mtime_ns, algorithm)
+        version = _version(self._inspect(path))
+        key = (os.path.normcase(str(path.absolute())), version, algorithm)
         if key not in self._digests:
-            self._digests[key] = _digest(path, algorithm)
+            digest = _digest(path, algorithm, self._check)
+            if _version(self._inspect(path)) != version:
+                raise OSError("计算文件指纹时内容已变化。")
+            self._digests[key] = digest
         return self._digests[key]
 
     def find_remote_md5(self, size, md5_checksum):
@@ -108,11 +130,11 @@ class MaterialDuplicateIndex:
                 continue
         return None
 
-    def find_same_content(self, path):
+    def find_same_content(self, path, *, strict=False):
         """Confirm a downloaded/staged file by size and SHA-256."""
         path = Path(path)
-        size = path.stat().st_size
-        candidates = list(self._matching_size(size, exclude=path))
+        size = self._inspect(path).st_size
+        candidates = list(self._matching_size(size, exclude=path, strict=strict))
         if not candidates:
             return None
         digest = self._hash(path, "sha256")
@@ -120,6 +142,9 @@ class MaterialDuplicateIndex:
             try:
                 if self._hash(candidate, "sha256") == digest:
                     return candidate
+            except (FileNotFoundError, ValueError):
+                pass
             except OSError:
-                continue
+                if strict:
+                    raise
         return None

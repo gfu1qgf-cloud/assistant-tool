@@ -1,9 +1,34 @@
 """Inventory job runners use snapshots and their own store, never live widgets."""
 from pathlib import Path
+from threading import Lock
 
-from model.BackgroundTasks import BackgroundTaskResultError, directory_tree_resource
+from model.BackgroundTasks import BackgroundTaskCanceled, BackgroundTaskResultError, directory_tree_resource
 from model.InventoryManager import InventoryStore, material_directory_stats
 from model.MaterialDriveSync import MaterialSyncStateStore, sync_material_drive_folder
+
+
+class _DownloadProgress:
+    def __init__(self, context):
+        self.context = context
+        self.lock = Lock()
+        self.label = ""
+        self.percent = None
+
+    def _emit(self, message):
+        if not self.context.is_canceled():
+            try:
+                self.context.report(message, self.percent)
+            except BackgroundTaskCanceled:
+                pass
+
+    def count(self, label, percent):
+        with self.lock:
+            self.label, self.percent = label, percent
+            self._emit(label)
+
+    def report(self, message):
+        with self.lock:
+            self._emit(f"{self.label} · {message}" if self.label else message)
 
 
 def inventory_resources(store):
@@ -32,9 +57,12 @@ def material_operation(store, payload, progress):
 
 
 def run_material_job(payload, context):
-    store = InventoryStore(payload["state_path"], payload["material_root"])
+    progress = _DownloadProgress(context)
+    store = InventoryStore(payload["state_path"], payload["material_root"],
+        auto_extract=payload.get("auto_extract", True), archive_canceled=context.is_canceled,
+        download_progress=progress.count, download_workers=payload.get("download_workers"))
     context.report("准备复制／下载素材", None)
-    result = material_operation(store, payload, context.report)
+    result = material_operation(store, payload, progress.report)
     paths = [result["path"]] if result.get("path") else []
     return {"item": result, "paths": paths}
 
@@ -45,6 +73,13 @@ def run_material_check_job(payload, context):
     # InventoryStore's check is one transaction. Do not terminate in the
     # middle of its write; a late cancel keeps a coherent completed result.
     return {**store.check_materials(), "paths": []}
+
+
+def run_people_check_job(payload, context):
+    context.report("正在检查人物素材目录并清理空文件夹", None)
+    store = InventoryStore(payload["state_path"], payload["material_root"])
+    result = store.check_people(check_canceled=context.check_canceled)
+    return {**result, "paths": []}
 
 
 def run_material_stats_job(payload, context):
@@ -58,15 +93,12 @@ def run_material_stats_job(payload, context):
 
 
 def run_material_sync_job(payload, context):
-    # Cancellation is checked in the sync loop. Do not throw from a progress
-    # callback after a completed download: its history must still be saved.
-    def progress(message):
-        if not context.is_canceled():
-            context.report(message)
+    progress = _DownloadProgress(context)
     result = sync_material_drive_folder(payload["settings"],
         state_store=MaterialSyncStateStore(payload["state_path"]),
         force_ids=payload.get("force_ids", []), adopt_existing=payload.get("adopt_existing", False),
-        material_root=payload["material_root"], progress_callback=progress, cancelled=context.is_canceled)
+        material_root=payload["material_root"], progress_callback=progress.report,
+        file_progress=progress.count, cancelled=context.is_canceled, workers=payload.get("download_workers"))
     result["material_id"] = payload["settings"].get("material_id", "")
     result["paths"] = list(result.get("downloaded", []))
     if result.get("errors") and not context.is_canceled():

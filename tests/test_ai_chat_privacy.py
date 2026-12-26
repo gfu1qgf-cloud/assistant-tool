@@ -149,6 +149,31 @@ class PrivacyUITests(unittest.TestCase):
     wait = base.UITests.wait
     result = base.UITests.result
 
+    def test_private_export_menu_writes_only_the_explicitly_selected_text_file(self):
+        dialog = self.dialog.open_private_chat()
+        store = dialog.store
+        identifier = dialog.current_id
+        prompt = store.begin_request(identifier, 'PRIVATE_EXPORT_QUESTION', [], 'mistral', 'test')
+        store.complete_request(identifier, prompt, {**self.result(), 'text': '无痕回答 PRIVATE_EXPORT_ANSWER'})
+        action = next(action for action in dialog.conversation_menu.actions() if action.text() == '导出对话文本…')
+        self.assertTrue(action.isEnabled())
+        target = Path(self.temp.name) / '无痕对话.txt'
+        with patch.object(QtWidgets.QFileDialog, 'getSaveFileName',
+                          side_effect=[('', ''), (str(target), '文本 (*.txt)')]) as picker:
+            action.trigger()
+            self.assertFalse(target.exists())
+            action.trigger()
+            self.assertIn('会留下 TXT 文件', picker.call_args.args[1])
+        exported = target.read_text(encoding='utf-8')
+        self.assertIn('PRIVATE_EXPORT_QUESTION', exported)
+        self.assertIn('无痕回答 PRIVATE_EXPORT_ANSWER', exported)
+        self.assertIn(str(target), dialog.status.text())
+        self.assertIsNone(store.path)
+        dialog.close()
+        self.assertTrue(store.closed)
+        self.assertEqual(target.read_text(encoding='utf-8'), exported)
+        self.assertEqual(self.store.messages(self.dialog.current_id), [])
+
     def test_private_dialog_text_images_and_failures_do_not_reach_main_history_or_logs(self):
         dialog = self.dialog.open_private_chat()
         private_store = dialog.store

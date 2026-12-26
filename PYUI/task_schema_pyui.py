@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 from model.OdsHelper import ReadTaskOds2, format_task_table_report
 from model.TaskTableSchema import (
@@ -24,7 +25,7 @@ class TaskTableSchemaDialog(QtWidgets.QDialog):
         self.resize(930, 850)
 
         layout = QtWidgets.QVBoxLayout(self)
-        intro = QtWidgets.QLabel(
+        intro = WrappedHint(
             "程序按别名自动识别表头。多个别名按从左到右的顺序尝试；同一行前面的列为空时，"
             "会继续使用后面的列。以后表格改名时，只需在这里增加新表头。"
             "每日统计可在本地表末尾增添“每日统计分页”“每日统计类别”两列；"
@@ -125,7 +126,7 @@ class TaskTableSchemaDialog(QtWidgets.QDialog):
         submission_layout.addWidget(self.submission_table)
         layout.addWidget(submission_group)
 
-        template_note = QtWidgets.QLabel(
+        template_note = WrappedHint(
             "默认值支持模板：{row}=表格实际行号，{data_row}=表头后的数据行号，"
             "还可引用 {task_id}、{task_type} 等程序字段。默认配置文件保存在程序根目录的 "
             "config.json，也可以直接用文本编辑器修改 task_table_schema。"

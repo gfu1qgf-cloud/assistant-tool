@@ -184,6 +184,90 @@ def _fusion_apply(payload):
     return fusion_batch.apply(api, resolve, timeline, payload)
 
 
+def _workflow_node(payload):
+    from davinci_legacy.node_operations import dispatch
+
+    resolve = _resolve_module().scriptapp("Resolve")
+    if not resolve:
+        raise RuntimeError("无法连接 DaVinci Resolve。请打开 Resolve Studio，启用外部脚本「本地」。")
+    return dispatch(resolve, payload.get("operation"), payload.get("reference", {}),
+                    payload.get("args", {}), allow_write=payload.get("allow_write") is True)
+
+
+_SMART_EDIT_ACTIONS = {
+    "snapshot", "timelines", "apply", "music", "music_batch",
+    "subtitle", "subtitles", "gap_plan", "gap_repair", "number_slots",
+}
+
+
+def _smart_edit_execute(resolve, project, timeline, payload):
+    from davinci_legacy.edit_timing import TIMING_PREFIX, measure, timing_scope
+    from davinci_legacy.smart_edit import dispatch, select_destination, timeline_choices
+
+    action = payload.get("action")
+    if action not in _SMART_EDIT_ACTIONS:
+        raise ValueError("智能剪辑的达芬奇操作无效。")
+
+    def log_timing(message):
+        print(TIMING_PREFIX + message, flush=True)
+
+    with timing_scope(log_timing if payload.get("timing") is True else None):
+        if action == "timelines":
+            return timeline_choices(project, timeline)
+        if action in {"apply", "music", "music_batch", "subtitle", "subtitles", "number_slots"}:
+            with measure("确认目标时间线"):
+                timeline = select_destination(resolve, project, payload["reference"])
+        return dispatch(resolve, project, timeline, action, payload)
+
+
+def _smart_edit(payload):
+    from davinci_legacy.edit_timing import TIMING_PREFIX, measure, timing_scope
+
+    def log_timing(message):
+        print(TIMING_PREFIX + message, flush=True)
+
+    with timing_scope(log_timing if payload.get("timing") is True else None):
+        with measure("连接 Resolve 并读取当前时间线"):
+            resolve, project, timeline = _current_timeline()
+    return _smart_edit_execute(resolve, project, timeline, payload)
+
+
+def _run_smart_edit_session():
+    """Serve multiple sequential smart_edit requests over one live Resolve connection."""
+    from davinci_legacy.edit_timing import TIMING_PREFIX, measure, timing_scope
+
+    resolve = project = timeline = None
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            payload = json.loads(line)
+            if payload.get("action") == "close":
+                print(RESULT_PREFIX + json.dumps({"ok": True, "data": {}}, ensure_ascii=False), flush=True)
+                return 0
+            if resolve is None:
+                def log_timing(message):
+                    print(TIMING_PREFIX + message, flush=True)
+
+                with timing_scope(log_timing if payload.get("timing") is True else None):
+                    with measure("连接 Resolve 并读取当前时间线（长驻会话）"):
+                        resolve, project, timeline = _current_timeline()
+            else:
+                manager = resolve.GetProjectManager()
+                project = manager.GetCurrentProject() if manager else None
+                timeline = project.GetCurrentTimeline() if project else None
+                if not project or not timeline:
+                    resolve, project, timeline = _current_timeline()
+            result = _smart_edit_execute(resolve, project, timeline, payload)
+            encoded = json.dumps({"ok": True, "data": result}, ensure_ascii=False, allow_nan=True)
+            print(RESULT_PREFIX + encoded, flush=True)
+        except BaseException as exc:
+            traceback.print_exc()
+            print(RESULT_PREFIX + json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), flush=True)
+    return 0
+
+
 _ACTIONS = {
     "probe": _probe,
     "export": _export,
@@ -192,18 +276,25 @@ _ACTIONS = {
     "jump": _jump,
     "fusion_preview": _fusion_preview,
     "fusion_apply": _fusion_apply,
+    "workflow_node": _workflow_node,
+    "smart_edit": _smart_edit,
 }
 
 
 def main(args=None):
     args = list(sys.argv[1:] if args is None else args)
     action = args[0] if args else ""
+    if action == "smart_edit_session":
+        return _run_smart_edit_session()
     try:
         if action not in _ACTIONS:
             raise ValueError("未知达芬奇命令：{}".format(action))
         payload = json.load(sys.stdin)
         result = _ACTIONS[action](payload)
-        print(RESULT_PREFIX + json.dumps({"ok": True, "data": result}, ensure_ascii=False))
+        encoded = json.dumps({"ok": True, "data": result}, ensure_ascii=False, allow_nan=action != "workflow_node")
+        if action == "workflow_node" and len(encoded.encode("utf-8")) > 1024 * 1024:
+            raise ValueError("节点结果超过 1 MB，请缩小分页或读取更具体的对象。")
+        print(RESULT_PREFIX + encoded)
         return 0
     except BaseException as exc:
         traceback.print_exc()

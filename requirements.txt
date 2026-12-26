@@ -17,8 +17,9 @@ opencv_contrib_python==4.14.0.94
 Pillow==13.0.0
 pypdf==6.21.4
 pydub==0.25.1
-PyQt6==6.11.0
+PySide6==6.11.2
 psutil==7.1.0
+py7zr==1.1.4
 pycaw==20251023
 python-dotenv==1.2.2
 stable_ts==2.19.1

@@ -1,4 +1,4 @@
-"""Non-modal editor for one Facebook/local video contact sheet."""
+"""Non-modal editor for one online or local video contact sheet."""
 
 import hashlib
 import logging
@@ -6,11 +6,12 @@ from pathlib import Path
 from uuid import uuid4
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.BackgroundTasks import BackgroundTaskManager, BackgroundTaskCanceled, directory_resource
 
-from .download import DownloadCanceled, download_facebook_video, is_facebook_video_url
+from .download import DownloadCanceled, download_facebook_video, reference_platform
 from .engine import AnalysisCanceled, Cut, add_overview_frames, detect_cuts, format_timestamp, render_contact_sheets
-from .task_cache import remember_sheets, reference_key
+from .task_cache import remember_sheets, reference_key, reference_file_prefix
 from .background import bind_reference_result
 
 
@@ -63,20 +64,22 @@ class _JobRunner:
         return self.context.is_canceled()
 
     def run(self):
+        platform = reference_platform(self.source)
         try:
             if self.previous is None or self.previous.get("redetect"):
                 if self.previous is not None:
                     video = Path(self.previous["video"])
                     title = self.previous["title"]
                     if not video.is_file():
-                        raise ValueError("临时视频已清理，请重新读取 Facebook 链接。")
-                elif is_facebook_video_url(self.source):
-                    self.report("正在后台获取 Facebook 视频", None)
+                        raise ValueError("临时视频已清理，请重新读取视频链接。")
+                elif platform:
+                    downloading = f"正在后台获取 {platform} 视频"
+                    self.report(downloading, None)
                     video, title = download_facebook_video(
                         self.source, self.cache_dir,
                         browser=self.browser, profile=self.profile,
                         progress=lambda done, total: self.report(
-                            "正在后台获取 Facebook 视频", int(done / total * 100) if total else None
+                            downloading, int(done / total * 100) if total else None
                         ),
                         canceled=self.isInterruptionRequested,
                     )
@@ -84,7 +87,7 @@ class _JobRunner:
                     video = Path(self.source)
                     title = video.stem
                     if not video.is_file():
-                        raise ValueError("请选择存在的本地视频，或粘贴 Facebook 视频链接。")
+                        raise ValueError("请选择本地视频，或粘贴 Facebook／Instagram 视频链接。")
                 self.phase = 1
                 self.report("正在检测换镜头", 0)
                 duration, cuts = detect_cuts(
@@ -103,7 +106,7 @@ class _JobRunner:
             self.phase = 2
             message="正在分别保存分镜图片" if self.separate else "正在拼接分镜大图"
             self.report(message, 0)
-            prefix='FB_'+reference_key(self.source) if is_facebook_video_url(self.source) else 'Local_'+hashlib.sha256(self.source.encode('utf-8')).hexdigest()[:16]
+            prefix=reference_file_prefix(self.source) if platform else 'Local_'+hashlib.sha256(self.source.encode('utf-8')).hexdigest()[:16]
             paths = render_contact_sheets(
                 video, duration, cuts, self.output_dir,
                 title=f"{title}_{identifier}",
@@ -139,7 +142,7 @@ class ContactSheetDialog(QtWidgets.QDialog):
         self._result = None
         self._source = ""
         self._task_reference = None
-        self.setWindowTitle("Facebook 视频分镜速览")
+        self.setWindowTitle("Facebook／Instagram 视频分镜速览")
         self.setMinimumSize(930, 730)
         self.resize(1080, 830)
         self.setModal(False)
@@ -151,7 +154,7 @@ class ContactSheetDialog(QtWidgets.QDialog):
         form = QtWidgets.QFormLayout()
         source_row = QtWidgets.QHBoxLayout()
         self.source_edit = _InputEdit(self)
-        self.source_edit.setPlaceholderText("粘贴 Facebook 视频 / Reels 链接，或拖入本地视频")
+        self.source_edit.setPlaceholderText("粘贴 Facebook／Instagram 视频或 Reels 链接，或拖入本地视频")
         source_row.addWidget(self.source_edit, 1)
         browse = QtWidgets.QPushButton("选择视频…", self)
         browse.clicked.connect(self._browse_source)
@@ -264,7 +267,7 @@ class ContactSheetDialog(QtWidgets.QDialog):
 
         right = QtWidgets.QWidget(splitter)
         right_layout = QtWidgets.QVBoxLayout(right)
-        self.summary = QtWidgets.QLabel("分镜大图会显示在这里。", right)
+        self.summary = WrappedHint("分镜大图会显示在这里。", right)
         self.summary.setWordWrap(True)
         right_layout.addWidget(self.summary)
         self.preview = QtWidgets.QLabel(right)
@@ -334,10 +337,12 @@ class ContactSheetDialog(QtWidgets.QDialog):
     def _analyze(self):
         source = self.source_edit.text().strip()
         if not source:
-            QtWidgets.QMessageBox.warning(self, "缺少视频", "请粘贴 Facebook 视频链接或选择本地视频。")
+            QtWidgets.QMessageBox.warning(self, "缺少视频", "请粘贴 Facebook／Instagram 视频链接或选择本地视频。")
             return
-        if source.lower().startswith(("http://", "https://")) and not is_facebook_video_url(source):
-            QtWidgets.QMessageBox.warning(self, "链接不支持", "目前只支持 Facebook / fb.watch 视频链接。")
+        if source.lower().startswith(("http://", "https://")) and not reference_platform(source):
+            QtWidgets.QMessageBox.warning(self, "链接不支持",
+                "请使用 Facebook／Instagram 的视频帖或 Reels 链接。"
+                "如果是 Instagram 分享短链，请先在浏览器打开，再复制视频页地址。")
             return
         previous = None
         if self._result is not None and source == self._source:
@@ -383,9 +388,9 @@ class ContactSheetDialog(QtWidgets.QDialog):
             previous=previous, task_reference=self._task_reference,
         )
         try:
-            resource=directory_resource(output)+(':'+reference_key(self._source) if is_facebook_video_url(self._source) else '')
+            resource=directory_resource(output)+(':'+reference_key(self._source) if reference_platform(self._source) else '')
             self._worker = self._manager.submit(
-                owner="facebook_contact_sheet", title="FB 参考大图 · " + (getattr(self, "task_label", "") or Path(self._source).name),
+                owner="facebook_contact_sheet", title="参考大图 · " + (getattr(self, "task_label", "") or Path(self._source).name),
                 runner=_run_job, payload=payload, kind="media", resources=[resource],
                 dedup_key="single:" + resource+':'+str(payload['separate']), retryable=True)
         except (RuntimeError, ValueError, TypeError) as error:
@@ -448,6 +453,7 @@ class ContactSheetDialog(QtWidgets.QDialog):
         for row, cut in enumerate(cuts):
             time_item = QtWidgets.QTableWidgetItem(f"{format_timestamp(cut.seconds)}  ({cut.seconds:.2f}s)")
             time_item.setData(QtCore.Qt.ItemDataRole.UserRole, cut.seconds)
+            time_item.setData(QtCore.Qt.ItemDataRole.UserRole + 1, cut.transition)
             self.cuts_table.setItem(row, 0, time_item)
             self.cuts_table.setItem(row, 1, QtWidgets.QTableWidgetItem(cut.kind))
 
@@ -456,7 +462,9 @@ class ContactSheetDialog(QtWidgets.QDialog):
         for row in range(self.cuts_table.rowCount()):
             item = self.cuts_table.item(row, 0)
             kind = self.cuts_table.item(row, 1)
-            cuts.append(Cut(float(item.data(QtCore.Qt.ItemDataRole.UserRole)), kind.text() if kind else "手动", 1.0))
+            span = item.data(QtCore.Qt.ItemDataRole.UserRole + 1)
+            cuts.append(Cut(float(item.data(QtCore.Qt.ItemDataRole.UserRole)), kind.text() if kind else "手动",
+                            1.0, tuple(span) if span is not None else None))
         return sorted(cuts, key=lambda cut: cut.seconds)
 
     def _add_cut(self):
@@ -502,7 +510,7 @@ class ContactSheetDialog(QtWidgets.QDialog):
 
     def move_to_background(self):
         if self.is_busy() and self.isVisible():
-            self._log('FB 参考图窗口已隐藏，任务继续在后台生成；请到主界面“后台任务”查看进度和结果。')
+            self._log('参考图窗口已隐藏，任务继续在后台生成；请到主界面“后台任务”查看进度和结果。')
         self.hide()
 
     def reject(self):

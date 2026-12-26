@@ -5,6 +5,7 @@ from uuid import uuid4
 from model.AppDataStorage import data_directory
 from model.SensitiveData import redact_sensitive_text
 from .client import APIError
+from .prompts import generation_prompt
 from . import safety_repair
 
 
@@ -134,7 +135,8 @@ class InstantService:
             identifier = self.client.upload(self.store.asset(job, ref), ref['file'], 'user_data')
             attempt['reference_ids'].append(identifier)
             self.store.save(job)
-        body = {'model': job['spec']['model'], 'prompt': item['prompt'], 'n': 1,
+        body = {'model': job['spec']['model'],
+                'prompt': generation_prompt(job['spec']['prompt'], item['prompt']), 'n': 1,
                 'quality': job['spec']['quality'], 'size': job['spec']['size'], 'output_format': 'png'}
         if job['references']:
             body['images'] = [{'file_id': value} for value in attempt['reference_ids']]

@@ -12,6 +12,8 @@ from model.OfflineMode import require_online
 from model.SensitiveData import register_sensitive_values
 from model.GoogleAuthorizationRegistry import valid_scope
 
+PROFILE_SCOPE = 'https://www.googleapis.com/auth/userinfo.profile'
+
 
 def _identity(credentials):
     import requests
@@ -27,7 +29,7 @@ def _identity(credentials):
     return value
 
 
-def authorize(payload, run, *, manager=None):
+def authorize(payload, run, *, manager=None, publish_url=None):
     require_online('Google 账号登录')
     from google_auth_oauthlib.flow import InstalledAppFlow
     manager = manager or GoogleAccountManager()
@@ -36,12 +38,24 @@ def authorize(payload, run, *, manager=None):
         features = payload.get('features', [])
         if not features or any(item not in SCOPES for item in features): raise ValueError('请至少选择一项授权功能。')
         requested = [SCOPES[name] for name in features]
-    if (not isinstance(requested, list) or not 1 <= len(requested) <= 128
+    identity_only = payload.get('identity_only') is True
+    if (not isinstance(requested, list) or len(requested) > 128
+            or (not requested and not identity_only) or (requested and identity_only)
             or any(not valid_scope(scope) for scope in requested)):
         raise ValueError('Google 登录权限声明无效，未打开授权页面。')
     requested = set(requested)
-    scopes = sorted(requested | {'openid', 'https://www.googleapis.com/auth/userinfo.email'})
+    identity_scopes = {'openid', 'https://www.googleapis.com/auth/userinfo.email'}
+    if payload.get('read_profile_name') is True:
+        identity_scopes.add(PROFILE_SCOPE)
+    scopes = sorted(requested | identity_scopes)
     client_id = payload['client_id']
+    expected = payload.get('expected_account_id')
+    hint = {}
+    if expected is not None:
+        account = manager.account(expected)
+        if account['client_id'] != client_id or not account.get('email'):
+            raise ValueError('原账号或其 OAuth 客户端不可用，未打开浏览器。')
+        hint['login_hint'] = account['email']
     config = manager.client(client_id)
     flow = InstalledAppFlow.from_client_config(config, scopes, autogenerate_code_verifier=True)
     received, state = [], ['']
@@ -71,11 +85,21 @@ def authorize(payload, run, *, manager=None):
     with Server(('127.0.0.1', 0), Callback) as server:
         server.timeout = 0.25
         flow.redirect_uri = f'http://127.0.0.1:{server.server_port}{callback_path}'
-        url, state[0] = flow.authorization_url(access_type='offline', prompt='consent select_account')
+        url, state[0] = flow.authorization_url(access_type='offline', prompt='consent select_account', **hint)
         if isinstance(flow.code_verifier, str): register_sensitive_values([flow.code_verifier])
-        run.report('请在浏览器选择 Google 账号并授权；可取消，最多等待 3 分钟。', 10)
-        if not webbrowser.open(url): raise RuntimeError('无法打开默认浏览器，请检查 Windows 默认浏览器设置。')
         deadline = time.monotonic() + 180
+        run.check_canceled()
+        if publish_url is not None:
+            publish_url(url)  # Private, in-memory handoff. Never include it in task progress or logs.
+        run.report('请在浏览器选择 Google 账号并授权；可取消，最多等待 3 分钟。', 10)
+        try:
+            opened = webbrowser.open(url)
+        except Exception:
+            opened = False
+        if not opened:
+            if publish_url is None:
+                raise RuntimeError('无法打开默认浏览器，请检查系统的默认浏览器设置。')
+            run.report('未能打开默认浏览器。请复制授权链接，在本机其他浏览器中打开。', 10)
         while not received:
             run.check_canceled()
             manager.storage.check()
@@ -100,6 +124,6 @@ def authorize(payload, run, *, manager=None):
         raise ValueError('未授予所选功能的全部权限，原账号未改变；请重新授权。')
     identity = _identity(credentials)
     run.check_canceled()
-    key = manager.save_login(client_id, identity, value)
-    run.report('Google 账号已验证并加密保存，请选择各功能使用的账号。', 100)
+    key = manager.save_login(client_id, identity, value, expected_account_id=expected)
+    run.report('Google 账号已验证并加密保存。', 100)
     return {'account_id': key}

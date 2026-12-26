@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from qt_compat import QtCore
 
 from app_paths import APP_ROOT, DATA_ROOT
+from model.DriveUploadQueue import upload_workers
 from model.GoogleDriveHelper import (
     load_drive_service,
     print_person_folder_links,
@@ -23,9 +24,11 @@ from model.GoogleDriveHelper import (
     upload_routed_changed_files_to_drive_batch,
 )
 from model.GoogleSheetsHelper import write_review_video_links
+from model.ReviewSheetDrafts import review_sheet_auto_write, review_submitter, stage_review_drafts
 from model.ReviewSubmissionHistory import read_review_history
 from model.OdsHelper import normalize_subcategory_path
-from model.TaskResultExporter import export_one_date
+from model.TaskExportProfiles import resolve_task_export_profiles
+from model.TaskResultExporter import ExportScan, export_one_date
 from model.TaskResultFileGuard import FileStillWritingError, check_file_ready, is_copy_temporary
 from model.TaskSubmissionHelper import (
     task_sheet_failures_for_records,
@@ -80,7 +83,7 @@ TASK_RESULT_DEFAULTS = {
     "drive_parent_folder_id": "",
     "upload_date_override": "",
     "upload_slot_override": "",
-    "review_sheet_enabled": True,
+    "review_sheet_auto_write": False,
     "review_status_monitor_enabled": True,
     "review_status_monitor_poll_seconds": 300,
     "task_submission_sheet_enabled": True,
@@ -237,12 +240,11 @@ def task_for_file(task_by_file: Optional[Dict[str, Any]], file_path: Path):
 
 
 def task_source_dir_name(task, config: Optional[Dict[str, Any]] = None) -> str:
-    """Return the configured source directory used to export one local task."""
+    """Return the effective source directory used to export one local task."""
 
-    effective_config = config if isinstance(config, dict) else {}
-    profiles = effective_config.get("task_export_profiles") or {}
-    if not isinstance(profiles, dict) or task is None:
+    if task is None:
         return ""
+    profiles = resolve_task_export_profiles(config, strict=False)
     profile = profiles.get(str(getattr(task, "task_type", "") or "").strip())
     if not isinstance(profile, dict):
         return ""
@@ -858,7 +860,7 @@ def is_review_upload_record(record: Dict, review_folder_name: str) -> bool:
 
 def pending_review_recovery_records(config: Dict) -> List[Dict]:
     """Recover in-place Drive updates that previously missed the review sheet."""
-    if not config_bool(config, "review_sheet_enabled", True) or not config_str(
+    if review_sheet_auto_write(config) and not config_str(
         config, "review_sheet_url"
     ):
         return []
@@ -904,6 +906,23 @@ def pending_review_recovery_records(config: Dict) -> List[Dict]:
     return pending
 
 
+def save_review_delivery_rows(config, records, summary):
+    """Default to the local paste queue, even if an old config enabled cloud writes."""
+    if not records:
+        return 0
+    online = review_sheet_auto_write(config) and bool(config_str(config, "review_sheet_url")) and bool(review_submitter(config))
+    if online:
+        count = write_review_video_links(
+            {**config, "review_sheet_enabled": True, "review_sheet_submitter": review_submitter(config)}, records)
+        summary["review_sheet_count"] = count
+    else:
+        count = stage_review_drafts(config, records)
+        summary["review_draft_count"] = count
+        if count:
+            print(f"今日审核表：已在本地保存 {count} 条，未填写云端。")
+    return count
+
+
 def run_task_result_organizer(
     task_dates: Iterable[date],
     base_dir: Path,
@@ -936,6 +955,10 @@ def run_task_result_organizer(
     deferred_outputs = set()
     waiting_batches = []
     reported_deferred_count = 0
+    queued_before_export = (load_pending_changed_file_batches(config, base_dir, task_dates)
+                            if run_export and run_upload and only_changed else ())
+    export_scan = ExportScan(fast=not run_upload or only_changed,
+                             pending=(path for _, paths in queued_before_export for path in paths))
 
     def defer_file(source, output, reason):
         deferred_files[file_identity(source)] = {
@@ -969,6 +992,8 @@ def run_task_result_organizer(
             previous = load_pending_changed_file_batches(config, base_dir, task_dates)
             save_pending_changed_file_batches(config, base_dir, task_dates,
                 merge_changed_file_batches(previous, [(root, [path])]))
+        if export_scan.fast:
+            export_scan.protect(path)
 
     if run_export:
         for task_date in task_dates:
@@ -980,6 +1005,7 @@ def run_task_result_organizer(
                 exported_file_callback=remember_exported_task,
                 deferred_file_callback=defer_file,
                 updated_file_callback=journal_updated_file,
+                scan=export_scan,
             )
             if result:
                 result_dirs.append(result.output_dir)
@@ -1068,7 +1094,7 @@ def run_task_result_organizer(
             if summary["deferred_file_count"]:
                 summary["message"] = "本轮没有已就绪的新成品；仍在写入或尚未稳定的文件已暂缓，下次整理重试。"
             recovery_records = pending_review_recovery_records(config)
-            if prepare_only and recovery_records:
+            if prepare_only and recovery_records and review_sheet_auto_write(config):
                 from model.TaskDeliveryBackground import snapshot_upload_plan
                 summary["upload_plan"] = snapshot_upload_plan(
                     [], {}, {}, config, summary, base_dir, task_dates, upload_work_dir, True)
@@ -1076,12 +1102,12 @@ def run_task_result_organizer(
                 return summary
             if recovery_records:
                 try:
-                    recovered = write_review_video_links(config, recovery_records)
-                    summary["review_sheet_count"] = recovered
+                    recovered = save_review_delivery_rows(config, recovery_records, summary)
                     if recovered:
-                        summary["message"] += f" 已补填审核表 {recovered} 条。"
+                        summary["message"] += (f" 已补存本地审核表 {recovered} 条。" if "review_draft_count" in summary
+                                               else f" 已补填审核表 {recovered} 条。")
                 except Exception as error:
-                    print(f"补填人工检查表格失败：{type(error).__name__}: {error}")
+                    print(f"保存审核表记录失败：{type(error).__name__}: {error}")
                     summary["review_sheet_error"] = str(error)
             return summary
         if pending_count:
@@ -1240,9 +1266,8 @@ def execute_task_result_upload(plan, context=None, *, postprocessor=None):
             if config_bool(config, "video_upload_replace_old_enabled", True) else {})
 
         def prepared_batches():
-            # Lazy consumption is deliberate: the uploader finishes this file
-            # before requesting/rendering the next. No cross-thread mutable
-            # node context, and partial upload successes remain observable.
+            # Preparation is serial: node context and staging maps never leave
+            # this thread. Only prepared file transfers enter the upload queue.
             for root, originals, prefix in routed_batches:
                 for original in originals:
                     if context is not None:
@@ -1271,6 +1296,7 @@ def execute_task_result_upload(plan, context=None, *, postprocessor=None):
                 batch_date=batch_date,
                 batch_slot=batch_slot,
                 preferred_file_ids=preferred_file_ids,
+                workers=upload_workers(config),
             )
         except BackgroundTaskCanceled:
             uploaded_records = observed_upload_records()
@@ -1394,11 +1420,9 @@ def execute_task_result_upload(plan, context=None, *, postprocessor=None):
         review_sheet_records = uploaded_records + pending_review_recovery_records(config)
         if review_sheet_records:
             try:
-                summary["review_sheet_count"] = write_review_video_links(
-                    config, review_sheet_records
-                )
+                save_review_delivery_rows(config, review_sheet_records, summary)
             except Exception as error:
-                print(f"写入人工检查表格失败：{type(error).__name__}: {error}")
+                print(f"保存审核表记录失败：{type(error).__name__}: {error}")
                 summary["review_sheet_error"] = str(error)
         summary["person_folder_links"] = print_person_folder_links(
             uploaded_records,
@@ -1410,7 +1434,8 @@ def execute_task_result_upload(plan, context=None, *, postprocessor=None):
         if plan.get("files"):
             try:
                 uploaded_records = upload_routed_changed_files_to_drive_batch(
-                    service, routed_batches, parent_folder_id, batch_date=batch_date, batch_slot=batch_slot)
+                    service, routed_batches, parent_folder_id, batch_date=batch_date, batch_slot=batch_slot,
+                    workers=upload_workers(config))
             except BackgroundTaskCanceled:
                 uploaded_records = observed_upload_records()
                 summary["cancelled_upload"] = True

@@ -9,10 +9,10 @@ import json
 import math
 from pathlib import Path
 import threading
+from model.LocalFaceDetection import detect_rgba, get_face_models as _models
 
 VERSION = 'first-face-1'
 _MEMORY, _LAYOUTS, _LOCK = OrderedDict(), OrderedDict(), threading.RLock()
-_MODELS = threading.local()
 
 
 def enabled(layer):
@@ -51,68 +51,17 @@ def _first_frame(path, ffmpeg='', cancel=None):
     return image
 
 
-def _models():
-    import cv2
-    from model.AppDataStorage import data_file
-    if not hasattr(_MODELS, 'models'):
-        models = []
-        for name in ('haarcascade_frontalface_default.xml', 'haarcascade_profileface.xml'):
-            path = Path(cv2.data.haarcascades)/name
-            # OpenCV's narrow Windows filename API cannot open a Chinese
-            # installation path. Read with Python, then parse XML in memory.
-            try:
-                storage = cv2.FileStorage(data_file(path).read_text(encoding='utf8'), cv2.FILE_STORAGE_READ | cv2.FILE_STORAGE_MEMORY)
-                try:
-                    model = cv2.CascadeClassifier(); model.read(storage.getFirstTopLevelNode())
-                finally: storage.release()
-            except (OSError, cv2.error) as error:
-                raise ValueError('无法读取本地人脸定位模型，请修复软件安装：'+name) from error
-            if model.empty(): raise ValueError('缺少本地人脸定位模型，请修复软件安装：'+name)
-            models.append(model)
-        _MODELS.models = models
-    return _MODELS.models
-
-
 def detect(image, cancel=None):
     """Prefer frontal faces; use both profile directions only as fallback."""
     from .dnx_alpha import check
     from qt_compat import QtGui
-    import cv2
     import numpy as np
     check(cancel)
     if image.isNull(): raise ValueError('人脸定位需要有效的首帧图像。')
     image = image.convertToFormat(QtGui.QImage.Format.Format_RGBA8888)
-    data = np.frombuffer(image.constBits().asstring(image.sizeInBytes()), np.uint8).reshape(
+    data = np.frombuffer(bytes(image.constBits()), np.uint8).reshape(
         image.height(), image.bytesPerLine())[:, :image.width()*4].reshape(image.height(), image.width(), 4)
-    alpha = data[:, :, 3:4].astype(np.float32)/255
-    rgb = np.rint(data[:, :, :3]*alpha+128*(1-alpha)).astype(np.uint8)
-    gray = cv2.equalizeHist(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY))
-    frontal, profile = _models()
-    options = dict(scaleFactor=1.1, minNeighbors=5, minSize=(24,24))
-    faces = [tuple(map(int, box)) for box in frontal.detectMultiScale(gray, **options)]
-    check(cancel)
-    if not faces:
-        faces = [tuple(map(int, box)) for box in profile.detectMultiScale(gray, **options)]
-        check(cancel)
-        for x,y,w,h in profile.detectMultiScale(cv2.flip(gray, 1), **options):
-            faces.append((gray.shape[1]-int(x)-int(w), int(y), int(w), int(h)))
-    check(cancel)
-    # Stable principal-face choice: largest, then nearest frame centre.
-    faces.sort(key=lambda b: (-b[2]*b[3], (b[0]+b[2]/2-image.width()/2)**2+
-                (b[1]+b[3]/2-image.height()/2)**2, b[0], b[1]))
-    unique = []
-    for item in faces:
-        x,y,w,h = item
-        duplicate = False
-        for a,b,c,d in unique:
-            overlap = max(0,min(x+w,a+c)-max(x,a))*max(0,min(y+h,b+d)-max(y,b))
-            if overlap > .4*(w*h+c*d-overlap): duplicate = True; break
-        if not duplicate: unique.append(item)
-    faces = unique
-    found = len(faces)
-    x,y,w,h = faces[0] if found else (0,0,image.width(),image.height())
-    return dict(found=found, ax=(x+w/2)/image.width(), ay=(y+h/2)/image.height(),
-                aspect=image.width()/image.height())
+    return detect_rgba(data, check=lambda: check(cancel), models=_models)
 
 
 def _valid(value):

@@ -3,10 +3,11 @@ from model.QtThreadLifecycle import connect_thread_finished, thread_is_active
 import logging
 import os
 import pathlib
-from model.BackgroundTasks import BackgroundTaskHandle, directory_tree_resource
+from model.BackgroundTasks import BackgroundTaskHandle, directory_resource, directory_tree_resource
 from model.InventoryBackground import inventory_resources, run_material_sync_job
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.OfflineMode import is_offline
 
 from app_plugins.api import MAIN_MENU, TASK_CONTEXT_MENU, PluginCommand, PluginSettingsPage
@@ -106,8 +107,12 @@ class InventorySettingsPage:
         self.sync_interval_spin.setRange(1, 1440)
         self.sync_interval_spin.setSuffix(" 分钟")
         form.addRow("检查间隔：", self.sync_interval_spin)
+        self.extract_archives = QtWidgets.QCheckBox("下载后解压到同名子目录，成功后删除原压缩包",self.widget)
+        self.extract_archives.setChecked(True)
+        self.extract_archives.setToolTip("只处理新下载的库存素材，支持 ZIP、7z 和 TAR 系列；失败或格式不支持时保留原包。")
+        form.addRow("压缩包：",self.extract_archives)
         layout.addLayout(form)
-        hint = QtWidgets.QLabel(
+        hint = WrappedHint(
             "需要持续同步时，请在素材管理中勾选“持续监视网盘”。"
             "程序会记住每个文件的版本；本地素材被移动或删除后视为已使用，"
             "不会反复下载；只有网盘文件更新或你手动强制下载时才会再次下载。\n"
@@ -133,6 +138,7 @@ class InventorySettingsPage:
         )
         sync = normalize_material_sync_settings(config)
         self.sync_interval_spin.setValue(sync["interval_minutes"])
+        self.extract_archives.setChecked(sync["auto_extract"])
 
     def normalized_hotkey(self):
         return normalize_hotkey_sequence(
@@ -152,6 +158,7 @@ class InventorySettingsPage:
         )
         sync = normalize_material_sync_settings(config)
         sync["interval_minutes"] = self.sync_interval_spin.value()
+        sync["auto_extract"] = self.extract_archives.isChecked()
         update_material_sync_config(config, sync)
 
 
@@ -215,7 +222,7 @@ class InventoryPlugin:
         context.register_command(
             PluginCommand(
                 command_id="assign_images",
-                title="分配库存图片…",
+                title="分配库存资源…",
                 callback=self.assign_images_to_tasks,
                 locations=frozenset({TASK_CONTEXT_MENU}),
                 tooltip="从素材或人物素材条目分配图片到所选任务",
@@ -223,6 +230,15 @@ class InventoryPlugin:
                 enabled=lambda rows: bool(rows),
             )
         )
+        context.register_command(PluginCommand(
+            command_id="assign_local_resources",
+            title="分配本地资源…",
+            callback=self.assign_local_resources_to_tasks,
+            locations=frozenset({TASK_CONTEXT_MENU}),
+            tooltip="拖入本地文件，按选中的任务顺序逐个复制，不读取库存",
+            order=11,
+            enabled=lambda rows: bool(rows),
+        ))
         context.register_settings_page(
             PluginSettingsPage(
                 page_id="settings",
@@ -237,7 +253,7 @@ class InventoryPlugin:
             callback=self.assign_images_smart,
             locations=frozenset({TASK_CONTEXT_MENU}),
             tooltip="按完整任务文案挑选库存图片，Gemini 看图核对，确认后才移动",
-            order=11,
+            order=12,
             enabled=lambda rows: bool(rows),
         ))
         context.register_settings_page(PluginSettingsPage(
@@ -246,8 +262,8 @@ class InventoryPlugin:
         ))
 
     def start(self):
-        self.store = InventoryStore()
         config = self.context.load_config()
+        self.store = InventoryStore(auto_extract=normalize_material_sync_settings(config)["auto_extract"])
         try:
             self.global_hotkey = normalize_hotkey_sequence(
                 config.get(
@@ -332,6 +348,8 @@ class InventoryPlugin:
             save=False,
         )
         self.material_sync_settings = normalize_material_sync_settings(config)
+        if self.store is not None:
+            self.store.auto_extract = self.material_sync_settings["auto_extract"]
         self._configure_material_sync_timer()
         self.material_tools.apply_settings(config)
         return hotkey_registered
@@ -359,7 +377,7 @@ class InventoryPlugin:
             return
         tab = QtWidgets.QWidget(dialog.tabs)
         layout = QtWidgets.QVBoxLayout(tab)
-        intro = QtWidgets.QLabel(
+        intro = WrappedHint(
             "这里是单向素材收件箱：网盘新增或更新会下载到本地；本地已移动/删除的旧版本不会自动补回。",
             tab,
         )
@@ -385,7 +403,7 @@ class InventoryPlugin:
         table.horizontalHeader().setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeToContents)
         table.horizontalHeader().setSectionResizeMode(3, QtWidgets.QHeaderView.Stretch)
         layout.addWidget(table, 1)
-        status = QtWidgets.QLabel("尚未检查", tab)
+        status = WrappedHint("尚未检查", tab)
         status.setWordWrap(True)
         layout.addWidget(status)
         dialog.tabs.addTab(tab, "网盘素材同步")
@@ -454,16 +472,18 @@ class InventoryPlugin:
             if self.material_sync_status_label is not None:
                 self.material_sync_status_label.setText("同步正在进行，请稍候。")
             return False
-        settings = normalize_material_sync_settings(self.context.load_config())
+        config = self.context.load_config()
+        settings = normalize_material_sync_settings(config)
         if not settings["folder_url"]:
             if self.material_sync_status_label is not None:
                 self.material_sync_status_label.setText("请先在程序设置 → 库存插件中配置网盘文件夹。")
             return False
         self.material_sync_settings = settings
         if callable(getattr(self.context, "submit_background_task", None)):
+            from model.TransferConcurrency import transfer_limits
             payload = {"settings": settings, "state_path": str(self.material_sync_state_store.path.resolve()),
                 "material_root": str(self.store.material_root.resolve()), "force_ids": list(force_ids or ()),
-                "adopt_existing": bool(adopt_existing)}
+                "adopt_existing": bool(adopt_existing), "download_workers": transfer_limits(config)["inventory"]}
             handle = self.context.submit_background_task(title="网盘素材持续同步", runner=run_material_sync_job, payload=payload,
                 kind="network", resources=(*inventory_resources(self.store), directory_tree_resource(settings["local_dir"]),
                     "material-sync-state:" + str(self.material_sync_state_store.path.resolve()).casefold()))
@@ -719,7 +739,7 @@ class InventoryPlugin:
 
     def open_manager(self, material_sources=None, source_label="剪贴板"):
         if self.store is None:
-            self.store = InventoryStore()
+            self.store = InventoryStore(auto_extract=self.material_sync_settings["auto_extract"])
         dialog = self.dialog
         if dialog is None:
             dialog = InventoryManagerDialog(
@@ -889,6 +909,68 @@ class InventoryPlugin:
             QtWidgets.QApplication.restoreOverrideCursor()
 
         self._report_image_assignment(result, distribution)
+
+    def assign_local_resources_to_tasks(self, rows=None):
+        from model.TaskFileDrop import run_local_resource_assignment, task_drop_directory
+        from PYUI.local_resource_assignment import LocalResourceAssignmentDialog
+
+        rows = sorted(set(self.context.selected_task_rows() if rows is None else rows))
+        if not rows:
+            return
+        targets = self.context.task_targets(rows)
+        # Don't shift the mapping if any selected task has an invalid directory.
+        if len(targets) != len(rows):
+            return
+        window = self.context.parent_widget
+        loaded = window.loaded_project_dir
+        try:
+            project = pathlib.Path(loaded).resolve(strict=True)
+            bound = []
+            for entry in targets:
+                task = entry["task"]
+                target = task_drop_directory(project, task.task_type, task.task_id)
+                if target != pathlib.Path(entry["target_dir"]):
+                    raise ValueError("任务目录已变化，请重新加载任务。")
+                bound.append({"label": entry["label"], "task_type": str(task.task_type),
+                              "task_id": str(task.task_id), "target_dir": str(target)})
+            if len({entry["target_dir"].casefold() for entry in bound}) != len(bound):
+                raise ValueError("选中的任务有重复目录，请先去掉重复的任务。")
+        except (OSError, ValueError) as error:
+            self.context.log(f"本地资源分配：{error}", logging.WARNING)
+            QtWidgets.QMessageBox.warning(window, "无法分配本地资源", "请检查任务目录或重新加载任务。")
+            return
+        dialog = LocalResourceAssignmentDialog(bound, window)
+        try:
+            while dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+                if window.loaded_project_dir != loaded:
+                    QtWidgets.QMessageBox.warning(window, "任务目录已变化", "请在重新加载后再分配。")
+                    break
+                payload = {"project_root": str(project), **dialog.assignment_payload()}
+                jobs = payload["assignments"]
+                if not jobs:
+                    break
+                try:
+                    resources = {directory_tree_resource(job["target_dir"]) for job in jobs}
+                    resources.update(directory_resource(pathlib.Path(job["source"]).parent) for job in jobs)
+                    handle = self.context.submit_background_task(
+                        title=f"分配本地资源 · {len(jobs)} 项", runner=run_local_resource_assignment,
+                        payload=payload, kind="io", resources=resources,
+                    )
+                except (OSError, ValueError, RuntimeError) as error:
+                    self.context.log(f"本地资源未能加入队列：{error}", logging.ERROR)
+                    dialog.show_feedback("未能加入后台队列，列表已保留。可重试或取消；详情见程序日志。")
+                    continue
+                handle.completed.connect(lambda result: self._local_assignment_completed(window, loaded, result))
+                break
+        finally:
+            dialog.deleteLater()
+
+    @staticmethod
+    def _local_assignment_completed(window, loaded, result):
+        window.showDesktopNotification("分配本地资源", result["summary"], critical=bool(result["failures"]))
+        tree = window.file_explorer_tree_view
+        if result["paths"] and window.loaded_project_dir == loaded and tree.isVisible():
+            tree.load_directory(loaded, validated=True)
 
     def _report_image_assignment(self, result, distribution):
         moved = result.get("moved", [])

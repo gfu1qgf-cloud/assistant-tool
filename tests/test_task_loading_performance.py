@@ -12,8 +12,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-from qt_compat import QtCore, QtWidgets
-from PyQt6 import sip
+from qt_compat import QtCore, QtGui, QtWidgets
+from qt_compat import is_qobject_deleted
 from model.OdsHelper import TaskData, ReadTaskOds2
 from model.TaskLoading import TaskLoadEngine, TaskLoadRequest, TaskLoadCancelled, TaskLoadError, TaskLoadResult
 from PYUI.task_loading import TaskLoadController
@@ -224,7 +224,7 @@ class AsyncLoadingTests(unittest.TestCase):
                 break
             self.app.processEvents()
             time.sleep(.002)
-        if not sip.isdeleted(self.host):
+        if not is_qobject_deleted(self.host):
             self.host.deleteLater()
         self.app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
         self.temp.cleanup()
@@ -251,6 +251,17 @@ class AsyncLoadingTests(unittest.TestCase):
         event = threading.Event()
         self.releases.append(event)
         return event
+
+    def test_success_reports_ui_fill_separately_from_background_time(self):
+        controller = self.controller(lambda request, **_: self.outcome(request))
+        outcome = self.outcome(TaskLoadRequest(str(self.root), '2026-10-05', str(self.root / 'config.json')))
+        with patch('PYUI.task_loading.time.perf_counter', side_effect=[10, 10.375]):
+            controller._complete(outcome)
+        line = next(line for line in self.host.logs if line.startswith('[任务加载] 完成'))
+        self.assertIn('读表 0.10s', line)
+        self.assertIn('语言 0.10s', line)
+        self.assertIn('界面填充 0.38s', line)
+        self.assertIn('后台合计 0.20s', line)
 
     def test_slow_io_does_not_block_gui_heartbeat(self):
         release = self.blocked()
@@ -431,10 +442,30 @@ class IntegrationDetailsTests(unittest.TestCase):
                 host._task_language_color_by_code = {}
                 host.detectTaskLanguage = Mock(side_effect=AssertionError('GUI language detection forbidden'))
                 host.task_list = [task(identifier=str(index)) for index in range(1517)]
-                host.refreshTaskWidget(languages=['sk'] * 1517)
+                long_chinese = '中文说明' * 40
+                host.task_list[:5] = [
+                    TaskData({'task_id': '0', 'task_name': '别用这个标题',
+                              '_raw': {'中文（对照）': '你好 <b>保留原样</b>\n第二句'}}),
+                    TaskData({'task_id': '1', 'task_name': '这个任务有中文标题'}),
+                    TaskData({'task_id': '2', 'task_audio_text': '直接展示现有中文文案'}),
+                    TaskData({'task_id': '3', 'task_name': 'Foreign title only'}),
+                    TaskData({'task_id': '4', '_raw': {'中文翻译': long_chinese}}),
+                ]
+                host.refreshTaskWidget(languages=['sk', 'sk', 'zh'] + ['sk'] * 1514)
                 host.detectTaskLanguage.assert_not_called()
                 self.assertEqual(host.task_table_widget.rowCount(), 1517)
                 self.assertEqual(host.task_table_widget.item(1516, 0).text(), '1516')
+                second_lines = ['中文：你好 <b>保留原样</b> 第二句', '中文任务名：这个任务有中文标题',
+                                '中文：直接展示现有中文文案', '中文：任务表未提供',
+                                '中文：' + long_chinese[:99] + '…']
+                doc = QtGui.QTextDocument()
+                for row, expected in enumerate(second_lines):
+                    for column in range(host.task_table_widget.columnCount()):
+                        doc.setHtml(host.task_table_widget.item(row, column).toolTip())
+                        first, second = doc.toPlainText().splitlines()
+                        self.assertTrue(first.startswith('检测语言：'), first)
+                        self.assertEqual(second, expected)
+                self.assertEqual(host.task_list[4].raw['中文翻译'], long_chinese)
                 self.assertTrue(host.task_table_widget.updatesEnabled())
                 self.assertFalse(host.task_table_widget.signalsBlocked())
                 with self.assertRaisesRegex(ValueError, '不一致'):

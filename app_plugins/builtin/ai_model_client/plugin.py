@@ -57,6 +57,11 @@ class AIModelClientPlugin:
         allowed, _message = self.can_close()
         if not allowed:
             return False
+        try:
+            from model.LocalLLMClient import unload_local_model
+            unload_local_model()
+        except Exception:
+            pass
         if self.dialog is not None:
             self.dialog.close()
         return True

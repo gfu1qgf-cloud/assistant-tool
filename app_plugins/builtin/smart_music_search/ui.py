@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtMultimedia, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.ClipboardHelper import set_internal_clipboard_text
 
 from .audio import encode_reference, media_duration, resolve_tools
@@ -127,7 +128,7 @@ class SmartMusicSearchDialog(QtWidgets.QDialog):
         self._preview_end_ms = None
         self._seek_dragging = False
         layout = QtWidgets.QVBoxLayout(self)
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             "可用文字搜索，或拖入参考音频 / 视频，按所选位置起约 10 秒的声音找相似配乐。"
             "首次建索引较慢，之后只处理新增或变化的歌曲；原文件只读。"
         )
@@ -245,7 +246,7 @@ class SmartMusicSearchDialog(QtWidgets.QDialog):
         self.table.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._context_menu)
         layout.addWidget(self.table, 1)
-        drag_hint = QtWidgets.QLabel("可选中一首或多首，直接拖到达芬奇；只引用原文件，不会移动配乐库。")
+        drag_hint = WrappedHint("可选中一首或多首，直接拖到达芬奇；只引用原文件，不会移动配乐库。")
         drag_hint.setWordWrap(True)
         layout.addWidget(drag_hint)
         seek_line = QtWidgets.QHBoxLayout()
@@ -325,7 +326,7 @@ class SmartMusicSearchDialog(QtWidgets.QDialog):
         count = self.index.count(self.encoder.model_id)
         hint = "（当前模型尚未建索引；旧索引保留）" if not count else ""
         self.status.setText(f"已索引 {count} 首{hint} | 配乐库："
-                            f"{self.settings['library_root']}")
+                            f"{self.settings['library_root'] or '未选择，请在插件设置中选择'}")
 
     def is_busy(self):
         # Retain ownership until the queued finished handler runs. Otherwise a
@@ -427,7 +428,7 @@ class SmartMusicSearchDialog(QtWidgets.QDialog):
         if self.is_busy():
             return
         root = self.settings["library_root"]
-        if not Path(root).is_dir():
+        if not root or not Path(root).is_dir():
             QtWidgets.QMessageBox.warning(self, "配乐库不可用", "请在插件设置中选择可访问的配乐库目录。")
             return
         try:
@@ -450,6 +451,9 @@ class SmartMusicSearchDialog(QtWidgets.QDialog):
 
     def search(self):
         if self.is_busy():
+            return
+        if not self.settings["library_root"]:
+            QtWidgets.QMessageBox.information(self, "未选择配乐库", "请在插件设置中手动选择配乐库目录，再建立索引和搜索。")
             return
         query = self.query.text().strip()
         moods, sounds = self._selected_tags()
@@ -505,6 +509,9 @@ class SmartMusicSearchDialog(QtWidgets.QDialog):
 
     def search_reference(self):
         if self.is_busy():
+            return
+        if not self.settings["library_root"]:
+            QtWidgets.QMessageBox.information(self, "未选择配乐库", "请在插件设置中手动选择配乐库目录，再建立索引和搜索。")
             return
         path = Path(self.reference_path.text().strip())
         if not path.is_file():

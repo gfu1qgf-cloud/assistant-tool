@@ -13,7 +13,6 @@ except ModuleNotFoundError as exc:
                         'app_plugins.builtin.antigravity_account_switcher.plugin'}:
         raise
     AntigravityAccountSwitcherPlugin = None
-from .flow_assistant import FlowAssistantPlugin
 from .cooking_assistant import CookingAssistantPlugin
 from .daily_tasks import DailyTasksPlugin
 try:
@@ -43,6 +42,9 @@ from .task_audio_subtitle import TaskAudioSubtitlePlugin
 from .task_delivery import TaskDeliveryPlugin
 from .waste_reminder import WasteReminderPlugin
 from .temporary_totp import TemporaryTotpPlugin
+from .qr_tools.plugin import QRToolsPlugin
+from .quick_workbench import QuickWorkbenchPlugin
+from .packet_video.plugin import PacketVideoPlugin
 
 __all__ = [
     "AIAgentAssistantPlugin",
@@ -54,7 +56,6 @@ __all__ = [
     "ChromeLauncherPlugin",
     "CodexAccountSwitcherPlugin",
     "AntigravityAccountSwitcherPlugin",
-    "FlowAssistantPlugin",
     "DailyTasksPlugin",
     "FacebookContactSheetPlugin",
     "DaVinciRemotePlugin",
@@ -74,4 +75,7 @@ __all__ = [
     "TaskDeliveryPlugin",
     "WasteReminderPlugin",
     "TemporaryTotpPlugin",
+    "QRToolsPlugin",
+    "QuickWorkbenchPlugin",
+    "PacketVideoPlugin",
 ]

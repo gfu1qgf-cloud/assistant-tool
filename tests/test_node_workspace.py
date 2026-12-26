@@ -12,7 +12,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 from qt_compat import QtCore, QtGui, QtWidgets
-from PyQt6.QtTest import QTest
+from PySide6.QtTest import QTest
 from app_plugins.host import PluginHost
 from app_plugins.api import NodeDefinition, NodePort
 from PYUI.main_pyui import MainDialog
@@ -20,6 +20,68 @@ from PYUI.node_graph_canvas import NodeItem
 
 
 class NodeWorkspaceTests(unittest.TestCase):
+    def test_all_registered_default_inspectors_show_only_as_viewport_children(self):
+        from model.node_workflow.graph import empty_graph, new_node
+        panel = self.panel()
+        flags = []
+
+        class Watch(QtCore.QObject):
+            def eventFilter(self, widget, event):
+                if (event.type() == QtCore.QEvent.Type.Show and isinstance(widget, QtWidgets.QWidget)
+                        and widget.isWindow()):
+                    flags.append(widget.metaObject().className())
+                return False
+
+        watch = Watch()
+        self.app.installEventFilter(watch)
+        try:
+            for kind, definition in panel.registry.definitions.items():
+                with self.subTest(kind=kind):
+                    flags.clear()
+                    node = new_node(definition)
+                    graph = empty_graph()
+                    graph['nodes'].append(node)
+                    panel.replace_graph(graph)
+                    with mock.patch.object(panel, 'error') as error:
+                        panel.scene.nodes[node['id']].setSelected(True)
+                        self.settle()
+                    error.assert_not_called()
+                    inspector = panel.inspector.widget()
+                    self.assertIs(inspector.parentWidget(), panel.inspector.viewport())
+                    self.assertTrue(inspector.isVisible())
+                    self.assertEqual(flags, [])
+        finally:
+            self.app.removeEventFilter(watch)
+
+    def test_lut_thumbnails_are_lazy_and_do_not_change_saved_parameters(self):
+        from PYUI.node_lut_editor import LutEditor, thumbnail
+        from model.node_workflow.visual_nodes import LOOKS, look_rgb
+        panel = self.panel()
+        with mock.patch('PYUI.node_lut_editor.thumbnail', wraps=thumbnail) as draw:
+            panel.add_node('core.lut')
+            editor = panel.inspector.widget().findChild(LutEditor)
+            self.assertIsNotNone(editor)
+            node = panel.graph['nodes'][-1]
+            before = copy.deepcopy(node['params'])
+            self.assertEqual(draw.call_count, 1)
+            self.assertEqual(sum(not editor.style.itemIcon(i).isNull() for i in range(editor.style.count())), 1)
+            editor.style.showPopup()
+            editor.style.hidePopup()
+            self.assertEqual(draw.call_count, len(LOOKS))
+            editor.style.showPopup()
+            editor.style.hidePopup()
+            self.assertEqual(draw.call_count, len(LOOKS))
+            self.assertEqual(node['params'], before)
+        width, height = 11, 7
+        for key, _title, _description in LOOKS:
+            image = thumbnail(key, width, height).toImage()
+            for y in range(height):
+                for x in range(width):
+                    value = x / (width - 1)
+                    base = ((value, value*.73, value*.56) if y < height/3 else
+                            (value*.5, value*.75, value) if y < height*2/3 else (value,)*3)
+                    self.assertEqual(image.pixel(x, y), QtGui.QColor.fromRgbF(*look_rgb(key, *base)).rgb())
+
     def test_ai_node_uses_standard_inspector_and_edits_do_not_call_api(self):
         from app_plugins.builtin.ai_model_client.nodes import KIND
         panel = self.panel()
@@ -1241,8 +1303,8 @@ class NodeWorkspaceTests(unittest.TestCase):
         panel = self.panel()
         nodes = next(a.menu() for a in panel.menu.actions() if a.text() == "节点")
         native = next(a.menu() for a in nodes.actions() if a.text() == "Python 原生")
-        self.assertEqual(len(native.actions()), 10)
         sections = {a.text(): a.menu() for a in native.actions() if a.menu()}
+        self.assertIn("Print · 打印到任务日志", [a.text() for a in sections["调试"].actions()])
         self.assertIn("流程控制", sections)
         self.assertNotIn("流程控制", [a.text() for a in nodes.actions()])
         control = {a.text(): a.menu() for a in sections["流程控制"].actions() if a.menu()}

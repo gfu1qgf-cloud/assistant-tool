@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch, Mock
 
 from qt_compat import QtCore, QtGui, QtWidgets
-from PyQt6.QtTest import QTest
+from PySide6.QtTest import QTest
 from app_paths import APP_ROOT
 from app_plugins.builtin.batch_text_video.custom_pools import (
     POOL_TYPES, create_pool, get_pool, add_pool_paths, normalize_pools, music_source, assign_voices)
@@ -369,7 +369,7 @@ class CustomPoolTests(unittest.TestCase):
             dialog.tabs.setCurrentWidget(dialog.resources)
             dialog.resources.setCurrentWidget(dialog.custom_pages[pool["id"]])
             with patch.object(QtWidgets.QMessageBox, "question", return_value=QtWidgets.QMessageBox.StandardButton.Yes):
-                dialog.delete_resource_pool()
+                dialog.resources.tabCloseRequested.emit(dialog.resources.indexOf(dialog.custom_pages[pool['id']]))
             saved = store.load()
             self.assertEqual(saved["resource_pools"], [])
             layer = next(layer for layer in saved["settings"]["layers"] if layer["id"] == "layer")

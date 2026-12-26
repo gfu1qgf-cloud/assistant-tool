@@ -1,7 +1,7 @@
 """Compute-only segmentation; a typed Python list contains source text only."""
 import math
 
-from app_plugins.api import NodeDefinition, NodeParameter, NodePort
+from app_plugins.api import LexExposure, NodeDefinition, NodeParameter, NodePort
 from .duration_warning import duration_check, warning_text
 from .engine import split_copy
 
@@ -70,10 +70,10 @@ def segment_node():
                  NodePort('over_limit', '整篇超时', 'boolean'),
                  NodePort('warnings', '时长提醒', 'text')),
         parameters=PARAMETERS, build=build, validate_parameters=validate_params,
-        execution='compute', category='文字处理',
+        execution='compute', category='文字处理', lex=LexExposure('text.segment'),
         keywords=('文案', '分段', '断句', 'Python', '列表', '6秒', '8秒', '10秒'),
         description='接入任务文案或文本，选择分段策略，直接输出 Python 字符串列表；'
                     '不含段号、秒数标签、代码围栏或说明。列表端口可直接接列表节点。'
-                    '复用分段助手的数字估时、完整词及短尾合并规则；只分段，不改写原文。'
+                    '优先完整句会综合全文停顿和预计时长选择断点，按相同规则处理中间段和结尾。'
                     '参数随工作流保存，不读取窗口默认参数。默认180秒整篇提醒及单段超时'
                     '经独立端口和进度显示，不弹窗、不混入正文；不会复制、保存文件或调用AI。')

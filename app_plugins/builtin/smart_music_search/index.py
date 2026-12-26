@@ -24,6 +24,8 @@ def _name_key(text):
 
 
 def discover_music(root, cancelled=lambda: False):
+    if not str(root or "").strip():
+        raise ValueError("尚未选择配乐库目录；已有索引保持不变")
     root = Path(root).expanduser().resolve()
     if not root.is_dir():
         raise FileNotFoundError(f"配乐库目录无法访问：{root}；已有索引保持不变")

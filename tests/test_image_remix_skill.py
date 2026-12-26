@@ -1,5 +1,6 @@
 import base64
 from copy import deepcopy
+import hashlib
 import importlib.util
 import io
 import json
@@ -11,6 +12,7 @@ from unittest.mock import Mock,patch
 
 from PIL import Image
 from qt_compat import QtCore,QtWidgets
+from model.AIImages import normalize_image
 from model.AppDataStorage import data_directory,data_file
 from app_plugins.builtin.image_remix.skill_rules import SKILL_ID,load_snapshot,validate_snapshot,selected_documents
 from app_plugins.builtin.image_remix.reference_inputs import planning_images,recent_reference_items
@@ -154,6 +156,42 @@ class RecentReferenceTests(unittest.TestCase):
     setUp=SkillPlanningTests.setUp
     job=SkillPlanningTests.job
     with_reference=SkillPlanningTests.with_reference
+
+    def test_legacy_reencodes_group_and_new_reuse_preserves_snapshot_bytes(self):
+        path = self.root / 'original.png'
+        image = Image.effect_noise((96, 96), 80).convert('RGB')
+        image.save(path)
+        original = self.job(references=[str(path)])
+        first = self.store.root / original['id'] / 'references' / original['references'][0]['file']
+
+        # Reproduce historical behavior where the saved JPEG was re-encoded on each reuse.
+        previous = first
+        for _ in range(2):
+            old_job = self.job(references=[str(previous)])
+            raw, suffix, mime, width, height = normalize_image(previous)
+            filename = hashlib.sha256(raw).hexdigest() + '.' + suffix
+            self.assertNotEqual(filename, previous.name)
+            previous = self.store.root / old_job['id'] / 'references' / filename
+            data_file(previous).write_bytes(raw)
+            old_job['references'] = [{'file': filename, 'mime': mime, 'width': width, 'height': height}]
+            self.store.save(old_job)
+
+        # An unrelated image with the same source name is still a distinct entry.
+        Image.new('RGB', (96, 96), 'green').save(path)
+        other = self.job(references=[str(path)])
+        rows = recent_reference_items(self.store.all(), self.store.root)
+        self.assertEqual([row['name'] for row in rows], ['original.png', 'original.png'])
+        self.assertIn(other['id'], rows[0]['path'])
+        self.assertEqual(Path(rows[1]['path']), previous)
+        previous.unlink()
+        self.assertEqual(len(recent_reference_items(self.store.all(), self.store.root)), 2)
+
+        deferred = self.store.create(spec(self.root, references=[str(first)]), 'synthetic', defer_snapshot=True)
+        self.store.prepare_snapshot(deferred)
+        self.assertEqual(deferred['references'], original['references'])
+        self.assertEqual(self.store.asset(deferred, deferred['references'][0]), first.read_bytes())
+        self.assertEqual(len(recent_reference_items(self.store.all(), self.store.root)), 2)
+
     def test_recent_snapshots_survive_original_moves_and_are_deduplicated(self):
         job=self.with_reference();self.with_reference()
         Path(job['spec']['references'][0]).unlink()

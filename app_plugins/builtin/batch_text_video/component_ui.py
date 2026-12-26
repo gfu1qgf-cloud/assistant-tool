@@ -3,6 +3,7 @@ import copy
 from pathlib import Path
 import uuid
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .components import CONTENT_FIELDS, MAX_SEQUENCE_ITEMS
 from .fonts import ensure_bundled_fonts, font_weight_status
 
@@ -81,7 +82,7 @@ class SequenceDialog(QtWidgets.QDialog):
         self.items = copy.deepcopy(layer["sequence_items"])
         self.field = CONTENT_FIELDS[layer["kind"]]
         layout = QtWidgets.QVBoxLayout(self)
-        note = QtWidgets.QLabel("每成功生成一个视频，使用下一项；用完循环。可拖动排序。\n多行文字是一条内容，不会按换行拆成多个视频。")
+        note = WrappedHint("每成功生成一个视频，使用下一项；用完循环。可拖动排序。\n多行文字是一条内容，不会按换行拆成多个视频。")
         note.setWordWrap(True)
         layout.addWidget(note)
         self.list = QtWidgets.QListWidget()
@@ -103,7 +104,7 @@ class SequenceDialog(QtWidgets.QDialog):
             add.clicked.connect(self.add_item)
             buttons.addWidget(add)
         else:
-            label = QtWidgets.QLabel("追加图片请使用组件面板中的“追加图片…”")
+            label = WrappedHint("追加图片请使用组件面板中的“追加图片…”")
             label.setWordWrap(True)
             buttons.addWidget(label)
         remove = QtWidgets.QPushButton("移除选中项")
@@ -211,7 +212,7 @@ class ContentSourceEditor(QtWidgets.QWidget):
         self.text.setMaximumHeight(145)
         self.text.textChanged.connect(self.text_changed)
         layout.addWidget(self.text)
-        self.note = QtWidgets.QLabel()
+        self.note = WrappedHint()
         self.note.setWordWrap(True)
         self.note.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Preferred)
         layout.addWidget(self.note)
@@ -297,20 +298,14 @@ class ContentSourceEditor(QtWidgets.QWidget):
         task_pool = text and layer['source'] == 'pool' and not layer.get('pool_id')
         self.copy_binding.setVisible(task_pool)
         items = layer.get("sequence_items", [])
+        self.note.setVisible(sequence)
         if sequence:
             cursor = layer["sequence_cursor"] % len(items) if items else 0
-            self.note.setText(("绑定“" + layer.get("pool_name", "图片池" if not text else "文案池") + "”，" if layer["source"] == "pool" else "")+
-                (f"共{len(items)}项；下次分配第{cursor+1}项。任务固定分配后预留，失败重试沿用；预览不占用。" if items else "没有可轮换内容，请先向资源池添加内容。"))
+            self.note.setText(f"{len(items)} 项 · 下次分配第 {cursor+1} 项" if items else "暂无轮换素材")
             self.reset.setEnabled(bool(items))
             if task_pool and layer.get('copy_binding', 'task') == 'task':
-                self.note.setText('已搭配的任务／文案按同一条记录取标题和正文，不受轮换游标、重试或重新导入影响。未搭配的纯视频才按池顺序使用。')
+                self.note.setText('已匹配的任务优先用原文案')
                 self.reset.setVisible(False)
-        elif layer["source"] == "job":
-            self.note.setText("读取每个任务自己的文案；旧的标题和正文配置保持兼容。")
-        elif layer["source"] == "voice":
-            self.note.setText("使用当前任务的人声与字幕；时间戳来源在下方设置。")
-        else:
-            self.note.setText("固定来源用于每个视频；原文件不会被修改。")
 
     def emit_change(self):
         self.show_mode()
@@ -448,10 +443,14 @@ class TextBoxProperties(QtWidgets.QWidget):
         self.controls["font"] = font
         self.font_size_form = form
         self.font_size_section = self.style_sections.sections['font']
+        self.font_presets = QtWidgets.QPushButton('高级字体预设…')
+        self.font_presets.clicked.connect(self.choose_font_preset)
+        form.addRow(self.font_presets)
         self._number(form,'font_min','最小字号',8,200,0)
         self._number(form,'font_max','最大字号',8,200,0)
         color_form = form
         self._color(color_form,"color","基准文字颜色")
+        self._gradient_controls(color_form, 'color', '文字')
         mode = Combo()
         mode.addItem("固定颜色", "fixed"); mode.addItem("同色系随机 · 每条视频一个颜色", "family")
         mode.currentIndexChanged.connect(self.update_values)
@@ -475,12 +474,7 @@ class TextBoxProperties(QtWidgets.QWidget):
         self.new_color_group.clicked.connect(lambda: self.controls["color_seed"].setValue(
             (int(self.controls["color_seed"].value())+1) % 2147483648))
         random_form.addRow(self.new_color_group)
-        note = QtWidgets.QLabel("先选择基准色，再在这个色系内有限变化；白／灰只变化明暗。\n"
-            "每条视频颜色固定，不逐帧闪色；预览、导出、重试保持一致。描边和阴影不随机。\n"
-            "正文颜色在上方选择；动态字幕的逐组换色、读词变色和高亮框也在本页设置。")
-        note.setWordWrap(True)
-        note.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
-        random_form.addRow(note)
+        self.color_samples.setToolTip('基准色决定随机范围。白色和灰色只变化明暗；每条视频的取色保持一致。')
         weight = WeightCombo()
         for value,name in ((100,"极细"),(200,"纤细"),(300,"细体"),(400,"常规"),(500,"中等"),
                             (600,"半粗"),(700,"粗体"),(800,"特粗"),(900,"极粗")):
@@ -491,7 +485,7 @@ class TextBoxProperties(QtWidgets.QWidget):
         weight.lineEdit().editingFinished.connect(self.finish_weight_edit)
         self.controls["font_weight"] = weight
         form.addRow("字体粗细",weight)
-        self.weight_status = QtWidgets.QLabel()
+        self.weight_status = WrappedHint()
         self.weight_status.setWordWrap(True)
         self.weight_status.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Preferred)
         form.addRow(self.weight_status)
@@ -536,6 +530,12 @@ class TextBoxProperties(QtWidgets.QWidget):
         self.outline_toggle.toggled.connect(self._toggle_outline)
         self.controls["outline_width"].setToolTip("0为关闭描边。像素按1080宽画布计算，导出时按实际画布缩放。")
         self._color(outline,"outline_color","描边颜色")
+        self._gradient_controls(outline, 'outline', '描边')
+        from .text_color_contrast import SETTING, THRESHOLD, MAX_THRESHOLD
+        self._check(outline, SETTING, '自动增强文字与描边对比')
+        self.controls[SETTING].setToolTip('按实际字色加深或提亮描边，必要时偏移色相，避开近黑色。随机配色默认开启。')
+        self._number(outline, THRESHOLD, '近黑阈值 %', 0, MAX_THRESHOLD, 0)
+        self.controls[THRESHOLD].setToolTip('按等效灰度亮度判断近黑。提高阈值会避开更多深色，可能更常偏移色相或提亮。默认 27%。')
         self._number(outline,"outline_opacity","描边不透明度 %",0,100,2)
         self._number(outline,'outline_blur','描边模糊半径 px',0,150,1)
         self.controls['outline_blur'].setToolTip('0为清晰描边；仅柔化描边，文字主体保持清晰。')
@@ -547,10 +547,11 @@ class TextBoxProperties(QtWidgets.QWidget):
             self._number(shadow,key,label,low,high,1)
         self.controls['shadow_blur'].setToolTip('0 = 硬边阴影；数值越大越柔和。只模糊阴影，不模糊文字和描边。按1080像素宽画布缩放。')
         self._check(background,"background_enabled","启用文本框底色", section='background')
+        from .text_background import BACKGROUND_MODES
         mode = Combo()
-        mode.addItem("整框底色（原模式）","box")
-        mode.addItem("随文字底色（字符模式）","text")
-        mode.setToolTip("字符模式按每行实际文字宽度生成底色；空行不铺底色，自动换行和对齐会同步更新。不是给每个字单独套小方块。")
+        for label, value in BACKGROUND_MODES:
+            mode.addItem(label, value)
+        mode.setToolTip('整组底框跟随文字滚动并裁切。增长整组底框在文字贴边后保留已展开的范围，直至控件结束。')
         self._background_mode_tip = mode.toolTip()
         mode.currentIndexChanged.connect(self.update_values)
         self.controls["background_mode"] = mode
@@ -572,8 +573,9 @@ class TextBoxProperties(QtWidgets.QWidget):
             self.style_sections.body.removeWidget(section)
             form.addRow(section)
         from .property_pairs import order_form_fields, pair_form_fields
-        order_form_fields(form,[font,weight,self.weight_status,flags,cases,
+        order_form_fields(form,[self.font_presets,font,weight,self.weight_status,flags,cases,
             self.controls['font_min'],self.controls['font_max'],self.controls['color'],
+            self.controls['color_gradient'],self.controls['color_gradient_end'],
             self.controls['color_mode'],self.random_color_section,self.layout_section]+
             [self.style_sections.sections[key] for key in ('outline','shadow','background')])
         self.font_size_pair=pair_form_fields(form,'字号',[
@@ -600,6 +602,29 @@ class TextBoxProperties(QtWidgets.QWidget):
         attach_button(control,lambda:self.layer,key,lambda:self._palette_changed(key))
         self.controls[key] = control
         form.addRow(label,control)
+
+    def _gradient_controls(self, form, prefix, title):
+        from .text_gradients import MODES
+        mode = Combo()
+        for label, value in MODES:
+            mode.addItem(label, value)
+        mode.currentIndexChanged.connect(self.update_values)
+        self.controls[prefix + '_gradient'] = mode
+        form.addRow(title + '渐变', mode)
+        self._color(form, prefix + '_gradient_end', '渐变终点色')
+
+    def choose_font_preset(self):
+        if not self.layer or self.layer['kind'] == 'caption':
+            return
+        from .font_presets import FontPresetDialog, preset_patch
+        dialog = FontPresetDialog(self)
+        try:
+            if dialog.exec():
+                patch = preset_patch(self.layer, dialog.selected)
+                self.set_layer({**self.layer, **patch})
+                self.changed.emit(patch)
+        finally:
+            dialog.deleteLater()
 
     def _number(self,form,key,label,low,high,decimals):
         control = Spin()
@@ -646,7 +671,22 @@ class TextBoxProperties(QtWidgets.QWidget):
         self._weight_status_key = None
 
     def _show_effect_controls(self):
+        from .text_color_contrast import SETTING, THRESHOLD, enabled as contrast_enabled
+        contrast_active = contrast_enabled(self.layer or {})
+        with QtCore.QSignalBlocker(self.controls[SETTING]):
+            self.controls[SETTING].setChecked(contrast_active)
+        self.controls[THRESHOLD].setEnabled(contrast_active)
         caption=bool(self.layer and self.layer['kind']=='caption')
+        self.font_presets.setVisible(not caption)
+        for prefix, form in (('color', self.font_size_form),
+                             ('outline', self.style_sections.sections['outline'].content.layout())):
+            mode = self.controls[prefix + '_gradient']
+            end = self.controls[prefix + '_gradient_end']
+            for field, visible in ((mode, not caption), (end, not caption and mode.currentData() != 'none')):
+                field.setVisible(visible)
+                label = form.labelForField(field)
+                if label is not None:
+                    label.setVisible(visible)
         for section in self.style_sections.sections.values():
             section.disable_content_when_off = not caption
             section.sync_enabled()
@@ -683,7 +723,8 @@ class TextBoxProperties(QtWidgets.QWidget):
             self.weight_status.setText(summary)
             self.weight_status.setToolTip(details)
             self._weight_status_key = key
-        for key in ("color","outline_color","shadow_color","background_color"):
+        for key in ("color","outline_color","shadow_color","background_color",
+                    "color_gradient_end","outline_gradient_end"):
             swatch = QtGui.QPixmap(18,18)
             swatch.fill(QtGui.QColor(self.controls[key].text()))
             self.controls[key].setIcon(QtGui.QIcon(swatch))
@@ -712,6 +753,7 @@ class TextBoxProperties(QtWidgets.QWidget):
         self.controls["background_mode"].setToolTip(self._background_mode_tip)
 
     def set_layer(self,layer):
+        from .text_color_contrast import SETTING, enabled as contrast_enabled
         self.layer = copy.deepcopy(layer)
         self.setEnabled(bool(layer and layer["kind"] in {"title","body","text","caption"}))
         if not layer or layer["kind"] not in {"title","body","text","caption"}:
@@ -720,6 +762,8 @@ class TextBoxProperties(QtWidgets.QWidget):
         normalize_color(self.layer)
         from .text_background import normalize_background
         normalize_background(self.layer)
+        from .text_gradients import normalize as normalize_gradients
+        normalize_gradients(self.layer)
         self.layer.setdefault('outline_position', 'center')
         layer = self.layer
         self.loading = True
@@ -733,7 +777,7 @@ class TextBoxProperties(QtWidgets.QWidget):
             elif isinstance(control,QtWidgets.QAbstractSpinBox):
                 control.setValue(layer[key])
             elif isinstance(control,QtWidgets.QCheckBox):
-                control.setChecked(layer[key])
+                control.setChecked(contrast_enabled(layer) if key == SETTING else layer[key])
             else:
                 control.setText(str(layer[key]))
         self.loading = False
@@ -746,8 +790,11 @@ class TextBoxProperties(QtWidgets.QWidget):
     def update_values(self):
         if self.loading or not self.layer:
             return
+        from .text_color_contrast import SETTING
         values = {}
         for key,control in self.controls.items():
+            if key == SETTING and key not in self.layer and self.sender() is not control:
+                continue  # Editing another field must not freeze the auto default.
             values[key] = control.currentFont().family() if isinstance(control,QtWidgets.QFontComboBox) else control.currentData() if isinstance(control,QtWidgets.QComboBox) else (
                 control.value() if isinstance(control,QtWidgets.QAbstractSpinBox) else control.isChecked() if isinstance(control,QtWidgets.QCheckBox) else control.text().strip())
         if values["font_weight"] is None:
@@ -755,7 +802,8 @@ class TextBoxProperties(QtWidgets.QWidget):
             return
         values["color_seed"] = int(values["color_seed"])
         if values["font_min"] > values["font_max"] or not all(QtGui.QColor(values[key]).isValid()
-                for key in ("color","outline_color","shadow_color","background_color")):
+                for key in ("color","outline_color","shadow_color","background_color",
+                            "color_gradient_end","outline_gradient_end")):
             self.setToolTip("请检查字号范围和颜色，当前无效值尚未应用。")
             return
         if self.sender() is self.controls['color_mode'] and values['color_mode']=='family':

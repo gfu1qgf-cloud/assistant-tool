@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from qt_compat import QtWidgets, QtGui, QtCore
+from qt_test_support import mock_menu_exec
 from model.BackgroundTasks import TaskRunContext
 from model.node_workflow.contracts import ColorValue, ResourceRef
 from model.node_workflow.graph import validate, evaluate_graph, new_node
@@ -353,7 +354,8 @@ class ComponentNodeTests(unittest.TestCase):
         fixtures=[next(v for v in componentize_layers(None,self.state['settings']) if v['kind']=='title'),
             dict(id='visual',kind='image',name='叠加',source='file',source_file=str(image),path=str(image),
                 x=52,y=44,width=80,height=70,opacity=65,enabled=True),
-            dict(new_caption(),caption_timing='task',font_min=20,font_max=30)]
+            dict(new_caption(),caption_timing='task',font_min=20,font_max=30),
+            dict(new_caption(),caption_timing='task',font_min=20,font_max=30,layer_rotation=25)]
         for layer in fixtures:
             _,effect,converted=self.conversion(layer)
             converted['settings'].update(music_enabled=False,use_voice=layer['kind']=='caption',darkness=0,ffmpeg_path=FFMPEG,
@@ -422,7 +424,7 @@ class ComponentNodeUiTests(ComponentNodeTests):
                 actions=menu.actions(); found.extend(a.text() for a in actions)
                 self.assertTrue(actions[0].isEnabled())
             rect=dialog.layer_panel.list.visualItemRect(dialog.layer_panel.list.currentItem())
-            with patch.object(QtWidgets.QMenu,'exec',menu_exec):
+            with mock_menu_exec(menu_exec):
                 dialog.layer_panel._component_menu(rect.center())
             self.assertIn('转换为节点效果…',found)
 

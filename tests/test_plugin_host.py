@@ -452,18 +452,18 @@ class PluginHostTests(unittest.TestCase):
             ["first.quick_actions", "second.quick_actions"],
         )
 
-    def test_chrome_flow_merge_preserves_the_old_main_card_position_without_duplicates(self):
+    def test_chrome_restored_preserves_the_old_main_card_position_without_duplicates(self):
         class Card:
             def __init__(self, plugin_id): self.plugin_id=plugin_id
             def register(self, context):
                 context.register_main_widget(PluginMainWidget('quick_actions',QtWidgets.QWidget))
         self.main.config[PLUGIN_MAIN_WIDGET_ORDER_CONFIG_KEY]=[
             'other.quick_actions','chrome_launcher.quick_actions','flow_assistant.quick_actions',{}]
-        self.host.install(Card('flow_assistant'));self.host.install(Card('other'))
+        self.host.install(Card('chrome_launcher'));self.host.install(Card('other'))
         self.host.attach_main_widget_area(QtWidgets.QFrame(self.main))
-        self.assertEqual(self.host.main_widget_order(),['other.quick_actions','flow_assistant.quick_actions'])
+        self.assertEqual(self.host.main_widget_order(),['other.quick_actions','chrome_launcher.quick_actions'])
         config={};self.host.update_runtime_config(config)
-        self.assertEqual(config[PLUGIN_MAIN_WIDGET_ORDER_CONFIG_KEY],['other.quick_actions','flow_assistant.quick_actions'])
+        self.assertEqual(config[PLUGIN_MAIN_WIDGET_ORDER_CONFIG_KEY],['other.quick_actions','chrome_launcher.quick_actions'])
 
     def test_rejects_plugins_requiring_newer_api(self):
         plugin = DemoPlugin()
@@ -482,7 +482,7 @@ class PluginHostTests(unittest.TestCase):
         self.host.create_settings_pages(dialog, tabs)
 
         self.assertEqual(plugin_menu.actions()[2].text(), "库存与素材管理器")
-        self.assertEqual(task_actions[0].text(), "分配库存图片…")
+        self.assertEqual([action.text() for action in task_actions[:2]], ["分配库存资源…", "分配本地资源…"])
         self.assertIn("分配图片智能版…", [action.text() for action in task_actions])
         self.assertEqual(tabs.tabText(0), "库存插件")
         self.assertIn("图片智能分配", [tabs.tabText(i) for i in range(tabs.count())])

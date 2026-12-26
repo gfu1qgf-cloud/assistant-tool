@@ -4,6 +4,7 @@ import copy
 from pathlib import Path
 import subprocess
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .visual_animation import DEFAULTS as ANIMATION_DEFAULTS, SHOW_DEFAULTS, normalize_animation, show_window
 from .chroma_matte import DEFAULTS as MATTE_DEFAULTS, KEY_COLORS, levels, remap, key_filters, MatteLevels, softness_width
 from .chroma_key import (DEFAULTS as KEY_DEFAULTS, normalize_key, key_color, despill_type,
@@ -14,7 +15,7 @@ VISUAL_SUFFIXES = ANIMATED_SUFFIXES | {".png", ".jpg", ".jpeg", ".jfif", ".webp"
 VISUAL_FILTER = "图片 / 视频 / GIF (" + " ".join("*" + item for item in sorted(VISUAL_SUFFIXES)) + ")"
 DEFAULTS = {"blend_mode": "normal", "key_mode": "none", "key_similarity": .15,
             "key_softness": .08, "key_despill": False, "media_loop": True, "use_saved_matte": True,
-            "media_audio_enabled": False, "media_audio_volume": 100., "media_loop_transition": "none", "media_loop_fade": .3, "media_loop_regions": [], "matting_enabled": True,
+            "media_audio_enabled": False, "media_audio_volume": 100., "media_loop_transition": "none", "media_loop_fade": .3, "media_loop_regions": [], "matting_enabled": False,
             "position_reference": "canvas", "media_crop_alpha": False, "media_crop_alpha_threshold": 1, "media_crop_alpha_padding": 2,
             **MATTE_DEFAULTS, **ANIMATION_DEFAULTS, **KEY_DEFAULTS, **SHOW_DEFAULTS}
 
@@ -24,6 +25,10 @@ def is_animated(path):
 def normalize_visual(layer):
     from .size_modes import normalize as normalize_size
     normalize_size(layer)
+    # New visual layers default to matting disabled; legacy layers that explicitly
+    # configured inline color/AI keying before matting_enabled existed stay enabled.
+    if 'matting_enabled' not in layer:
+        layer['matting_enabled'] = bool(layer.get('key_mode', 'none') != 'none' or layer.get('key_method') == 'ai')
     # Legacy inline key settings without an explicit ownership flag keep using
     # their inline configuration. An explicit saved-result choice is exclusive.
     if 'use_saved_matte' not in layer:
@@ -118,7 +123,7 @@ def keyed_image(image, layer):
     # poster only; continuous preview/final use FFmpeg, not Python frame loops.
     import numpy as np
     rgba = image.convertToFormat(QtGui.QImage.Format.Format_RGBA8888)
-    data = np.frombuffer(rgba.constBits().asstring(rgba.sizeInBytes()), dtype=np.uint8).reshape(
+    data = np.frombuffer(bytes(rgba.constBits()), dtype=np.uint8).reshape(
         rgba.height(), rgba.bytesPerLine())[:, :rgba.width()*4].reshape(rgba.height(), rgba.width(), 4).copy()
     key = np.array(key_color(layer), dtype=np.float32)
     if layer.get("key_cleanup", False):
@@ -146,7 +151,7 @@ def keyed_image(image, layer):
             mask = read_image(mask_path, rgba.size()).scaled(rgba.size(),
                 QtCore.Qt.AspectRatioMode.IgnoreAspectRatio, QtCore.Qt.TransformationMode.SmoothTransformation)
             mask = mask.convertToFormat(QtGui.QImage.Format.Format_RGBA8888)
-            trimap = np.frombuffer(mask.constBits().asstring(mask.sizeInBytes()), dtype=np.uint8).reshape(
+            trimap = np.frombuffer(bytes(mask.constBits()), dtype=np.uint8).reshape(
                 mask.height(), mask.bytesPerLine())[:, :mask.width()*4].reshape(mask.height(), mask.width(), 4)
         alpha, protection = enhanced_alpha(alpha, layer, trimap)
     else:
@@ -188,7 +193,8 @@ def preview_planes(title, body, width, height, settings, cache):
         elif kind == "visual":
             single = dict(value, blend_mode="normal")
             result.append((value["blend_mode"], compose_layers({}, [single], width, height, 0, cache,
-                editor_timing=settings.get('_editor_timing'))))
+                editor_timing=settings.get('_editor_timing'),
+                scroll_offsets={value['id']: value.get('_scroll_follow_preview_y', 0.)})))
         else:
             selected = [value] + [dict(default, enabled=False) for default in DEFAULT_LAYERS]
             image, _ = render_preview_overlay(title, body, width, height,
@@ -196,7 +202,8 @@ def preview_planes(title, body, width, height, settings, cache):
             result.append(("normal", image))
     return result
 
-def add_plane(args, filters, layer, input_index, background, label, width, height, duration, fps, *, timing=None, ffmpeg='', cancel=None, audio_specs=None):
+def add_plane(args, filters, layer, input_index, background, label, width, height, duration, fps, *, timing=None, ffmpeg='',
+              cancel=None, audio_specs=None, follow=''):
     """Alpha-correct normal/add/screen, with transparent clipping at canvas edges."""
     from .matting_switch import original
     layer = original(layer)
@@ -247,6 +254,12 @@ def add_plane(args, filters, layer, input_index, background, label, width, heigh
     from .face_anchor import for_layer as face_for_layer
     face = face_for_layer(layer, alpha_box=alpha_box, ffmpeg=ffmpeg, cancel=cancel)
     raw_anchor = (face["ax"], face["ay"]) if face else (.5, .5)
+    from .layer_transform import angle, angle_bounds, native_rotate
+    degrees = angle(layer)
+    if degrees:
+        turned_width, turned_height = angle_bounds(box_w, box_h, degrees, *raw_anchor)
+        if turned_width*turned_height > 64_000_000 or max(turned_width, turned_height) > 16384:
+            raise ValueError('旋转后的视觉图层过大，请减小控件宽度或高度。')
     loop_box = (box_w, box_h) if alpha_box is None else (
         math.ceil(box_w*alpha_box['width']/alpha_box['w']), math.ceil(box_h*alpha_box['height']/alpha_box['h']))
     loop_source = LoopInput(layer, local_duration, fps, executable, loop_box) if candidate else None
@@ -300,6 +313,16 @@ def add_plane(args, filters, layer, input_index, background, label, width, heigh
     if alpha_box or is_full(layer): effect += ['format=gbrap', 'premultiply=inplace=1']
     effect += native_scale(layer,box_w,box_h)
     if alpha_box or is_full(layer): effect += ['unpremultiply=inplace=1', 'format=rgba']
+    if degrees:
+        if raw_anchor != (.5, .5):
+            # Centre the selected face point on a transparent surface before
+            # rotating, so pan and zoom still use the requested face pivot.
+            ax, ay = raw_anchor
+            effect += ['format=rgba',
+                       f"pad=w='ceil(2*iw*{max(ax, 1-ax):.12f})':h='ceil(2*ih*{max(ay, 1-ay):.12f})':"
+                       f"x='ow/2-iw*{ax:.12f}':y='oh/2-ih*{ay:.12f}':color=black@0"]
+            raw_anchor = (.5, .5)
+        effect.append(native_rotate(degrees))
     if static_source:
         # Cache one fully keyed, despilled, scaled RGBA frame inside FFmpeg.
         # Rebuild the clock before animated scaling, movement and fades. No PNG
@@ -320,21 +343,29 @@ def add_plane(args, filters, layer, input_index, background, label, width, heigh
             if alpha_box or is_full(layer): effect += ['unpremultiply=inplace=1', 'format=rgba']
     effect += [f"trim=duration={local_duration:.9f}", "setsar=1"]
     filters.append(f"[{input_label}]" + ",".join(effect) + f"[{label}_source]")
+    hold_end = bool(layer["media_loop"] or not is_animated(path))
+    eof_opt = "eof_action=repeat:repeatlast=1" if hold_end else "eof_action=pass:repeatlast=0"
     if timing:
         from .overlay_timing import add_timed_plane
         plane = add_timed_plane(filters, label+'_source', label + "_timed", width, height, duration, fps, timing,
                                 center=(width*layer['x']/100, height*layer['y']/100),
-                                raw_object=True, vertical_movement=f'{box_h}*({movement})', raw_anchor=raw_anchor)
+                                raw_object=True, vertical_movement=f'{box_h}*({movement})', raw_anchor=raw_anchor,
+                                follow=follow, hold_end=hold_end)
     else:
         filters.append(f"color=c=black@0:s={width}x{height}:r={float(fps):.9f}:d={local_duration:.9f},format=rgba[{label}_canvas]")
         xx = f"{width*layer['x']/100:.4f}-overlay_w/2" if face is None else f"{width*layer['x']/100:.9f}-{raw_anchor[0]:.9f}*overlay_w"
         yy = f"{height*layer['y']/100:.4f}-overlay_h/2" if face is None else f"{height*layer['y']/100:.9f}-{raw_anchor[1]:.9f}*overlay_h"
+        if follow:
+            yy += f'+({follow})'
         filters.append(f"[{label}_canvas][{label}_source]overlay=x='{xx}':"
             f"y='{yy}+{box_h}*({movement})':eval=frame:"
-            f"format=auto:eof_action=pass:repeatlast=0[{label}_plane]")
+            f"format=auto:{eof_opt}[{label}_plane]")
         plane = label + "_plane"
     if layer["blend_mode"] == "normal":
-        filters.append(f"[{background}][{plane}]overlay=0:0:format=auto:eof_action=pass[{label}]")
+        plane_eof = ("eof_action=repeat:repeatlast=1"
+                     if hold_end and (not timing or timing.end >= duration - 1e-6)
+                     else "eof_action=pass")
+        filters.append(f"[{background}][{plane}]overlay=0:0:format=auto:{plane_eof}[{label}]")
     else:
         mode = "addition" if layer["blend_mode"] == "add" else "screen"
         filters += [f"[{background}]split=2[{label}_base][{label}_original]",
@@ -375,7 +406,7 @@ class VisualProperties(QtWidgets.QWidget):
         master.setToolTip('总开关。取消后不运行任何颜色或AI抠像、不套用工作台结果，也不去溢色／补洞／收边；直接保留原素材自带透明通道。原参数保留，重新勾选恢复。')
         master.toggled.connect(self.edit)
         self.controls['matting_enabled'] = master; form.addRow(master)
-        self.matting_status = QtWidgets.QLabel(); self.matting_status.setWordWrap(True)
+        self.matting_status = WrappedHint(); self.matting_status.setWordWrap(True)
         self.matting_status.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         form.addRow(self.matting_status)
         self.matting_button = QtWidgets.QPushButton('AI抠像工作台…')
@@ -385,7 +416,7 @@ class VisualProperties(QtWidgets.QWidget):
         saved = QtWidgets.QCheckBox('使用工作台已保存的抠像结果／参数')
         saved.setToolTip('勾选后完全使用每个素材在工作台保存的参数，下面的抠像选项停用。没有保存结果的素材保留原样；取消勾选后才使用下面的统一抠像配置。')
         saved.toggled.connect(self.edit); self.controls['use_saved_matte'] = saved; form.addRow(saved)
-        self.saved_matte_note = QtWidgets.QLabel(); self.saved_matte_note.setWordWrap(True)
+        self.saved_matte_note = WrappedHint(); self.saved_matte_note.setWordWrap(True)
         self.saved_matte_note.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         form.addRow(self.saved_matte_note)
         for key, label, choices in (("blend_mode", "叠加模式", (("普通", "normal"), ("添加", "add"), ("滤色", "screen"))),
@@ -422,12 +453,7 @@ class VisualProperties(QtWidgets.QWidget):
         self.controls.update(self.matte_levels.controls)
         self.matte_levels.changed.connect(self.edit)
         form.addRow("抠像遮罩透明度修正", self.matte_levels)
-        note = QtWidgets.QLabel("前景发虚：把右端向左拉；背景残留：把左端向右拉。中间保持平滑过渡。\n"
-            "黑幕会连同前景里的黑色一起扣除，请降低颜色容差；光效／火花也可选滤色（会变亮，不是扣像）。\n"
-            "这些阈值只修正扣像，图层自身不透明度仍独立控制；0 → 100保持原效果。")
-        note.setWordWrap(True)
-        note.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
-        form.addRow(note)
+        self.matte_levels.setToolTip('前景发虚时将右端向左拉；背景残留时将左端向右拉。0 → 100 保持原遮罩。')
         cleanup = QtWidgets.QCheckBox("去碎块（清除悬空小块）")
         cleanup.toggled.connect(self.edit)
         self.controls["key_cleanup"] = cleanup
@@ -483,7 +509,7 @@ class VisualProperties(QtWidgets.QWidget):
         self.loop_region_button.setAutoDefault(False)
         self.loop_region_button.clicked.connect(self._edit_loop_region)
         self.basic_form.addRow(self.loop_region_button)
-        self.loop_region_note = QtWidgets.QLabel()
+        self.loop_region_note = WrappedHint()
         self.loop_region_note.setWordWrap(True)
         self.loop_region_note.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         self.basic_form.addRow(self.loop_region_note)
@@ -565,12 +591,7 @@ class VisualProperties(QtWidgets.QWidget):
         from .property_pairs import pair_form_fields
         pair_form_fields(animation,'动画时间',[
             ('start','延迟',self.controls['animation_start_delay']),('end','提前结束',self.controls['animation_end_early'])])
-        note = QtWidgets.QLabel("律动：短促放大后恢复，循环重复；呼吸：平滑放大缩小。\n"
-            "推近／拉远可单独设置用时；0跟随最终成品时长。动态画面可拖动动画快览或播放预览。\n"
-            "拖动动画快览查看缩放位置。放大可能超出元素框，画布之外会裁切；同样适用于图片池、GIF和视频。")
-        note.setWordWrap(True)
-        note.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
-        animation.addRow(note)
+        mode.setToolTip('律动：短促放大后恢复。呼吸：平滑放大缩小。可拖动预览时间轴检查。')
         self._update_motion_controls()
         self._update_key_controls()
 

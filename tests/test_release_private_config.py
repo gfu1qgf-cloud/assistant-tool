@@ -27,7 +27,8 @@ class PrivateConfigReleaseTests(unittest.TestCase):
                 guard['validate_release_archive'](self.archive(name))
 
     def test_volume_bindings_are_not_part_of_new_user_distribution(self):
-        for name in ('storage_bootstrap.json', '_internal/storage_bootstrap.json'):
+        for name in ('storage_bootstrap.json', '_internal/storage_bootstrap.json',
+                     'storage_profiles.json', '_internal/storage_profiles.json', '.storage_profiles.lock'):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 guard['validate_release_archive'](self.archive(name))
 

@@ -204,6 +204,21 @@ class TaskBadgeUiTests(unittest.TestCase):
         self.assertEqual(item.toolTip(), '原语言提示')
         controller = self.host.task_badge_controller()
         self.assertEqual(controller.badges(self.context.task_badge_keys([0])[0])[0].text, '新成品 · 3')
+
+    def test_hover_keeps_chinese_text_and_badge_detail_in_order(self):
+        from PYUI.task_language_tooltip import TASK_HOVER_TEXT_ROLE, tooltip_html
+        table = self.window.task_table_widget
+        item = table.item(0, 0)
+        base = '检测语言：斯洛伐克语 (sk)\n中文：这是 <b>原文</b>'
+        item.setData(TASK_HOVER_TEXT_ROLE, base)
+        item.setToolTip(tooltip_html((base,)))
+        self.publish()
+        delegate = self.host.task_badge_controller().delegate
+        with patch.object(QtWidgets.QToolTip, 'showText') as show:
+            self.assertTrue(delegate.helpEvent(Mock(), table, None, table.indexFromItem(item)))
+        doc = QtGui.QTextDocument()
+        doc.setHtml(show.call_args.args[1])
+        self.assertEqual(doc.toPlainText().splitlines(), [*base.splitlines(), '3个视频可用'])
     def test_filter_has_empty_safe_exit_and_preserves_pre_hidden_rows(self):
         table = self.window.task_table_widget; table.setRowHidden(1, True); self.publish()
         self.assertTrue(table.isRowHidden(1))

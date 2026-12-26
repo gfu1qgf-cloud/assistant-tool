@@ -1,5 +1,6 @@
 """An embedded render queue: global plans above the current project's jobs."""
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .property_sections import PropertySection
 from .row_progress import install_row_progress, set_row_progress
 from .render_progress import summary
@@ -18,14 +19,16 @@ class GlobalRenderQueuePanel(QtWidgets.QWidget):
         self.pending_removals = set()
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(5, 5, 5, 5)
-        settings_scroll = QtWidgets.QScrollArea()
-        settings_scroll.setWidgetResizable(True)
-        settings_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        settings_scroll.setWidget(settings_widget)
-        settings_scroll.setMaximumHeight(270)
-        self.settings_section = PropertySection('渲染选项', settings_scroll, expanded=False)
-        self.settings_section.toggle.setToolTip('展开设置并发上限（1–64路）、编码质量、同名文件覆盖及FFmpeg。')
-        layout.addWidget(self.settings_section)
+        self.tabs = QtWidgets.QTabWidget()
+        self.tabs.setDocumentMode(True)
+        layout.addWidget(self.tabs)
+        self.queue_page = QtWidgets.QWidget()
+        self.tabs.addTab(self.queue_page, '队列')
+        from .settings_tabs import scroll_page
+        self.settings_page = scroll_page(settings_widget)
+        self.tabs.addTab(self.settings_page, '设置')
+        layout = QtWidgets.QVBoxLayout(self.queue_page)
+        layout.setContentsMargins(0, 4, 0, 0)
         global_widget = QtWidgets.QWidget()
         global_layout = QtWidgets.QVBoxLayout(global_widget)
         global_layout.setContentsMargins(0, 0, 0, 0)
@@ -48,9 +51,9 @@ class GlobalRenderQueuePanel(QtWidgets.QWidget):
         self.delete_action.setShortcutContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.delete_action.triggered.connect(self.delete_selected)
         self.table.addAction(self.delete_action)
-        install_row_progress(self.table)
+        install_row_progress(self.table, status_column=1)
         global_layout.addWidget(self.table)
-        self.empty_label = QtWidgets.QLabel('没有勾选的视频。请在下方生成列表勾选，计划会自动刷新。')
+        self.empty_label = WrappedHint('没有勾选的视频。请在下方生成列表勾选，计划会自动刷新。')
         self.empty_label.setWordWrap(True)
         global_layout.addWidget(self.empty_label)
         row = QtWidgets.QHBoxLayout()
@@ -75,7 +78,7 @@ class GlobalRenderQueuePanel(QtWidgets.QWidget):
         row.addWidget(refresh)
         global_layout.addLayout(row)
         self.global_section = PropertySection('按项目管理计划', global_widget, expanded=False)
-        self.current_label = QtWidgets.QLabel()
+        self.current_label = WrappedHint()
         self.current_label.setWordWrap(True)
         from .render_timing_ui import RenderTimingPanel
         self.timing = RenderTimingPanel(owner, self)
@@ -91,10 +94,12 @@ class GlobalRenderQueuePanel(QtWidgets.QWidget):
         editing.addWidget(self.tools); editing.addWidget(owner.jobs, 1); editing.addWidget(self.tools.detail)
         self.editor_section = PropertySection('当前项目任务编辑', editor, expanded=False)
         layout.addWidget(self.editor_section)
-        self.refresh()
+        self.refresh(state=owner.state)
 
-    def refresh(self):
-        state = self.owner.store.load()
+    def refresh(self, _checked=False, *, state=None):
+        from .project_database import queue_data
+        if state is None:
+            state = self.owner.store.load()
         plans = state.get('render_plans', [])
         self.plans = {plan['id']: plan for plan in plans}
         selected_id = self.selected_id()
@@ -106,8 +111,9 @@ class GlobalRenderQueuePanel(QtWidgets.QWidget):
         self.table.setFixedHeight(self.table.horizontalHeader().height() + min(5, max(1, len(plans)))*28 + 3)
         for row, plan in enumerate(plans):
             profile = next((p for p in state['profiles'] if p['id'] == plan['profile_id']), None)
-            data = state if state['active_profile'] == plan['profile_id'] else (profile or {}).get('data') or {}
-            completed = sum(job['status'] == '已完成' for job in data.get('jobs', []) if job['id'] in plan['ids'])
+            data = state if state['active_profile'] == plan['profile_id'] else queue_data(profile or {})
+            selected = set(plan['ids'])
+            completed = sum(job['status'] == '已完成' for job in data.get('jobs', []) if job['id'] in selected)
             percent = 100 * completed / max(1, len(plan['ids']))
             status = plan['status']
             handle = self.owner._host_plans.get(plan['profile_id'])
@@ -146,9 +152,10 @@ class GlobalRenderQueuePanel(QtWidgets.QWidget):
 
     def refresh_settings_summary(self):
         controls = self.owner.controls
-        encoder = {'cpu': 'CPU', 'nvenc': 'NVIDIA', 'qsv': 'Intel', 'auto': '自动'}.get(controls['video_encoder'].currentData(), '')
+        encoder = {'cpu': 'CPU', 'nvenc': 'NVIDIA', 'qsv': 'Intel', 'auto': '自动', 'hybrid': '双显卡混合'}.get(controls['video_encoder'].currentData(), '')
         quality = {'high': '高画质', 'medium': '均衡', 'low': '小体积'}.get(controls['export_quality'].currentData(), '')
-        self.settings_section.toggle.setText(f"渲染选项 · 上限{controls['export_workers'].value()}路 · {encoder} · {quality}")
+        index = self.tabs.indexOf(self.settings_page)
+        self.tabs.setTabToolTip(index, f"全局上限 {controls['export_workers'].value()} 路 · {encoder} · {quality}")
 
     def update_delete_enabled(self, *_):
         enabled = bool(self.selected_id()) and self.selected_id() not in self.pending_removals
@@ -232,12 +239,10 @@ class GlobalRenderQueuePanel(QtWidgets.QWidget):
             waiting = sum(stages.get(key, '排队中') == '排队中' for key in values)
             active = len(values) - completed - failed - waiting
             text = (f"已保存 {completed}/{len(values)} · 处理中 {active} · 排队 {waiting}"
-                    + (f" · 需处理 {failed}" if failed else '')
-                    + '\n渲染中可滚动查看全部任务；勾选与任务内容暂时锁定。')
+                    + (f" · 需处理 {failed}" if failed else ''))
         else:
             from .render_selection import identifiers
-            text = (f"{len(self.owner.state['jobs'])} 条视频 · 已勾选 {len(identifiers(self.owner.state))} 条"
-                    '\n勾选才渲染；取消勾选不删除任务或成品。')
+            text = f"{len(self.owner.state['jobs'])} 条视频 · 已勾选 {len(identifiers(self.owner.state))} 条"
         self.current_label.setText(f"当前项目：{profile['name']} · {text}")
 
     def selected_id(self):

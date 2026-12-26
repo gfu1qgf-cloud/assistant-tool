@@ -30,7 +30,10 @@ PRESETS = {
 
 
 from .caption_modern_presets import PRESETS as MODERN_PRESETS
+from .caption_heygen_presets import PRESETS as HEYGEN_PRESETS
+
 PRESETS.update(MODERN_PRESETS)
+PRESETS.update(HEYGEN_PRESETS)
 
 
 def pop_curve(progress, peak=1.28):

@@ -1,6 +1,7 @@
 """Refreshable, main-thread preview presentation; no worker ownership."""
 import base64
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 
 class PreviewImage(QtWidgets.QLabel):
@@ -45,7 +46,7 @@ class NodePreviewDialog(QtWidgets.QDialog):
         screen = self.screen().availableGeometry()
         self.resize(min(1100, screen.width() - 60), min(900 if result.get('png') else 550, screen.height() - 80))
         layout = QtWidgets.QVBoxLayout(self)
-        self.heading = QtWidgets.QLabel()
+        self.heading = WrappedHint()
         self.heading.setWordWrap(True)
         layout.addWidget(self.heading)
         toolbar = QtWidgets.QHBoxLayout()
@@ -70,7 +71,7 @@ class NodePreviewDialog(QtWidgets.QDialog):
         toolbar.addWidget(self.zoom)
         toolbar.addStretch()
         layout.addLayout(toolbar)
-        self.status = QtWidgets.QLabel('')
+        self.status = WrappedHint('')
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)

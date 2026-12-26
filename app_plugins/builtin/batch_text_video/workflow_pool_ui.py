@@ -1,5 +1,6 @@
 """Choose a pool from the runtime project; no project file/config binding."""
 from qt_compat import QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .workflow_pools import pool_records
 from .project_runtime import project_runtime
 
@@ -13,13 +14,13 @@ class PoolNodeEditor(QtWidgets.QWidget):
         root = QtWidgets.QFormLayout(self)
         root.setContentsMargins(0,0,0,0)
         root.setRowWrapPolicy(root.RowWrapPolicy.WrapLongRows)
-        self.origin = QtWidgets.QLabel('来源由本次运行传入')
+        self.origin = WrappedHint('来源由本次运行传入')
         self.origin.setWordWrap(True); root.addRow('运行项目',self.origin)
         self.pools = QtWidgets.QComboBox(); root.addRow('资源池',self.pools)
-        self.info = QtWidgets.QLabel(); self.info.setWordWrap(True); root.addRow(self.info)
+        self.info = WrappedHint(); self.info.setWordWrap(True); root.addRow(self.info)
         refresh = QtWidgets.QPushButton('刷新当前项目的资源池')
         refresh.clicked.connect(self.refresh); root.addRow(refresh)
-        note = QtWidgets.QLabel('节点只保存资源池选择，不保存项目路径或配置编号。另存项目后自动使用本次运行的项目；预览不推进资源池。')
+        note = WrappedHint('节点只保存资源池选择，不保存项目路径或配置编号。另存项目后自动使用本次运行的项目；预览不推进资源池。')
         note.setWordWrap(True); root.addRow(note)
         self.pools.currentIndexChanged.connect(self.pool_changed)
         self.refresh()

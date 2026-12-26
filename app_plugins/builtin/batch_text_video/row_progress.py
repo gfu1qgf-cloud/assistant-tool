@@ -7,6 +7,10 @@ PROGRESS_ROLE = int(QtCore.Qt.ItemDataRole.UserRole) + 41
 
 
 class RowProgressDelegate(QtWidgets.QStyledItemDelegate):
+    def __init__(self, table, status_column=None):
+        super().__init__(table)
+        self.status_column = status_column
+
     def paint(self, painter, option, index):
         value = index.siblingAtColumn(0).data(PROGRESS_ROLE)
         view = self.parent()
@@ -16,8 +20,11 @@ class RowProgressDelegate(QtWidgets.QStyledItemDelegate):
         base = item.palette.color(QtGui.QPalette.ColorRole.Base)
         accent = item.palette.color(QtGui.QPalette.ColorRole.Highlight)
         fill = QtGui.QColor('#dcecf8' if value is None or value < 100 else '#e0f1e7')
-        if base.lightnessF() < .5:
-            fill = QtGui.QColor('#294657' if value is None or value < 100 else '#294c40')
+        dark = base.lightnessF() < .5
+        if dark:
+            fill = QtGui.QColor('#26394f' if value is None or value < 100 else '#244137')
+        elif item.features & QtWidgets.QStyleOptionViewItem.ViewItemFeature.Alternate:
+            base = QtGui.QColor('#f7f9fc')
         painter.save()
         painter.fillRect(option.rect, base)
         progress = QtCore.QRect(0, option.rect.top(),
@@ -38,16 +45,24 @@ class RowProgressDelegate(QtWidgets.QStyledItemDelegate):
             style.drawPrimitive(QtWidgets.QStyle.PrimitiveElement.PE_IndicatorItemViewItemCheck,check,painter,view)
             text_rect.setLeft(check.rect.right()+5)
         painter.setFont(item.font)
-        painter.setPen(item.palette.color(QtGui.QPalette.ColorRole.Text))
+        foreground = item.palette.color(QtGui.QPalette.ColorRole.Text)
+        if index.column() == self.status_column:
+            if item.text.startswith(('需', '失败', '匹配失败')):
+                foreground = QtGui.QColor('#ffaaa9' if dark else '#9e242c')
+            elif item.text.startswith(('已完成', '已结束')):
+                foreground = QtGui.QColor('#9ae0bb' if dark else '#226044')
+            elif value is not None and 0 < value < 100:
+                foreground = QtGui.QColor('#b2d5ff' if dark else '#214b8f')
+        painter.setPen(foreground)
         text = item.fontMetrics.elidedText(item.text, QtCore.Qt.TextElideMode.ElideRight, text_rect.width())
         painter.drawText(text_rect, item.displayAlignment | QtCore.Qt.AlignmentFlag.AlignVCenter, text)
         painter.restore()
 
 
-def install_row_progress(table):
-    table.setItemDelegate(RowProgressDelegate(table))
+def install_row_progress(table, *, status_column=None):
+    table.setItemDelegate(RowProgressDelegate(table, status_column))
     table.verticalHeader().setDefaultSectionSize(28)
-    table.setAlternatingRowColors(False)
+    table.setAlternatingRowColors(True)
 
 
 def set_row_progress(table, row, percent, *, column=2):

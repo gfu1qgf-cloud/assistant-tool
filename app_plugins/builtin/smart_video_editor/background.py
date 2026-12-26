@@ -27,6 +27,15 @@ def render_inputs(bundle, settings=None, *, include_seam_cover=True):
             and smart_video_task_review_decision(task) != "skipped"}
     from .seam_cover import is_active, validate_source
     options = settings if settings is not None else (bundle or {}).get("settings", {})
+    if include_seam_cover:
+        from .advanced_timeline import active_tracks
+        for task in (bundle or {}).get("tasks", []):
+            if smart_video_task_review_decision(task) == "skipped":
+                continue
+            for track in active_tracks(task):
+                for item in track.items:
+                    if item.source and (path := str(Path(item.source).resolve())) not in versions:
+                        versions[path] = version_of(path)
     if versions and include_seam_cover and is_active(options):
         source = validate_source(options)
         versions[str(Path(source).resolve())] = version_of(source)
@@ -68,8 +77,6 @@ def run_smart_video_job(payload, context, *, registry=None):
             # No model is needed to crop/concatenate video. The shared subtitle
             # helper invokes this loader inside its native-inference guard.
             model_loader = load_model
-        elif phase == "analyze":
-            model = load_model()
     percent = 0
 
     def progress(message):
@@ -84,6 +91,10 @@ def run_smart_video_job(payload, context, *, registry=None):
 
     try:
         if phase == "analyze":
+            if payload.get("load_model"):
+                from .recognition import SmartVideoRecognizer
+                model = SmartVideoRecognizer(settings.get("whisper_model_size", "base"),
+                                             progress, context.is_canceled)
             return analyze_smart_video_jobs(payload["jobs"], model, settings,
                 progress=progress, cancelled=context.is_canceled)
         if phase == "breath_analyze":

@@ -34,7 +34,8 @@ class WorkflowResults(QtWidgets.QTreeWidget):
         item.setData(0, QtCore.Qt.ItemDataRole.UserRole, record)
         status = {"queued": "排队", "running": "运行中", "canceling": "取消中", "canceled": "已取消",
                   "completed": "完成", "completed_with_notes": "完成 · 有提醒", "failed": "失败", "skipped": "已跳过"}.get(record.get("status"), "待执行")
-        text = record.get("error") or record.get("stage") or (f"{len(record.get('notes', []))} 条提醒；双击查看详情" if record.get("notes") else record.get("video", ""))
+        text = record.get("error") or record.get("stage") or (f"{len(record.get('notes', []))} 条提醒；双击查看详情" if record.get("notes")
+                  else record.get("video") or record.get("text", "")[:400])
         item.setText(1, status)
         item.setText(2, text)
         item.setToolTip(2, text)
@@ -70,5 +71,5 @@ class WorkflowResults(QtWidgets.QTreeWidget):
         menu.addSeparator()
         menu.addAction("查看完整详情", lambda: self.details(item))
         menu.addAction("复制结果摘要", lambda: QtWidgets.QApplication.clipboard().setText(
-            record["task_label"] + "\n" + (record.get("video") or record.get("error") or record.get("stage", ""))))
+            record["task_label"] + "\n" + (record.get("video") or record.get("error") or record.get("text") or record.get("stage", ""))))
         menu.exec(self.viewport().mapToGlobal(position))

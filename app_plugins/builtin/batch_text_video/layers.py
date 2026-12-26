@@ -11,6 +11,7 @@ import uuid
 
 from qt_compat import QtCore, QtGui
 from .components import normalize_source
+from .audio_visualizer import KIND as AUDIO_VISUALIZER, MAX_VISUALIZERS
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".jfif", ".webp", ".bmp", ".tif", ".tiff"}
 MAX_IMAGES = 32
@@ -40,7 +41,7 @@ def normalize_layers(value=None):
     remap_path_fields(layers,{'path','thumbnail','source_file','caption_file','key_mask_path','caption_cursor_image'})
     from .watermarks import migrate_watermarks, normalize_watermark
     layers = migrate_watermarks(layers)
-    if not isinstance(layers, list) or len(layers) > MAX_IMAGES + MAX_TEXT_BOXES + 15:
+    if not isinstance(layers, list) or len(layers) > MAX_IMAGES + MAX_TEXT_BOXES + 15 + MAX_VISUALIZERS:
         raise ValueError(f"图层格式不正确，最多允许{MAX_IMAGES}个图片图层。")
     # Restore historical title/body slots before validation so they are fully
     # normalized on the first load, rather than changing again on the next one.
@@ -51,7 +52,7 @@ def normalize_layers(value=None):
             layers.append(copy.deepcopy(default))
     ids, kinds = set(), set()
     for layer in layers:
-        if not isinstance(layer, dict) or layer.get("kind") not in {"title", "body", "image", "text", "watermark", "caption", "node_effect"}:
+        if not isinstance(layer, dict) or layer.get("kind") not in {"title", "body", "image", "text", "watermark", "caption", "node_effect", AUDIO_VISUALIZER}:
             raise ValueError("图层类型不支持，请检查插件记录。")
         kind = layer["kind"]
         if kind in {"title", "body"}:
@@ -64,8 +65,11 @@ def normalize_layers(value=None):
         if layer["id"] in ids:
             raise ValueError("图层编号重复。")
         ids.add(layer["id"])
-        layer.setdefault("name", {"title": "标题", "body": "正文", "image": "图片", "text": "文本框", "watermark": "四角水印", "caption": "动态字幕", "node_effect": "节点效果"}[kind])
+        layer.setdefault("name", {"title": "标题", "body": "正文", "image": "图片", "text": "文本框", "watermark": "四角水印", "caption": "动态字幕", "node_effect": "节点效果", AUDIO_VISUALIZER: "音频可视化"}[kind])
         normalize_source(layer)
+        if kind == AUDIO_VISUALIZER:
+            from .audio_visualizer import normalize
+            normalize(layer)
         if 'color_rules' in layer:
             from .palette_rules import normalize
             layer['color_rules']=normalize(layer['color_rules'])
@@ -83,8 +87,10 @@ def normalize_layers(value=None):
         layer.setdefault("opacity", 100)
         layer["name"] = str(layer["name"])[:120]
         fields = [("opacity", 0, 100)]
-        positioned = kind in {"image", "text", "caption"} or kind in TEXT_KINDS and "font_min" in layer
+        positioned = kind in {"image", "text", "caption", AUDIO_VISUALIZER} or kind in TEXT_KINDS and "font_min" in layer
         if positioned:
+            layer.setdefault("layer_rotation", 0)
+            fields.append(("layer_rotation", -180, 180))
             from .size_modes import normalize as normalize_size
             normalize_size(layer)
             from .geometry_anchors import normalize_anchors
@@ -112,6 +118,8 @@ def normalize_layers(value=None):
             normalize_background(layer)
             from .text_colors import normalize_color
             normalize_color(layer)
+            from .text_gradients import normalize as normalize_gradients
+            normalize_gradients(layer)
             fields += [("font_min", 8, 200), ("font_max", 8, 200), ("line_spacing", .8, 3)]
             fields += [("letter_spacing",-5,30),("word_spacing",-5,60),("paragraph_spacing",0,120),
                 ("outline_width",0,15),("outline_opacity",0,100),("outline_blur",0,150),("shadow_opacity",0,100),
@@ -166,6 +174,8 @@ def normalize_layers(value=None):
         raise ValueError("每个配置最多允许4个动态字幕组件。")
     if sum(layer["kind"] == "node_effect" for layer in layers) > 8:
         raise ValueError("每个配置最多允许8个节点效果组件。")
+    if sum(layer["kind"] == AUDIO_VISUALIZER for layer in layers) > MAX_VISUALIZERS:
+        raise ValueError(f"每个配置最多允许{MAX_VISUALIZERS}个音频可视化控件。")
     return layers
 
 
@@ -258,10 +268,16 @@ def image_rect(layer, image, width, height):
                         height*layer["y"]/100-size.height()*ay, size.width(), size.height())
 
 
-def compose_layers(text_images, layers, width, height, darkness, cache=None,tint_color="#000000",tint_strength=0, *, editor_timing=None):
+def compose_layers(text_images, layers, width, height, darkness, cache=None,tint_color="#000000",tint_strength=0, *,
+                   editor_timing=None, drag_frame=None, scroll_offsets=None):
+    from .scroll_follow import preview_offsets, target_id
+    if scroll_offsets is None:
+        scroll_offsets = preview_offsets(layers, width, height, editor_timing)
     image = QtGui.QImage(width, height, QtGui.QImage.Format.Format_ARGB32_Premultiplied)
     # Darkness belongs to the video background, not the overlaid pictures or text.
     image.fill(QtGui.QColor(0, 0, 0, round(darkness*2.55)))
+    if drag_frame is not None:
+        drag_frame.reset(darkness, sum(1 for layer in layers if layer['enabled'] and layer['opacity']))
     painter = QtGui.QPainter(image)
     painter.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
     try:
@@ -272,6 +288,8 @@ def compose_layers(text_images, layers, width, height, darkness, cache=None,tint
                 raise ValueError("背景叠色颜色或强度无效。")
             color.setAlpha(round(strength*2.55))
             painter.fillRect(image.rect(),color)
+            if drag_frame is not None:
+                drag_frame.colors.append(color)
         for layer in layers:
             if not layer["enabled"] or layer["opacity"] == 0:
                 continue
@@ -280,6 +298,7 @@ def compose_layers(text_images, layers, width, height, darkness, cache=None,tint
                 continue
             if layer["kind"] == "node_effect":
                 continue  # Computed by the shared FFmpeg operation compiler.
+            offset_y = scroll_offsets.get(target_id(layer), 0.) if scroll_offsets else 0.
             painter.setOpacity(layer["opacity"]/100)
             if layer["kind"] == "image":
                 from .size_modes import effective,is_full,source_rect
@@ -317,16 +336,48 @@ def compose_layers(text_images, layers, width, height, darkness, cache=None,tint
                     source = source.scaled(bounds, QtCore.Qt.AspectRatioMode.KeepAspectRatio,
                                            QtCore.Qt.TransformationMode.SmoothTransformation)
                 rect = image_rect(layer, source, width, height)
-                scale, dx, dy, opacity = preview_transform(layer, width, height, editor_timing,
-                    object_size=(rect.width(), rect.height()))
+                from .layer_transform import angle, angle_bounds, turn_painter
+                degrees = angle(layer)
+                ax, ay = layer.get('_face_anchor', (.5, .5))
+                pivot_x, pivot_y = rect.left()+rect.width()*ax, rect.top()+rect.height()*ay
+                motion_layer, object_size = layer, (rect.width(), rect.height())
+                if degrees:
+                    object_size = angle_bounds(rect.width(), rect.height(), degrees, ax, ay)
+                    motion_layer = dict(layer, _face_anchor=(.5, .5))
+                scale, dx, dy, opacity = preview_transform(motion_layer, width, height, editor_timing,
+                                                            object_size=object_size)
+                dy += offset_y
                 painter.setOpacity(layer['opacity']/100*opacity)
-                center, size = rect.center(), rect.size()*scale
-                rect = QtCore.QRectF(center.x()-size.width()/2+dx, center.y()-size.height()/2+dy,
-                                    size.width(), size.height())
-                if layer.get('size_mode')=='cover':painter.drawImage(rect,source,source_rect(source,width,height))
-                else:painter.drawImage(rect, source)
+                size = rect.size()*scale
+                if degrees:
+                    pivot_x, pivot_y = pivot_x+dx, pivot_y+dy
+                    rect = QtCore.QRectF(pivot_x-size.width()*ax, pivot_y-size.height()*ay,
+                                         size.width(), size.height())
+                    painter.save()
+                    turn_painter(painter, degrees, pivot_x, pivot_y)
+                else:
+                    center = rect.center()
+                    rect = QtCore.QRectF(center.x()-size.width()/2+dx, center.y()-size.height()/2+dy,
+                                         size.width(), size.height())
+                crop = source_rect(source, width, height) if layer.get('size_mode') == 'cover' else None
+                if crop is None:
+                    painter.drawImage(rect, source)
+                else:
+                    painter.drawImage(rect, source, crop)
+                if degrees:
+                    painter.restore()
+                if drag_frame is not None:
+                    drag_frame.add(layer, source, rect, crop, opacity=layer['opacity']/100*opacity,
+                                   rotation=degrees, pivot=(pivot_x, pivot_y))
+            elif layer["kind"] == AUDIO_VISUALIZER:
+                from .audio_visualizer import draw
+                draw(painter, layer, width, height, drag_frame)
             else:
-                painter.drawImage(0, 0, text_images[layer["id"]])
+                text = text_images[layer['id']]
+                painter.drawImage(QtCore.QPointF(0, offset_y), text)
+                if drag_frame is not None:
+                    box = QtCore.QRectF(text.rect()).translated(0, offset_y)
+                    drag_frame.add(layer, text, box, opacity=layer['opacity']/100)
     finally:
         painter.end()
     return image

@@ -6,8 +6,8 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from model.DailyQuantityStats import (
-    _external_assignments, _scope_key, collect_assignments, effective_batch_slot,
-    external_video_records, reconcile_daily_quantity, update_external_video_records,
+    _external_assignments, _scope_key, cached_daily_quantity_preview, collect_assignments, effective_batch_slot,
+    external_video_records, preview_external_day, reconcile_daily_quantity, update_external_video_records,
 )
 from tests.test_daily_quantity_prayer_repair import fake_sheet
 
@@ -53,6 +53,42 @@ class DefaultSlotTests(unittest.TestCase):
                 groups, warnings = collect_assignments(config, root, [record])
             self.assertEqual(list(groups)[0][2], "03")
             self.assertFalse(warnings)
+
+    def test_legacy_checked_revision_is_never_counted_even_when_manually_approved(self):
+        day = "2026-11-14"
+        config = {"daily_quantity_sheet_url": "fake-id", "task_submission_creator": "本人"}
+        base = {"batch_date": day, "batch_slot": "03", "included": True, "sheet": "祷告词", "category": "动画"}
+        revision = dict(base, id="rev", drive_file_id="rev", file_name="rev.mp4", possible_revision=True,
+                        manual_included=True, review_path=True, manual_review_status="passed")
+        new = dict(base, id="new", drive_file_id="new", file_name="new.mp4")
+        unmarked_alias = dict(base, id="alias", drive_file_id="rev", file_name="alias.mp4")
+        with tempfile.TemporaryDirectory() as directory, \
+                patch("model.DailyQuantityStats.read_review_history", return_value={"items": {}}):
+            path = Path(directory) / "state.json"
+            path.write_text(json.dumps({_scope_key(config, directory): {
+                "external_videos": [revision, new, unmarked_alias], "manual_review": {"rev": "passed"},
+                "local_previews": {"本人": {day: {"schema": 1, "date": day, "tables": [],
+                    "daily_counts": [], "counted": 2, "cached_at": "旧缓存"}}},
+            }}), encoding="utf-8")
+            before = path.read_bytes()
+            self.assertTrue(cached_daily_quantity_preview(config, directory, day, path)["cache_stale"])
+            self.assertEqual(before, path.read_bytes())
+            self.assertEqual(preview_external_day([revision, new, unmarked_alias], day)["counted"], 1)
+            self.assertEqual(preview_external_day([revision, new], day)["excluded_revisions"], 1)
+            offline = reconcile_daily_quantity(config, directory, records=[], state_path=path,
+                                               only_dates=[day], write_cloud=False)
+            self.assertEqual(offline["counted"], 1)
+            saved = cached_daily_quantity_preview(config, directory, day, path)
+            self.assertEqual(saved["preview_days"][day]["counted"], 1)
+            grid = [["", "", "", "", day, "", "", ""],
+                    ["", "", "", "定额", "合计", "12点", "18点", "24点"],
+                    ["视频组", "本人", "动画", 50, "=SUM(F3:H3)", "", "", ""]]
+            cloud = reconcile_daily_quantity(config, directory, service=fake_sheet({"祷告词": grid}),
+                                             records=[], state_path=path, only_dates=[day])
+            self.assertEqual(cloud["counted"], 1)
+            self.assertEqual(grid[2][7], 1)
+            update_external_video_records(config, directory, [dict(revision, included=True)], state_path=path)
+            self.assertFalse(external_video_records(config, directory, path)[0]["included"])
 
     def test_saved_blank_period_stays_excluded_until_explicitly_enabled(self):
         with tempfile.TemporaryDirectory() as directory:

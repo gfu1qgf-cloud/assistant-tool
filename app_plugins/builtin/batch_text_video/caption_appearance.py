@@ -93,16 +93,19 @@ def add_highlight_box(add, event, style, scale, options):
 def add_foreground(add, path, x, y, start, stop, color, opacity, layer, scale, options):
     border=layer['outline_width']*scale
     blur=layer.get('outline_blur',0)*scale
+    from .text_color_contrast import stroke_for
+    stroke = stroke_for(layer, color)
     if border and layer.get('outline_position') == 'outside':
         from .text_outline import primitive_outline
         ring, raster = primitive_outline(path, border)
-        add(ring,x,y,start,stop,layer['outline_color'],opacity*layer['outline_opacity']/100,
-            z=-1,blur=blur,outline_path=True,origin_x=path.boundingRect().width()/2,origin_y=path.boundingRect().height()/2,**raster,**options)
+        add(ring,x,y,start,stop,stroke,opacity*layer['outline_opacity']/100,
+            z=-1,blur=blur,outline_path=True,glyph_effect=True,
+            origin_x=path.boundingRect().width()/2,origin_y=path.boundingRect().height()/2,**raster,**options)
         border=0
     if border and blur:
         stroker=QtGui.QPainterPathStroker(); stroker.setWidth(border*2)
         ring=stroker.createStroke(path)
-        add(ring,x,y,start,stop,layer['outline_color'],opacity*layer['outline_opacity']/100,
-            z=-1,blur=blur,origin_x=path.boundingRect().width()/2,origin_y=path.boundingRect().height()/2,**options)
+        add(ring,x,y,start,stop,stroke,opacity*layer['outline_opacity']/100,
+            z=-1,blur=blur,glyph_effect=True,origin_x=path.boundingRect().width()/2,origin_y=path.boundingRect().height()/2,**options)
         border=0
-    add(path,x,y,start,stop,color,opacity,border=border,border_color=layer['outline_color'],**options)
+    add(path,x,y,start,stop,color,opacity,border=border,border_color=stroke,glyph_effect=True,**options)

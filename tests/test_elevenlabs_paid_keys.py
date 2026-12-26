@@ -49,7 +49,7 @@ class PaidKeyPolicyTests(unittest.TestCase):
             if isinstance(result, BaseException):
                 raise result
             return result
-        with patch('model.AudioHelper.ElevenLabs', side_effect=lambda api_key: SimpleNamespace(key=api_key)), \
+        with patch('model.AudioHelper.ElevenLabs', side_effect=lambda api_key, **_: SimpleNamespace(key=api_key)), \
              patch('model.AudioHelper.get_subscription_snapshot', return_value={'reset_unix': int(time.time())+3600}):
             result = _save_audio_with_api_keys(keys, str(self.output), convert,
                 api_key_status_config=self.config, progress_callback=lambda _: None)

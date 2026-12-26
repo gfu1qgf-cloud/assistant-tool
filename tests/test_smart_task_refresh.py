@@ -260,7 +260,7 @@ class RefreshGuiTests(unittest.TestCase):
             self.assertNotEqual(dialog.timeline_review._media_aspect_cache.get(source),'landscape')
 
     def test_native_deleted_dialog_does_not_receive_worker_results(self):
-        from PyQt6 import sip
+        from qt_compat import is_qobject_deleted
         dialog=self.dialog(); fresh=self.task('current','new.mp4'); entered=threading.Event()
         def analyze(*a,**kw):
             entered.set(); self.release.wait(4); return {'tasks':[fresh],'summary':{},'settings':{}}
@@ -270,7 +270,7 @@ class RefreshGuiTests(unittest.TestCase):
             dialog.timeline_review.task_refresh_button.click(); self.wait(entered.is_set)
             self.dialogs.remove(dialog); dialog.close(); dialog.deleteLater()
             self.app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
-            self.assertTrue(sip.isdeleted(dialog))
+            self.assertTrue(is_qobject_deleted(dialog))
             self.release.set(); self.wait(lambda:opened.call_count==1)
             self.assertTrue(opened.call_args.kwargs['force_review'])
 

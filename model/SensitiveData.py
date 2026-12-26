@@ -10,6 +10,7 @@ _bearer = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
 _recognized = re.compile(
     r"AIza[0-9A-Za-z_-]{35}|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{40,}"
     r"|\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{30,}"
+    r"|\bpk_live_[A-Za-z0-9_-]{12,200}(?![A-Za-z0-9_-])"
     r"|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 
 

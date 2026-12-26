@@ -8,8 +8,10 @@ import os
 import json
 import hashlib
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
+from threading import RLock
 from typing import Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
@@ -23,6 +25,7 @@ from model.GoogleDriveDownloader import (
     safe_filename,
 )
 from model.GoogleDriveHelper import load_drive_service
+from model.InventoryDownloadPool import DOWNLOAD_WORKERS, DriveDownloadClients, FileProgress, completed_downloads
 
 
 GOOGLE_FOLDER_MIME = "application/vnd.google-apps.folder"
@@ -265,17 +268,20 @@ def resolve_google_drive_folder_name(url, service_factory=load_drive_service):
 
 def _download_api_file(
     service, metadata, output_dir, progress_callback, duplicate_index=None,
-    reuse_existing=False,
+    reuse_existing=False, *, dedup_lock=None, cancelled=None,
 ):
     from googleapiclient.http import MediaIoBaseDownload
 
     mime_type = str(metadata.get("mimeType") or "")
     name = str(metadata.get("name") or metadata.get("id") or "素材")
     was_jfif = Path(name).suffix.casefold() == ".jfif"
+    if cancelled and cancelled():
+        raise InterruptedError("网盘下载已取消，断点保留。")
     if duplicate_index is not None and not mime_type.startswith(GOOGLE_NATIVE_PREFIX):
-        duplicate = duplicate_index.find_remote_md5(
-            metadata.get("size"), metadata.get("md5Checksum")
-        )
+        with dedup_lock or nullcontext():
+            duplicate = duplicate_index.find_remote_md5(
+                metadata.get("size"), metadata.get("md5Checksum")
+            )
         if duplicate is not None:
             _report(progress_callback, f"跳过重复素材：{name}（已存在：{duplicate.name}）")
             return None
@@ -354,6 +360,8 @@ def _download_api_file(
                         done = False
                         last_percent = -1
                         while not done:
+                            if cancelled and cancelled():
+                                raise InterruptedError("网盘下载已取消，断点保留。")
                             status, done = downloader.next_chunk(num_retries=3)
                             if status is not None:
                                 percent = int(status.progress() * 100)
@@ -372,29 +380,32 @@ def _download_api_file(
         if can_resume and not _valid_remote_file(part, metadata):
             data_file(part).unlink(missing_ok=True)
             raise DownloadError(f"下载校验未通过：{target.name}，请重试")
-        if duplicate_index is not None:
-            duplicate = duplicate_index.find_same_content(part)
-            if duplicate is not None:
-                data_file(part).unlink()
-                data_file(resume_meta).unlink(missing_ok=True)
-                _report(progress_callback, f"跳过重复素材：{name}（已存在：{duplicate.name}）")
-                return None
-        final_target = target
-        if was_jfif:
-            desired = target.with_suffix(jfif_content_extension(part))
-            if desired != target:
-                final_target = _unique_target(output_dir, desired.name)
-        data_io.replace(str(part), str(final_target))
-        data_file(resume_meta).unlink(missing_ok=True)
-        if reuse_existing and final_target == preferred:
-            data_file(complete_meta).write_text_direct(json.dumps(_remote_signature(metadata)), encoding="utf-8")
+        if cancelled and cancelled():
+            raise InterruptedError("网盘下载已取消，断点保留。")
+        with dedup_lock or nullcontext():
+            if duplicate_index is not None:
+                duplicate = duplicate_index.find_same_content(part)
+                if duplicate is not None:
+                    data_file(part).unlink()
+                    data_file(resume_meta).unlink(missing_ok=True)
+                    _report(progress_callback, f"跳过重复素材：{name}（已存在：{duplicate.name}）")
+                    return None
+            final_target = target
+            if was_jfif:
+                desired = target.with_suffix(jfif_content_extension(part))
+                if desired != target:
+                    final_target = _unique_target(output_dir, desired.name)
+            data_io.replace(str(part), str(final_target))
+            data_file(resume_meta).unlink(missing_ok=True)
+            if reuse_existing and final_target == preferred:
+                data_file(complete_meta).write_text_direct(json.dumps(_remote_signature(metadata)), encoding="utf-8")
+            if duplicate_index is not None:
+                duplicate_index.register(final_target)
     except BaseException:
         if not can_resume:
             data_file(part).unlink(missing_ok=True)
             data_file(resume_meta).unlink(missing_ok=True)
         raise
-    if duplicate_index is not None:
-        duplicate_index.register(final_target)
     if was_jfif:
         _report(
             progress_callback,
@@ -405,76 +416,140 @@ def _download_api_file(
     return final_target
 
 
-def _download_api_item(
+def _walk_api_items(
     service,
     metadata,
     output_dir,
     progress_callback,
     active_folder_ids,
     preferred_name=None,
-    duplicate_index=None,
     reuse_existing=False,
+    cancelled=None,
 ):
+    if cancelled and cancelled():
+        raise InterruptedError("网盘下载已取消。")
     mime_type = str(metadata.get("mimeType") or "")
     if mime_type == GOOGLE_SHORTCUT_MIME:
         target_id = str(metadata.get("shortcutDetails", {}).get("targetId") or "")
         if not target_id:
             _report(progress_callback, f"跳过失效的快捷方式：{metadata.get('name', '')}")
-            return [], 1
+            yield None, output_dir
+            return
+        shortcut_id = str(metadata.get("id") or target_id)
+        if shortcut_id in active_folder_ids or target_id in active_folder_ids:
+            _report(progress_callback, "跳过循环网盘快捷方式")
+            yield None, output_dir
+            return
         target_metadata = _metadata(service, target_id)
-        return _download_api_item(
-            service,
-            target_metadata,
-            output_dir,
-            progress_callback,
-            active_folder_ids,
-            preferred_name=preferred_name or metadata.get("name"),
-            duplicate_index=duplicate_index,
-            reuse_existing=reuse_existing,
-        )
+        active_folder_ids.add(shortcut_id)
+        try:
+            yield from _walk_api_items(service, target_metadata, output_dir, progress_callback,
+                active_folder_ids, preferred_name=preferred_name or metadata.get("name"),
+                reuse_existing=reuse_existing, cancelled=cancelled)
+        finally:
+            active_folder_ids.discard(shortcut_id)
+        return
 
     if mime_type != GOOGLE_FOLDER_MIME:
         if preferred_name:
             metadata = dict(metadata)
             metadata["name"] = preferred_name
-        target = _download_api_file(
-            service,
-            metadata,
-            output_dir,
-            progress_callback,
-            duplicate_index,
-            reuse_existing=reuse_existing,
-        )
-        return ([target] if target else []), (0 if target else 1)
+        yield metadata, output_dir
+        return
 
     folder_id = str(metadata.get("id") or "")
     if folder_id in active_folder_ids:
         _report(progress_callback, f"跳过循环文件夹：{metadata.get('name', folder_id)}")
-        return [], 1
+        yield None, output_dir
+        return
     folder_name = preferred_name or metadata.get("name") or folder_id
     target_dir = _safe_target(output_dir, folder_name) if reuse_existing else _unique_target(output_dir, folder_name)
     if target_dir.is_symlink():
         raise DownloadError("网盘缓存目录异常（符号链接），已停止下载")
     data_directory(target_dir).ensure(parents=True, exist_ok=reuse_existing)
     _report(progress_callback, f"正在读取网盘文件夹：{folder_name}")
-    downloaded = []
-    skipped = 0
     active_folder_ids.add(folder_id)
     try:
         for child in _folder_children(service, folder_id):
-            child_files, child_skipped = _download_api_item(
+            yield from _walk_api_items(
                 service,
                 child,
                 target_dir,
                 progress_callback,
                 active_folder_ids,
-                duplicate_index=duplicate_index,
                 reuse_existing=reuse_existing,
+                cancelled=cancelled,
             )
-            downloaded.extend(child_files)
-            skipped += child_skipped
     finally:
         active_folder_ids.discard(folder_id)
+
+
+def _output_family(metadata, folder):
+    """Same basename, numbered collisions and download sidecars share a lane."""
+    raw = str(metadata.get("name") or metadata.get("id") or "素材")
+    export = NATIVE_EXPORTS.get(metadata.get("mimeType"))
+    if export and not raw.casefold().endswith(export[1]):
+        raw += export[1]
+    name = _safe_target(folder, raw).name.casefold()
+    while (base := re.sub(r"(?:\.part(?:\.resume\.json)?|\.complete\.json)$", "", name)) != name:
+        name = base
+    stem = Path(name).stem
+    stem = re.sub(r"(?: \(\d+\))+$", "", stem)
+    return str(folder.absolute()).casefold(), stem
+
+
+def _download_api_item(service, metadata, output_dir, progress_callback, active_folder_ids, *,
+                       duplicate_index=None, reuse_existing=False, service_factory=load_drive_service,
+                       workers=DOWNLOAD_WORKERS, dedup_lock=None, cancelled=None, file_progress=None):
+    groups = {}
+    skipped = 0
+    for file_metadata, folder in _walk_api_items(service, metadata, output_dir, progress_callback,
+            active_folder_ids, reuse_existing=reuse_existing, cancelled=cancelled):
+        if file_metadata is None:
+            skipped += 1
+            continue
+        key = _output_family(file_metadata, folder)
+        groups.setdefault(key, []).append((file_metadata, folder))
+    downloaded = []
+    errors = []
+    meter = FileProgress(sum(map(len, groups.values())), "网盘文件已处理", progress_callback, file_progress)
+    lock = dedup_lock or RLock()
+    workers = min(workers, max(1, len(groups)))
+    with DriveDownloadClients(service_factory, seed=service) as clients:
+        workers = clients.limit(workers)
+        def transfer(group):
+            files, failures = [], []
+            for item, folder in group:
+                if cancelled and cancelled():
+                    break
+                options = dict(reuse_existing=reuse_existing, dedup_lock=lock, cancelled=cancelled)
+                try:
+                    if workers == 1:
+                        target = _download_api_file(service, item, folder,
+                            progress_callback, duplicate_index, **options)
+                    else:
+                        target = clients.call(_download_api_file, item, folder,
+                            progress_callback, duplicate_index, **options)
+                    files.append(target)
+                except InterruptedError:
+                    raise
+                except Exception as error:
+                    failures.append(error)
+                meter.advance()
+            return files, failures
+
+        for _group, outcome, error in completed_downloads(groups.values(), transfer, workers=workers, cancelled=cancelled):
+            if error is not None:
+                errors.append(error)
+                continue
+            files, failures = outcome
+            downloaded.extend(path for path in files if path is not None)
+            skipped += sum(path is None for path in files)
+            errors.extend(failures)
+    if cancelled and cancelled():
+        raise InterruptedError("网盘下载已取消，断点保留。")
+    if errors:
+        raise errors[0]
     return downloaded, skipped
 
 
@@ -485,6 +560,11 @@ def download_google_drive_source(
     service_factory=load_drive_service,
     duplicate_index=None,
     reuse_existing=False,
+    *,
+    workers=DOWNLOAD_WORKERS,
+    dedup_lock=None,
+    cancelled=None,
+    file_progress=None,
 ):
     """Download one Drive file/folder and return a structured result.
 
@@ -492,11 +572,14 @@ def download_google_drive_source(
     that need permission fall back to the app's existing Google OAuth token.
     """
     link = parse_material_drive_link(url)
+    if cancelled and cancelled():
+        raise InterruptedError("网盘下载已取消。")
     output_dir = Path(output_dir)
     data_directory(output_dir).ensure(parents=True, exist_ok=True)
     public_error = None
 
     if not link.is_folder:
+        meter = FileProgress(1, "网盘文件已处理", progress_callback, file_progress)
         _report(progress_callback, f"正在尝试直接下载网盘文件：{link.file_id}")
         try:
             parsed_file = parse_drive_link(link.original_url)
@@ -506,21 +589,27 @@ def download_google_drive_source(
                 overwrite=False,
                 timeout=60,
                 export_formats=DEFAULT_EXPORT_FORMATS,
+                **({"cancelled": cancelled, "quiet": True} if cancelled is not None else {}),
             )
             if status == "downloaded" and duplicate_index is not None:
-                duplicate = duplicate_index.find_same_content(target)
-                if duplicate is not None:
-                    data_file(target).unlink()
-                    _report(progress_callback, f"跳过重复素材：{target.name}（已存在：{duplicate.name}）")
-                    return MaterialDownloadResult((), 0, 1, False)
-                duplicate_index.register(target)
+                with dedup_lock or nullcontext():
+                    duplicate = duplicate_index.find_same_content(target)
+                    if duplicate is not None:
+                        data_file(target).unlink()
+                        _report(progress_callback, f"跳过重复素材：{target.name}（已存在：{duplicate.name}）")
+                        meter.advance()
+                        return MaterialDownloadResult((), 0, 1, False)
+                    duplicate_index.register(target)
             if status == "downloaded":
                 _report(progress_callback, f"网盘文件下载完成：{target.name}")
             else:
                 _report(progress_callback, f"网盘文件已存在，跳过：{target.name}")
+            meter.advance()
             return MaterialDownloadResult(
                 (target,), int(status == "downloaded"), int(status != "downloaded"), False
             )
+        except InterruptedError:
+            raise
         except (DownloadError, HTTPError, URLError, TimeoutError, OSError) as error:
             public_error = error
             _report(progress_callback, "直接下载失败，尝试使用已有 Google 授权…")
@@ -536,7 +625,14 @@ def download_google_drive_source(
             set(),
             duplicate_index=duplicate_index,
             reuse_existing=reuse_existing,
+            service_factory=service_factory,
+            workers=workers,
+            dedup_lock=dedup_lock,
+            cancelled=cancelled,
+            file_progress=file_progress,
         )
+    except InterruptedError:
+        raise
     except Exception as error:
         detail = f"；直接下载错误：{public_error}" if public_error else ""
         raise DownloadError(f"Google Drive 下载失败：{error}{detail}") from error

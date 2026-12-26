@@ -39,7 +39,7 @@ def is_preview(kind):
 
 
 def run_data_workflow(payload, context, *, registry):
-    """Normal (not preview) execution of a pure-data Detail workflow."""
+    """Normal (not preview) execution of a data-output workflow."""
     from .graph import evaluate_graph
     from .media import MediaSession
     from .scope import initialize_execution
@@ -62,8 +62,9 @@ def run_data_workflow(payload, context, *, registry):
                 raise TypeError("数据输出必须是有效的 Python 数据。")
             text = describe(value)
             context.report("数据处理完成", 100)
-            return {"result_kind": "data", "title": registry.definitions[node["kind"]].title,
-                    "text": text, "data_json": value.data_json, "png": "", "task_label": "", "time": None}
+            return {"result_kind": "data", "status": "completed", "title": registry.definitions[node["kind"]].title,
+                    "text": text, "data_json": value.data_json, "png": "", "time": None,
+                    "task_label": context.task.label if context.task else ""}
     finally:
         if previous is None:
             del context.media
@@ -251,6 +252,17 @@ def frame_preview(plan, at, context, directory, max_edge=1080):
 
 
 def run_preview(payload, context, *, registry):
+    from .lex import validate_trial
+    trial = validate_trial(payload['graph'], registry, payload['preview_node'])
+    previous = getattr(context,'lex_trial',False)
+    context.lex_trial = trial
+    try:
+        return _run_workflow_preview(payload,context,registry=registry)
+    finally:
+        context.lex_trial = previous
+
+
+def _run_workflow_preview(payload, context, *, registry):
     from .workflow_types import selected_type
     value = selected_type(payload['graph'], registry)
     if value is None:
@@ -292,6 +304,8 @@ def _run_preview(payload, context, *, registry, preview_adapter=None):
             text = "\n\n".join(port.title + "\n" + describe(values[port.key]) for port in definition.result_ports(node['params']))[:500000]
             result = {"node_id": payload.get('preview_alias', node_id), "title": definition.title, "text": text, "png": "",
                       "task_label": context.task.label if context.task else "", "time": None}
+            if node['kind'] == 'core.lex':
+                result['lex_io'] = getattr(context,'lex_io',{}).get(node_id,{})
             visual = next((value for value in values.values() if isinstance(value, (RenderPlan, VideoTimeline, VideoStream))
                            or isinstance(value, ResourceRef) and value.data_type == "video"), None)
             if visual is None and preview_adapter is not None:

@@ -1,6 +1,7 @@
 """Non-modal batch queue; all widgets are touched on the GUI thread only."""
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 from .batch import run_batch, run_reference_job
 from .task_cache import cached_sheets,reference_key
@@ -19,12 +20,12 @@ class BatchContactSheetDialog(QtWidgets.QDialog):
         self._was_busy = False
         self._active_settings = None
         self._manager.changed.connect(self._on_changed)
-        self.setWindowTitle("批量生成 Facebook 参考大图")
+        self.setWindowTitle("批量生成 FB／IG 参考大图")
         self.resize(850, 560)
         self.setModal(False)
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose, False)
         layout = QtWidgets.QVBoxLayout(self)
-        tip = QtWidgets.QLabel("提交到主界面后台任务；可同时处理 2 个参考视频。关闭窗口后继续生成；已缓存的跳过下载。", self)
+        tip = WrappedHint("提交到主界面后台任务；可同时处理 2 个参考视频。关闭窗口后继续生成；已缓存的跳过下载。", self)
         tip.setWordWrap(True)
         layout.addWidget(tip)
 
@@ -65,7 +66,7 @@ class BatchContactSheetDialog(QtWidgets.QDialog):
         layout.addWidget(self.separate_images)
 
         self.table = QtWidgets.QTableWidget(0, 3, self)
-        self.table.setHorizontalHeaderLabels(["任务", "Facebook 链接", "状态"])
+        self.table.setHorizontalHeaderLabels(["任务", "视频参考链接", "状态"])
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.horizontalHeader().setStretchLastSection(True)
@@ -139,7 +140,7 @@ class BatchContactSheetDialog(QtWidgets.QDialog):
             job = self._jobs[index]
             try:
                 self._handles[index] = self._manager.submit(
-                    owner="facebook_contact_sheet", title="FB 参考大图 · " + job.label,
+                    owner="facebook_contact_sheet", title="参考大图 · " + job.label,
                     runner=run_reference_job, payload={"job": job, "settings": settings}, kind="media",
                     resources=[directory_resource(job.folder)+':'+reference_key(job.url)],
                     dedup_key="batch:"+directory_resource(job.folder)+':'+reference_key(job.url)+':'+str(settings.get('separate',False)),
@@ -177,7 +178,7 @@ class BatchContactSheetDialog(QtWidgets.QDialog):
             self.summary.setText(f"共 {len(self._jobs)} 个 · 运行/等待 {active} · 完成 {done} · 失败 {failed} · 取消 {canceled}")
         if self._was_busy and not active:
             self._was_busy = False
-            self._log("Facebook 参考大图批量处理：" + self.summary.text())
+            self._log("参考大图批量处理：" + self.summary.text())
 
     def _open_cached(self, row, _column):
         if row >= len(self._jobs):

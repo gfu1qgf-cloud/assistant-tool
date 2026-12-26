@@ -1,36 +1,25 @@
-"""Expose the existing host OpenAI key pool, even if chat plugin is disabled."""
-from copy import deepcopy
+"""Link to the application-owned AI credentials without a second editor."""
+
 from qt_compat import QtWidgets
-from model.AIProviderKeys import KEYS_CONFIG_KEY
-from app_plugins.builtin.ai_model_client.key_list import ProviderKeysEditor
+from PYUI.wrapped_hint import WrappedHint
+from model.SensitiveData import redact_sensitive_text
 
 
 class RemixSettingsPage:
     def __init__(self, context, parent=None):
+        self.context = context
         self.widget = QtWidgets.QWidget(parent)
         layout = QtWidgets.QVBoxLayout(self.widget)
-        note = QtWidgets.QLabel('与AI模型试用台共用主程序的OpenAI密钥列表，不另存Key。'
-            '已提交批次绑定原Key；更换当前Key只影响新批次。删除原Key前请先收取旧结果。', self.widget)
-        note.setWordWrap(True); layout.addWidget(note)
-        self.editor = ProviderKeysEditor('openai', self.widget)
-        layout.addWidget(self.editor); layout.addStretch(1)
-        self.load_config(context.load_config())
+        layout.addWidget(WrappedHint(
+            'OpenAI Key 由主程序统一管理。已提交批次仍绑定提交时的 Key，收取完成前请保留原 Key。',
+            self.widget))
+        self.manage_button = QtWidgets.QPushButton('管理 OpenAI / GPT 密钥…', self.widget)
+        self.manage_button.clicked.connect(self.open_key_manager)
+        layout.addWidget(self.manage_button)
+        layout.addStretch(1)
 
-    def load_config(self, config):
-        pools = config.get(KEYS_CONFIG_KEY) or {}
-        self.editor.load(pools.get('openai'))
-
-    def validate(self):
-        if self.editor.dirty: self.editor.value()
-
-    def update_config(self, config):
-        if not self.editor.dirty:
-            return
-        pools = deepcopy(config.get(KEYS_CONFIG_KEY) or {})
-        value = self.editor.value()
-        if pools.get('openai') not in (self.editor.original, self.editor.exported_value, value):
-            raise ValueError('OpenAI密钥列表已在其他设置页修改，请重新打开设置后统一修改。')
-        if value is None: pools.pop('openai', None)
-        else: pools['openai'] = value
-        config[KEYS_CONFIG_KEY] = pools
-        self.editor.exported_value = deepcopy(value)
+    def open_key_manager(self):
+        try:
+            self.context.open_ai_service_keys('openai', parent=self.widget)
+        except Exception as error:
+            QtWidgets.QMessageBox.warning(self.widget, 'AI 服务密钥', redact_sensitive_text(str(error)))

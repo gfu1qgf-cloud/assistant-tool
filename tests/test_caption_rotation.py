@@ -193,6 +193,9 @@ class RotationTests(unittest.TestCase):
         self.assertFalse(hasattr(dialog.editor,'rotation_editor'))
         self.assertTrue(dialog.editor.geometry_editor.isHidden());self.assertTrue(dialog.editor.timing_editor.isHidden())
         self.assertTrue(dialog.editor.caption_properties.controls['caption_timing'].isHidden())
+        pages = dialog.editor.pages
+        self.assertEqual(pages.tabs.tabText(pages.tabs.currentIndex()), '预设')
+        self.assertEqual(pages.page_index(dialog.editor.caption_properties.gallery_button), pages.tabs.currentIndex())
         dialog.edit(layer['id'],dict(color='#abcdef',font_min=64,font_max=64))
         dialog.refresh();self.assertFalse(dialog.preview.pixmap().isNull())
         self.assertEqual(dialog.note.text(),'');self.assertEqual(layer,before)

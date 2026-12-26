@@ -6,6 +6,7 @@ import threading
 import traceback
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .layers import MAX_IMAGES, MAX_TEXT_BOXES, TEXT_KINDS, normalize_layers, componentize_layers
 from .components import MAX_SEQUENCE_ITEMS, new_text_component
 from .component_ui import Combo
@@ -52,11 +53,11 @@ class LayerPanel(QtWidgets.QWidget):
         menu = QtWidgets.QMenu(self.list)
         from .layer_clipboard_ui import add_actions
         add_actions(self, menu)
-        if layer:
+        if layer and layer['kind'] != 'audio_visualizer':
             menu.addSeparator()
             text = '编辑节点工作流…' if layer['kind'] == 'node_effect' else '转换为节点效果…'
             action = menu.addAction(text)
-            action.setEnabled(self.receivers(self.convertRequested) > 0)
+            action.setEnabled(self.receivers(QtCore.SIGNAL("convertRequested(QString)")) > 0)
             action.triggered.connect(lambda: self.convertRequested.emit(layer['id']))
         menu.exec(self.list.viewport().mapToGlobal(position))
 
@@ -68,7 +69,7 @@ class LayerPanel(QtWidgets.QWidget):
         from .layer_clipboard_ui import paste_component
         return paste_component(self)
 
-    def __init__(self, layers, directory, parent=None, settings=None, services=None, inspector_mode="batch"):
+    def __init__(self, layers, directory, parent=None, settings=None, services=None, inspector_mode="batch", *, full_height_catalog=False):
         super().__init__(parent)
         self.directory = directory
         self.settings = copy.deepcopy(settings or {})
@@ -85,11 +86,8 @@ class LayerPanel(QtWidgets.QWidget):
         self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Preferred)
         self.catalog = VisualDropArea(self._can_import_visuals, self.add_images)
         layout = QtWidgets.QVBoxLayout(self.catalog)
-        layout.setContentsMargins(0,0,0,0)
-        note = QtWidgets.QLabel("上方图层盖住下方。\n固定内容整批共用；轮换内容从资源池逐视频取用。")
-        note.setWordWrap(True)
-        note.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Preferred)
-        layout.addWidget(note)
+        margin = 4 if full_height_catalog else 0
+        layout.setContentsMargins(margin, margin, margin, margin)
         tools = QtWidgets.QHBoxLayout()
         self.add_button = QtWidgets.QPushButton("添加图片…")
         menu = QtWidgets.QMenu(self.add_button)
@@ -99,6 +97,8 @@ class LayerPanel(QtWidgets.QWidget):
         menu.addAction('添加朗读跟随字幕', self.add_follow_caption)
         menu.addAction("四角水印…",self.edit_corner_watermarks)
         menu.addAction("添加图片／视频／GIF…",self.choose_images)
+        if inspector_mode == 'batch':
+            menu.addAction("添加音频可视化", self.add_audio_visualizer)
         menu.addAction("添加节点效果…", self.add_node_effect)
         self.add_button.setText("添加组件…")
         self.add_button.setMenu(menu)
@@ -117,20 +117,22 @@ class LayerPanel(QtWidgets.QWidget):
         self.down_button.clicked.connect(lambda: self.move_layer(1))
         layout.addLayout(tools)
         self.list = LayerList(self._can_import_visuals, self.add_images)
+        self.list.setToolTip('列表上方的图层盖住下方图层。')
         from .thumbnails import attach
         attach(self.list)
         self.list.setObjectName("batch_video_layers")
         self.list.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._component_menu)
-        self.list.setMinimumHeight(125)
-        self.list.setMaximumHeight(200)
+        self.list.setMinimumHeight(64 if full_height_catalog else 125)
+        if not full_height_catalog:
+            self.list.setMaximumHeight(200)
         self.list.setIconSize(QtCore.QSize(28, 28))
         self.list.setTextElideMode(QtCore.Qt.TextElideMode.ElideRight)
         self.list.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.currentRowChanged.connect(self.select_layer)
         self.list.itemChanged.connect(self._item_changed)
         self.list.model().rowsMoved.connect(self._reordered)
-        layout.addWidget(self.list)
+        layout.addWidget(self.list, 1 if full_height_catalog else 0)
         self.background_button = QtWidgets.QPushButton("底层背景 · 视觉控件")
         self.background_button.setCheckable(True)
         self.background_button.setToolTip("点击调整底层背景的动画；全局背景池在项目设置中选择。")
@@ -174,12 +176,15 @@ class LayerPanel(QtWidgets.QWidget):
         self.inspector.selectCopy.connect(self.copyRequested)
         self.inspector.selectImagePool.connect(self.imagePoolRequested)
         self.inspector.message.connect(self.message)
-        layout.addWidget(self.inspector)
-        self.hint = QtWidgets.QLabel("直接在预览中拖动框内移动，拖边或角缩放；Esc取消本次拖动。位置单位可切换，对齐在框内生效。图片保持原比例。")
+        layout.addWidget(self.inspector, 1 if inspector_mode == 'batch' else 0)
+        self.hint = WrappedHint("直接在预览中拖动框内移动，拖边或角缩放；Esc取消本次拖动。位置单位可切换，对齐在框内生效。图片保持原比例。")
         self.hint.setWordWrap(True)
         self.hint.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Preferred)
         layout.addWidget(self.hint)
-        layout.addStretch()
+        if inspector_mode == 'batch':
+            self.hint.hide()
+        else:
+            layout.addStretch()
         self.rebuild()
 
     def _spin(self, low, high):
@@ -351,6 +356,16 @@ class LayerPanel(QtWidgets.QWidget):
         layer = new_effect(); self._layers.append(layer)
         self.rebuild(layer['id']); self.reveal_property('node'); self.changed.emit()
 
+    def add_audio_visualizer(self):
+        from .audio_visualizer import KIND, MAX_VISUALIZERS, new_visualizer
+        if sum(layer['kind'] == KIND for layer in self._layers) >= MAX_VISUALIZERS:
+            self.message.emit(f'每个配置最多允许{MAX_VISUALIZERS}个音频可视化控件。')
+            return
+        layer = new_visualizer()
+        self._layers.append(layer)
+        self.rebuild(layer['id'])
+        self.changed.emit()
+
 
     def rebuild(self, selected=None):
         layer = self.current()
@@ -373,9 +388,11 @@ class LayerPanel(QtWidgets.QWidget):
             elif layer["kind"] == "watermark":
                 item.setToolTip("独立四角水印组件；内容、样式和位置在“水印设置”中统一管理。")
             elif layer["kind"] == "caption":
-                item.setToolTip("跟随当前任务人声，字号可随机；在右侧“字幕样式、时间与动画”中选择预设和对齐来源。播放预览可核对。")
+                item.setToolTip("在右侧「预设」选择字幕样式，在「内容」设置来源与时间戳。可用播放预览核对效果。")
             elif layer['kind'] == 'node_effect':
                 item.setToolTip('节点效果：在此图层位置执行选定工作流，播放预览与导出共用，不重复编码。')
+            elif layer['kind'] == 'audio_visualizer':
+                item.setToolTip('在播放预览中查看音频驱动的动态效果。')
             else:
                 item.setToolTip("选中后在右侧属性区设置字体、位置与来源；标题和正文默认读取任务文案。")
             self.list.addItem(item)
@@ -405,7 +422,8 @@ class LayerPanel(QtWidgets.QWidget):
                 '效果顺序由图层位置决定；元素的位置和样式在工作流中调整。' if kind=='node_effect' else
                 '先选择要调整的角落，再设置来源、样式和内缩；四角文字可以直接填写。' if kind=='watermark' else
                 '直接在预览中拖动框内移动，拖边或角缩放；Esc取消本次拖动。位置单位可切换，对齐在框内生效。图片保持原比例。')
-            self.remove_button.setEnabled(bool(layer and layer['kind'] in {'image','text','watermark','caption','node_effect'}))
+            self.remove_button.setEnabled(bool(layer and layer['kind'] in
+                {'image', 'text', 'watermark', 'caption', 'node_effect', 'audio_visualizer'}))
             row = self.list.currentRow()
             self.up_button.setEnabled(row > 0 and not self._background_selected)
             self.down_button.setEnabled(0 <= row < self.list.count()-1 and not self._background_selected)
@@ -464,6 +482,7 @@ class LayerPanel(QtWidgets.QWidget):
         if editor:
             if hasattr(editor,'content_editor'): editor.content_editor.set_state(state)
             if hasattr(editor,'watermark_properties'): editor.watermark_properties.set_pool_state(state)
+            if hasattr(editor,'audio_visualizer_properties'): editor.audio_visualizer_properties.set_state(state)
 
 
 
@@ -553,7 +572,7 @@ class LayerPanel(QtWidgets.QWidget):
 
     def remove_image(self):
         layer = self.current()
-        if layer and layer["kind"] in {"image","text","watermark","caption","node_effect"}:
+        if layer and layer["kind"] in {"image","text","watermark","caption","node_effect","audio_visualizer"}:
             self._layers.remove(layer)
             self.rebuild()
             self.changed.emit()

@@ -13,6 +13,7 @@ from model.BackgroundTasks import BackgroundTaskResultError, directory_resource
 from model.ConfigTransactions import read_api_statuses
 
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 from app_plugins.api import (
     TASK_CONTEXT_MENU,
@@ -27,7 +28,9 @@ from model.ApiKeyHelper import (
     select_api_keys_for_attempt,
 )
 from model.AudioHelper import CreateAudio, CreateAudio3, CreateAudioLatest, CreateTTSAudio
+from model.SensitiveData import redact_sensitive_text
 from model.AudioSettings import audio_profile_voice_count, normalize_audio_settings
+from model.SpokenDateCheck import date_context_snapshot, normalize_language, review_task_dates
 from PYUI.main_setting_pyui import AudioProfileDialog
 
 
@@ -56,13 +59,37 @@ DEFAULT_TASK_AUDIO_SUBTITLE_SETTINGS = {
     "subtitle_max_words_per_block": 0,
     "subtitle_block_gap_ms": -1,
     "overwrite_existing_subtitles": False,
+    "check_audio_language": True,
+    "accepted_audio_languages": ["sk"],
+    "check_script_dates": True,
+    "auto_fix_script_dates": False,
 }
 AUDIO_SUFFIXES = (".wav", ".mp3", ".m4a")
 BASELINE_AUDIO_LANGUAGE = "sk"
-NON_BASELINE_LANGUAGE_NAMES = {
-    "ar": "阿拉伯语", "cs": "捷克语", "en": "英语", "pl": "波兰语",
-    "ru": "俄语", "sk": "斯洛伐克语", "unknown": "未识别",
+AUDIO_LANGUAGE_NAMES = {
+    "sk": "斯洛伐克语", "cs": "捷克语", "pl": "波兰语", "zh": "中文", "en": "英语",
+    "fr": "法语", "de": "德语", "es": "西班牙语", "it": "意大利语", "pt": "葡萄牙语",
+    "ru": "俄语", "uk": "乌克兰语", "ro": "罗马尼亚语", "hu": "匈牙利语", "sl": "斯洛文尼亚语",
+    "hr": "克罗地亚语", "sr": "塞尔维亚语", "bg": "保加利亚语", "nl": "荷兰语", "el": "希腊语",
+    "ar": "阿拉伯语", "tr": "土耳其语", "fa": "波斯语", "he": "希伯来语", "ja": "日语", "ko": "韩语",
+    "sv": "瑞典语", "da": "丹麦语", "no": "挪威语", "fi": "芬兰语", "vi": "越南语", "th": "泰语",
+    "id": "印度尼西亚语", "hi": "印地语", "unknown": "未识别",
 }
+
+
+def _accepted_languages(value):
+    if isinstance(value, str):
+        value = re.split(r"[,，;；\s]+", value.strip())
+    if not isinstance(value, (list, tuple, set)):
+        return [BASELINE_AUDIO_LANGUAGE]
+    return sorted({normalize_language(code) for code in value if str(code).strip()
+                   and re.fullmatch(r"[a-z]{2,3}|unknown", normalize_language(code))})
+
+
+def _date_issue_signature(review):
+    return hashlib.sha256(json.dumps([review.reference.isoformat(), [
+        (issue.message, issue.start, issue.end) for issue in review.issues
+    ]], ensure_ascii=False).encode()).hexdigest()
 
 
 def _bounded_int(value, default, minimum, maximum):
@@ -106,6 +133,9 @@ def settings_from_config(config):
     result["overwrite_existing_subtitles"] = bool(source.get(
         "overwrite_existing_subtitles", False
     ))
+    for key in ("check_audio_language", "check_script_dates", "auto_fix_script_dates"):
+        result[key] = bool(source.get(key, result[key]))
+    result["accepted_audio_languages"] = _accepted_languages(source.get("accepted_audio_languages"))
     return result
 
 
@@ -166,7 +196,7 @@ class TaskAudioSubtitleSettingsPage:
         subtitle_form.addRow("字幕块间隔：", self.gap_spinbox)
         subtitle_form.addRow("已有字幕：", self.overwrite_checkbox)
         defaults_layout.addWidget(subtitle_group)
-        hint = QtWidgets.QLabel(
+        hint = WrappedHint(
             "主界面的字幕控件仍可用于快速调整；“临时配置”只影响本次右键操作，"
             "不会修改这里的全局默认值。",
             defaults_tab,
@@ -176,6 +206,40 @@ class TaskAudioSubtitleSettingsPage:
         defaults_layout.addWidget(hint)
         defaults_layout.addStretch(1)
         tabs.addTab(defaults_tab, "默认与菜单")
+
+        check_tab = QtWidgets.QWidget(tabs)
+        check_layout = QtWidgets.QVBoxLayout(check_tab)
+        self.check_language = QtWidgets.QCheckBox("生成音频前检查语言", check_tab)
+        check_layout.addWidget(self.check_language)
+        language_label = QtWidgets.QLabel("我接受的语言（可多选，勾选后不再提醒）", check_tab)
+        check_layout.addWidget(language_label)
+        self.languages = QtWidgets.QListWidget(check_tab)
+        self.languages.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.NoSelection)
+        check_layout.addWidget(self.languages, 1)
+        extra_layout = QtWidgets.QFormLayout()
+        self.extra_languages = QtWidgets.QLineEdit(check_tab)
+        self.extra_languages.setPlaceholderText("可选，如 sv、id；多个用逗号隔开")
+        extra_label = QtWidgets.QLabel("其他语言代码：", check_tab)
+        extra_label.setBuddy(self.extra_languages)
+        extra_layout.addRow(extra_label, self.extra_languages)
+        check_layout.addLayout(extra_layout)
+        for control in (language_label, self.languages, extra_label, self.extra_languages):
+            self.check_language.toggled.connect(control.setEnabled)
+        self.check_dates = QtWidgets.QCheckBox("生成音频前检查台词日期和截止时间", check_tab)
+        self.auto_fix_dates = QtWidgets.QCheckBox("自动修正明确的开场日期（仅本次配音和联动字幕）", check_tab)
+        check_layout.addWidget(self.check_dates)
+        check_layout.addWidget(self.auto_fix_dates)
+        self.check_dates.toggled.connect(self.auto_fix_dates.setEnabled)
+        self.check_language.setChecked(True)
+        self.check_dates.setChecked(True)
+        self._load_languages([BASELINE_AUDIO_LANGUAGE])
+        check_hint = WrappedHint(
+            "日期按明确的计划发布日期核对，没填则用当天。只做本地检查，不调用 AI，"
+            "不把历史日期当成过期，也不擅自改动截止日期或任务表原文。", check_tab,
+        )
+        check_hint.setWordWrap(True)
+        check_layout.addWidget(check_hint)
+        tabs.addTab(check_tab, "生成前检查")
 
         profiles_tab = QtWidgets.QWidget(tabs)
         profiles_layout = QtWidgets.QVBoxLayout(profiles_tab)
@@ -201,7 +265,7 @@ class TaskAudioSubtitleSettingsPage:
             buttons.addWidget(button)
         buttons.addStretch(1)
         profiles_layout.addLayout(buttons)
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             "配置名称必须与任务表格中的语音参数一致。双击一项可以编辑。",
             profiles_tab,
         )
@@ -226,6 +290,15 @@ class TaskAudioSubtitleSettingsPage:
             return "{:g}".format(float(value))
         except (TypeError, ValueError):
             return ""
+
+    def _load_languages(self, codes):
+        self.languages.clear()
+        accepted = set(codes)
+        for code, name in AUDIO_LANGUAGE_NAMES.items():
+            item = QtWidgets.QListWidgetItem(f"{name}（{code}）", self.languages)
+            item.setData(QtCore.Qt.ItemDataRole.UserRole, code)
+            item.setCheckState(QtCore.Qt.CheckState.Checked if code in accepted else QtCore.Qt.CheckState.Unchecked)
+        self.extra_languages.setText(", ".join(sorted(accepted.difference(AUDIO_LANGUAGE_NAMES))))
 
     def _refresh_profiles(self, selected_name=""):
         self.profile_table.setRowCount(0)
@@ -364,6 +437,10 @@ class TaskAudioSubtitleSettingsPage:
         self.overwrite_checkbox.setChecked(
             self.settings["overwrite_existing_subtitles"]
         )
+        self.check_language.setChecked(self.settings["check_audio_language"])
+        self._load_languages(self.settings["accepted_audio_languages"])
+        self.check_dates.setChecked(self.settings["check_script_dates"])
+        self.auto_fix_dates.setChecked(self.settings["auto_fix_script_dates"])
         self._refresh_profiles()
 
     def current_settings(self):
@@ -375,6 +452,14 @@ class TaskAudioSubtitleSettingsPage:
             "subtitle_max_words_per_block": self.max_words_spinbox.value(),
             "subtitle_block_gap_ms": self.gap_spinbox.value(),
             "overwrite_existing_subtitles": self.overwrite_checkbox.isChecked(),
+            "check_audio_language": self.check_language.isChecked(),
+            "accepted_audio_languages": sorted(set(_accepted_languages(self.extra_languages.text())).union(
+                self.languages.item(i).data(QtCore.Qt.ItemDataRole.UserRole)
+                for i in range(self.languages.count())
+                if self.languages.item(i).checkState() == QtCore.Qt.CheckState.Checked
+            )),
+            "check_script_dates": self.check_dates.isChecked(),
+            "auto_fix_script_dates": self.auto_fix_dates.isChecked(),
         })
         return settings
 
@@ -565,6 +650,8 @@ class TaskAudioSubtitlePlugin:
     def register(self, context):
         self.context = context
         self._load_config(context.load_config())
+        from app_plugins.builtin.speech_workflow import register_speech_node
+        register_speech_node(context)
         commands = (
             ("audio_only", "生成任务音频【不带字幕】", "show_audio_only", self._audio_only),
             ("audio_with_subtitle", "生成任务音频【带字幕】", "show_audio_with_subtitle", self._audio_with_subtitle),
@@ -734,12 +821,14 @@ class TaskAudioSubtitlePlugin:
             self.start_subtitles(rows, dialog.values())
 
     def generate_all_audio(self, use_task_name=False, with_subtitles=True):
-        rows = range(len(getattr(self.parent, "task_list", []) or []))
-        self.start_audio(rows, with_subtitles, use_task_name)
+        self.start_audio(self._visible_task_rows(), with_subtitles, use_task_name)
 
     def generate_all_subtitles(self):
-        rows = range(len(getattr(self.parent, "task_list", []) or []))
-        self.start_subtitles(rows, self.current_subtitle_settings())
+        self.start_subtitles(self._visible_task_rows(), self.current_subtitle_settings())
+
+    def _visible_task_rows(self):
+        visible_rows = getattr(self.parent, "visibleTaskRows", None)
+        return visible_rows() if callable(visible_rows) else range(len(getattr(self.parent, "task_list", []) or []))
 
     def _target_jobs(self, rows):
         targets = self.context.task_targets(tuple(rows or ()))
@@ -768,12 +857,13 @@ class TaskAudioSubtitlePlugin:
         return Path(job["target_dir"]) / (stem + ".mp3")
 
     def _confirm_audio_language(self, jobs, options):
-        if self._suppress_language_warning_this_run:
+        if not self.settings["check_audio_language"] or self._suppress_language_warning_this_run:
             return True
+        accepted = set(self.settings["accepted_audio_languages"])
         use_task_name = bool(options.get("use_task_name", False))
         unusual = [
             job for job in jobs
-            if job.get("detected_language", job.get("language", "unknown")) != BASELINE_AUDIO_LANGUAGE
+            if normalize_language(job.get("detected_language", job.get("language"))) not in accepted
             and str(getattr(job["task"], "task_audio_text", "") or "").strip()
             and not self._audio_output_path(job, use_task_name).exists()
         ]
@@ -782,14 +872,16 @@ class TaskAudioSubtitlePlugin:
         lines = []
         for job in unusual:
             code = job.get("detected_language", "unknown")
-            name = NON_BASELINE_LANGUAGE_NAMES.get(code, code)
+            name = AUDIO_LANGUAGE_NAMES.get(normalize_language(code), code)
             lines.append(f"{job['label']}：{name}（{code}）")
         dialog = QtWidgets.QMessageBox(self.parent)
         dialog.setIcon(QtWidgets.QMessageBox.Icon.Warning)
         dialog.setWindowTitle("生成音频前检查语言")
+        dialog.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        allowed = "、".join(AUDIO_LANGUAGE_NAMES.get(code, code) for code in sorted(accepted)) or "未设置"
         dialog.setText(
-            f"待生成音频的 {len(unusual)} 个任务不是基准语言（斯洛伐克语），"
-            "或语言未能识别。"
+            f"有 {len(unusual)} 个任务不在你接受的语言列表中，或未能识别。\n"
+            f"当前接受：{allowed}"
         )
         preview = "\n".join(lines[:6])
         if len(lines) > 6:
@@ -814,6 +906,83 @@ class TaskAudioSubtitlePlugin:
             self._suppress_language_warning_this_run = True
         return True
 
+    @staticmethod
+    def _with_date_fix(job, review):
+        task = copy.copy(job["task"])
+        task.task_audio_text = review.corrected_text
+        if review.corrected_chinese is not None:
+            task.task_audio_text_zh = review.corrected_chinese
+        return {**job, "task": task}
+
+    def _date_preflight(self, jobs, options):
+        if not self.settings["check_script_dates"]:
+            return jobs
+        auto_fix = self.settings["auto_fix_script_dates"]
+        reviewed = []
+        alerts = []
+        for job in jobs:
+            task = job["task"]
+            if (not str(getattr(task, "task_audio_text", "") or "").strip()
+                    or not any(str(getattr(task, key, "") or "").strip()
+                               for key in ("task_audio_type", "task_audio_voice_id"))):
+                reviewed.append((job, None))
+                continue
+            result = review_task_dates(task, job.get("detected_language", job.get("language")))
+            if not result.issues or self._audio_output_path(job, options.get("use_task_name", False)).exists():
+                reviewed.append((job, None))
+                continue
+            if auto_fix and result.corrected_text is not None:
+                reviewed.append((self._with_date_fix(job, result), None))
+                self.context.log(f"[任务音频] {job['label']}：已准备开场日期修正，仅用于本次配音和联动字幕，任务表未更改。")
+            else:
+                reviewed.append((job, result))
+                alerts.append((job, result))
+        if not alerts:
+            return [job for job, _review in reviewed]
+        decision = self._confirm_audio_dates(alerts, len(reviewed) - len(alerts))
+        if decision == "cancel":
+            return []
+        selected = []
+        for job, result in reviewed:
+            if result is None:
+                selected.append(job)
+            elif decision == "original":
+                selected.append({**job, "date_override": _date_issue_signature(result)})
+            elif decision == "fix" and result.corrected_text is not None:
+                selected.append(self._with_date_fix(job, result))
+            else:
+                first = result.issues[0].message
+                self.context.log(f"[任务音频] {job['label']}：待核对日期，未调用配音。{first}", level=logging.WARNING)
+        return selected
+
+    def _confirm_audio_dates(self, alerts, eligible_count):
+        dialog = QtWidgets.QMessageBox(self.parent)
+        dialog.setIcon(QtWidgets.QMessageBox.Icon.Warning)
+        dialog.setWindowTitle("生成音频前检查日期")
+        dialog.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        lines = []
+        for job, review in alerts:
+            pieces = [issue.message for issue in review.issues]
+            if review.corrected_text is not None:
+                pieces.extend(f"建议：「{issue.original}」→「{issue.replacement}」" for issue in review.issues)
+            lines.append(f"{job['label']}：{' '.join(pieces)}")
+        dialog.setText(f"{len(alerts)} 个任务的台词有日期问题，尚未调用配音。")
+        preview = "\n".join(lines[:3])
+        if len(lines) > 3:
+            preview += "\n完整清单见「显示详细信息」。"
+            dialog.setDetailedText("\n".join(lines))
+        dialog.setInformativeText(preview + "\n\n修正只用于本次配音和联动字幕，任务表原文不变。")
+        safe = dialog.addButton("仅生成其余任务" if eligible_count else "暂不生成", QtWidgets.QMessageBox.ButtonRole.AcceptRole)
+        allow_fix = any(review.corrected_text is not None for _job, review in alerts)
+        fix = dialog.addButton("应用明确修正，跳过其余问题", QtWidgets.QMessageBox.ButtonRole.ActionRole) if allow_fix else None
+        original = dialog.addButton("确认全部按原文生成", QtWidgets.QMessageBox.ButtonRole.DestructiveRole)
+        cancel = dialog.addButton("取消本批", QtWidgets.QMessageBox.ButtonRole.RejectRole)
+        dialog.setDefaultButton(safe)
+        dialog.setEscapeButton(cancel)
+        dialog.exec()
+        clicked = dialog.clickedButton()
+        return "original" if clicked is original else "fix" if fix and clicked is fix else "skip" if clicked is safe else "cancel"
+
     def start_audio(self, rows, with_subtitles=False, use_task_name=False):
         options = self.current_subtitle_settings()
         options.update({
@@ -834,14 +1003,21 @@ class TaskAudioSubtitlePlugin:
         jobs = self._target_jobs(rows)
         if not jobs:
             return
-        if operation == "audio" and not self._confirm_audio_language(jobs, options):
-            self.context.log("[任务音频] 用户取消：检测到非斯洛伐克语或未识别语言。")
-            return
+        if operation == "audio":
+            options = {**options, "check_script_dates": self.settings["check_script_dates"]}
+            jobs = self._date_preflight(jobs, options)
+            if not jobs:
+                return
+            if not self._confirm_audio_language(jobs, options):
+                self.context.log("[任务音频] 用户取消：检测到未接受的语言或未识别语言。")
+                return
         if callable(getattr(self.context, "submit_background_task", None)):
             config = self.context.load_config()
             serialized = [{**job, "target_dir": str(job["target_dir"]), "task": {
-                key: str(getattr(job["task"], key, "") or "") for key in
-                ("task_name", "task_audio_text", "task_audio_type", "task_audio_voice_id")}}
+                **{key: str(getattr(job["task"], key, "") or "") for key in
+                   ("task_id", "task_name", "task_audio_text", "task_audio_type", "task_audio_voice_id")},
+                **(date_context_snapshot(job["task"]) if options.get("check_script_dates") else {}),
+            }}
                 for job in jobs]
             payload = {"operation": operation, "jobs": serialized, "options": dict(options),
                 "audio_settings": copy.deepcopy(self.audio_settings),
@@ -903,9 +1079,9 @@ class TaskAudioSubtitlePlugin:
             box = QtWidgets.QMessageBox(self.parent)
             box.setWindowTitle("音频与字幕结果")
             box.setText(summary)
-            box.setDetailedText("\n".join(result.get("failures", []) + result.get("paths", [])))
+            box.setDetailedText("\n".join(result.get("date_warnings", []) + result.get("failures", []) + result.get("paths", [])))
             box.exec()
-        handle.set_result_handler(details, pending=bool(result.get("failed")))
+        handle.set_result_handler(details, pending=bool(result.get("failed") or result.get("skipped_date_review")))
 
     def _background_finished(self, handle):
         self._background_handles.pop(handle.task_id, None)
@@ -987,7 +1163,12 @@ class TaskAudioSubtitlePlugin:
 
     def _create_audio(self, task, result_file, progress):
         session = getattr(self.context, 'elevenlabs_binding', None)
-        session_args = {'api_session':session} if session else {}
+        session_args = {
+            'is_canceled': getattr(self, '_interrupted', lambda: False),
+            'raise_transport_failure': True,
+        }
+        if session:
+            session_args['api_session'] = session
         voice_id = str(getattr(task, "task_audio_voice_id", "") or "").strip()
         if voice_id:
             created = CreateAudioLatest(
@@ -1103,10 +1284,12 @@ class TaskAudioSubtitlePlugin:
             "missing_audio": 0,
             "skipped_no_voice": 0,
             "skipped_no_text": 0,
+            "skipped_date_review": 0,
             "failed": 0,
             "cancelled": 0,
         }
         failures = []
+        date_warnings = []
         paths = []
         self._interrupted = interrupted
         total = len(jobs)
@@ -1131,6 +1314,16 @@ class TaskAudioSubtitlePlugin:
                         if not str(getattr(task, "task_audio_text", "") or "").strip():
                             stats["skipped_no_text"] += 1
                             continue
+                        if options.get("check_script_dates"):
+                            # A queue can cross midnight or a cutoff. Recheck
+                            # before TTS, but respect an unchanged explicit override.
+                            date_result = review_task_dates(task, job.get("detected_language", job.get("language")))
+                            if date_result.issues and job.get("date_override") != _date_issue_signature(date_result):
+                                stats["skipped_date_review"] += 1
+                                warning = f"{label}：待核对日期，未调用配音。{date_result.issues[0].message}"
+                                date_warnings.append(warning)
+                                progress(warning, logging.WARNING)
+                                continue
                         data_directory(target_dir).ensure(parents=True, exist_ok=True)
                         progress(f"[{index}/{total}] {label}")
                         if self._create_audio(task, audio_file, progress):
@@ -1166,7 +1359,9 @@ class TaskAudioSubtitlePlugin:
                     stats["cancelled"] = total - index + 1
                     break
                 stats["failed"] += 1
-                failures.append(f"{label}：{type(error).__name__}: {error}")
+                task_id = str(getattr(task, "task_id", "") or index)[:48]
+                reason = " ".join(redact_sensitive_text(str(error)).split())
+                failures.append(f"任务 {task_id}：{reason or type(error).__name__}")
                 progress(failures[-1], logging.ERROR)
             finally:
                 if item_progress is not None:
@@ -1180,7 +1375,12 @@ class TaskAudioSubtitlePlugin:
         )
         if stats["cancelled"]:
             summary += f"、取消 {stats['cancelled']}"
-        return {"summary": summary, "failures": failures, "paths": paths, **stats}
+        if stats["skipped_date_review"]:
+            summary += f"；待核对日期 {stats['skipped_date_review']}（未生成）"
+        if failures:
+            first = failures[0]
+            summary += f"\n首个失败：{first[:180]}{'…' if len(first) > 180 else ''}"
+        return {"summary": summary, "failures": failures, "date_warnings": date_warnings, "paths": paths, **stats}
 
 
 class _AudioJobService:

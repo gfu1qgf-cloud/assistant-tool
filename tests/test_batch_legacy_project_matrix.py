@@ -162,7 +162,7 @@ class LegacyProjectMatrixTests(unittest.TestCase):
         data['resource_orders']={'backgrounds':['b.mp4','a.mp4']};data['backgrounds']=['a.mp4','b.mp4']
         self.install(data)
         state=ProfileStore(self.store.directory,'old').load();settings=state['settings']
-        self.assertEqual(settings['video_encoder'],'cpu');self.assertEqual(settings['export_workers'],2)
+        self.assertEqual(settings['video_encoder'],'auto');self.assertEqual(settings['export_workers'],2)
         self.assertEqual((settings['canvas_width'],settings['canvas_height']),(640,480))
         self.assertEqual(settings['body_color'],'#123456');self.assertEqual(settings['music_volume'],31)
         self.assertEqual(state['resource_orders'],data['resource_orders'])

@@ -354,7 +354,7 @@ class ContactSheetVideoTests(unittest.TestCase):
         self.assertTrue(all(cut.kind == "定时补帧" for cut in cuts))
 
 
-@unittest.skipUnless(importlib.util.find_spec("PyQt6"), "PyQt6 not available")
+@unittest.skipUnless(importlib.util.find_spec("PySide6"), "PySide6 not available")
 class ContactSheetUiTests(unittest.TestCase):
     @staticmethod
     def _ui_module():

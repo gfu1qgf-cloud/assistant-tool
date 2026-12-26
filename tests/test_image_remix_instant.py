@@ -238,7 +238,8 @@ class InstantUITests(unittest.TestCase):
 
     def test_confirmation_explicitly_warns_standard_price(self):
         self.dialog.prompt.setPlainText('a landscape'); self.dialog.output.setText(str(self.root))
-        with patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.StandardButton.No) as question:
+        with patch.object(self.plugin, 'submission_credential', return_value='test-credential'), \
+             patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.StandardButton.No) as question:
             self.dialog.generate_clicked()
         self.assertIn('不享受Batch折扣', question.call_args.args[2])
 

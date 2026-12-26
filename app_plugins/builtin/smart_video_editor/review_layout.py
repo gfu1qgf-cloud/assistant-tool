@@ -1,16 +1,18 @@
 """Presentation only: reuse existing controls and slots, without editing rules."""
 from qt_compat import QtCore, QtGui, QtWidgets
+from .review_style import heading, surface
 
 
 class ButtonAction(QtGui.QAction):
     """Menus follow the real button's enabled state and invoke its existing slot."""
-    def __init__(self, menu, button, title=None):
+    def __init__(self, menu, button, title=None, *, hide_button=True):
         super().__init__(title or button.text(), menu)
         self.button = button
         self.setEnabled(button.isEnabled())
         self.setToolTip(button.toolTip())
         button.installEventFilter(self)
-        button.hide()
+        if hide_button:
+            button.hide()
         self.triggered.connect(lambda _checked=False: button.click())
         menu.addAction(self)
 
@@ -51,7 +53,10 @@ def form_group(title, rows, parent):
     form.setRowWrapPolicy(form.RowWrapPolicy.WrapLongRows)
     form.setFieldGrowthPolicy(form.FieldGrowthPolicy.AllNonFixedFieldsGrow)
     for label, widget in rows:
-        form.addRow(label, widget)
+        if label:
+            form.addRow(label, widget)
+        else:
+            form.addRow(widget)
         widget.show()
     return group
 
@@ -60,8 +65,10 @@ def scroll_page(widget, parent):
     scroll = QtWidgets.QScrollArea(parent)
     scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
     scroll.setWidgetResizable(True)
-    scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    # At large font sizes some controls have a real minimum width. When
+    # needed allow the user to scroll to them instead of hiding their edge.
     scroll.setWidget(widget)
+    surface(widget, "editorScrollBody")
     widget.show()
     return scroll
 
@@ -71,16 +78,17 @@ def arrange_timeline(review, toolbar, refresh_button):
     while toolbar.count():
         item = toolbar.takeAt(0)
         if item.widget(): item.widget().hide()
-    toolbar.addWidget(QtWidgets.QLabel("任务", review))
+    toolbar.addWidget(heading("任务", review))
     review.task_combo.setMinimumContentsLength(12)
     review.task_combo.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
     toolbar.addWidget(review.task_combo, 1); review.task_combo.show()
+    toolbar.addWidget(review.previous_task_button)
+    toolbar.addWidget(review.next_task_button)
     toolbar.addWidget(review.task_refresh_button)
     review.task_refresh_button.setVisible(review._task_refresh_available and not review.breath_only)
     filter_label = QtWidgets.QLabel("筛选", review)
     toolbar.addWidget(filter_label)
     toolbar.addWidget(review.task_filter_combo); review.task_filter_combo.show()
-    review.missing_task_count_label.setWordWrap(True)
     review.missing_task_count_label.setMinimumWidth(150)
     review.missing_task_count_label.setMaximumWidth(180)
     toolbar.addWidget(review.missing_task_count_label); review.missing_task_count_label.show()
@@ -95,10 +103,11 @@ def arrange_timeline(review, toolbar, refresh_button):
         ButtonAction(edit_menu, button, title)
     edit_menu.addSeparator()
     for button in (review.mark_delete_start_button, review.mark_delete_end_button,
-                   review.restore_removed_button, review.clear_manual_button):
-        ButtonAction(edit_menu, button)
+                   review.restore_removed_button):
+        ButtonAction(edit_menu, button, hide_button=False)
+    ButtonAction(edit_menu, review.clear_manual_button)
     for button in (review.zoom_fit_button, review.zoom_in_button, review.zoom_out_button, refresh_button):
-        ButtonAction(view_menu, button)
+        ButtonAction(view_menu, button, hide_button=button is not review.zoom_fit_button)
     view_menu.addSeparator()
     ButtonAction(view_menu, review.previous_missing_task_button)
     ButtonAction(view_menu, review.next_missing_task_button)
@@ -124,12 +133,6 @@ def arrange_timeline(review, toolbar, refresh_button):
     layout.addWidget(form_group("人声检测参数", [
         ("开始阈值", review.vad_threshold_spinbox), ("结束阈值", review.vad_neg_threshold_spinbox),
         ("最短人声", review.vad_min_speech_spinbox), ("人声保护", review.vad_speech_pad_spinbox)], breath))
-    actions = QtWidgets.QHBoxLayout()
-    for button in (review.apply_breath_button, review.save_breath_defaults_button):
-        actions.addWidget(button); button.show()
-    layout.addLayout(actions)
-    review.breath_status_label.setWordWrap(True)
-    layout.addWidget(review.breath_status_label); review.breath_status_label.show()
     layout.addStretch(1)
 
     subtitles = review.subtitle_settings_panel
@@ -143,22 +146,22 @@ def arrange_timeline(review, toolbar, refresh_button):
         ("字幕块间隔", review.subtitle_gap_spinbox),
         ("", review.subtitle_line_break_checkbox)], subtitles))
     layout.addWidget(form_group("识别模型（保存并重启后生效）", [("模型", review.subtitle_model_combo)], subtitles))
-    review.subtitle_settings_status.setWordWrap(True)
     layout.addWidget(review.subtitle_settings_status); review.subtitle_settings_status.show()
     layout.addWidget(review.save_subtitle_defaults_button); review.save_subtitle_defaults_button.show()
     layout.addStretch(1)
 
     if not review.breath_only:
         comparison = review.comparison_panel
-        comparison.setTitle("任务语音核对")
+        comparison.setTitle("任务文案")
         layout = fresh_layout(comparison)
         layout.setContentsMargins(6, 6, 6, 6)
         tabs = QtWidgets.QTabWidget(comparison)
+        tabs.setObjectName("editorScriptTabs")
         full_text = QtWidgets.QWidget(tabs)
         full_layout = QtWidgets.QVBoxLayout(full_text)
         full_layout.setContentsMargins(0, 0, 0, 0)
         full_layout.addWidget(review.task_script_text); review.task_script_text.show()
-        tabs.addTab(full_text, "完整任务语音（点击片段定位原文）")
+        tabs.addTab(full_text, "完整文案")
         current = QtWidgets.QWidget(tabs)
         current_layout = QtWidgets.QGridLayout(current)
         current_layout.addWidget(QtWidgets.QLabel("正确原文", current), 0, 0)
@@ -188,11 +191,27 @@ def arrange_timeline(review, toolbar, refresh_button):
     review.task_decision_panel.layout().addLayout(vertical)
     right.setParent(review)  # Remove the old third splitter child.
     inspector = QtWidgets.QTabWidget(review.body_splitter)
-    inspector.setMinimumWidth(285)
+    inspector.setMinimumWidth(290)
+    inspector.setObjectName("editorInspector")
+    inspector.tabBar().setObjectName("editorInspectorBar")
     review.inspector_tabs = inspector
     inspector.addTab(scroll_page(right, inspector), "问题处理")
-    inspector.addTab(scroll_page(breath, inspector), "气口裁切")
+    breath_page = QtWidgets.QWidget(inspector)
+    breath_page_layout = QtWidgets.QVBoxLayout(breath_page)
+    breath_page_layout.setContentsMargins(6, 6, 6, 0)
+    actions = QtWidgets.QHBoxLayout()
+    for button in (review.apply_breath_button, review.save_breath_defaults_button):
+        actions.addWidget(button)
+        button.show()
+    breath_page_layout.addLayout(actions)
+    breath_page_layout.addWidget(review.breath_status_label)
+    review.breath_status_label.show()
+    breath_page_layout.addWidget(scroll_page(breath, breath_page), 1)
+    inspector.addTab(breath_page, "气口裁切")
     inspector.addTab(scroll_page(subtitles, inspector), "字幕设置")
+    if not review.breath_only:
+        review.subtitle_review_tab = inspector.addTab(
+            scroll_page(review.subtitle_review, inspector), "字幕核对")
     if review.breath_only:
         inspector.setTabVisible(0, False); inspector.setTabVisible(2, False)
         inspector.setCurrentIndex(1)
@@ -211,11 +230,11 @@ def arrange_timeline(review, toolbar, refresh_button):
         control.ensurePolished()
         control.setMaximumWidth(control.sizeHint().width() + 12)
     # The canvas is 260 px high; leave room for its horizontal scrollbar.
-    review.timeline_scroll.setMinimumHeight(278)
+    review.timeline_scroll.setMinimumHeight(274)
     review.timeline_scroll.setMaximumHeight(290)
 
 
-def arrange_review_footer(dialog, layout, buttons, hint):
+def arrange_review_footer(dialog, header, buttons, hint):
     """Three primary actions, the remainder grouped under explicit menus."""
     open_button, report, copy_report, save, close = buttons
     bar = QtWidgets.QMenuBar(dialog)
@@ -237,11 +256,19 @@ def arrange_review_footer(dialog, layout, buttons, hint):
     help_menu = bar.addMenu("使用帮助")
     action = help_menu.addAction("核对与导出说明")
     action.triggered.connect(lambda: QtWidgets.QMessageBox.information(dialog, "核对流程", hint.text()))
+    keys = help_menu.addAction("键盘快捷键")
+    keys.triggered.connect(lambda: QtWidgets.QMessageBox.information(
+        dialog, "智能剪辑快捷键",
+        "空格  播放或暂停\nAlt+PageUp / Alt+PageDown  上一任务或下一任务\n"
+        "F7  下一处导出阻碍\nF8 / Shift+F8  下一个或上一个问题\n"
+        "F9 / Shift+F9  下一处或上一处字幕差异\nF10  试听当前字幕\n"
+        "Alt+I  记删除起点\nAlt+O  删到播放头\nAlt+R  恢复播放头所在灰段\n"
+        "Ctrl+S  保存核对结果",
+    ))
     hint.hide()
     close.setText("关闭（保留分析结果）")
     save.setText("保存核对")
     dialog.export_button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Minimum, QtWidgets.QSizePolicy.Policy.Fixed)
-    dialog.export_button.setStyleSheet("QPushButton { padding:6px 16px; border-radius:4px; }"
-                                      "QPushButton:enabled { background:#2463a4; color:white; }")
-    layout.insertWidget(0, bar)
+    dialog.export_button.setObjectName("editorPrimary")
+    header.addWidget(bar)
     dialog.review_menu_bar = bar

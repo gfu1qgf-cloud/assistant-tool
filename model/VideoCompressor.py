@@ -216,6 +216,7 @@ def compress_video(src_file, config):
         text=True,
         encoding="utf-8",
         errors="ignore",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
     recent_lines = deque(maxlen=20)

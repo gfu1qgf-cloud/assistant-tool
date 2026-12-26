@@ -1,5 +1,6 @@
 from model.AppDataStorage import data_io, data_file, data_directory
 from model.QtThreadLifecycle import connect_thread_finished, thread_is_active
+from contextlib import contextmanager
 import json
 import logging
 import os
@@ -25,7 +26,7 @@ from app_plugins.builtin import (
     ImageRemixPlugin,
     BatchTextVideoPlugin,
     VideoStitchPlugin,
-    FlowAssistantPlugin,
+    ChromeLauncherPlugin,
     CodexAccountSwitcherPlugin,
     AntigravityAccountSwitcherPlugin,
     DailyTasksPlugin,
@@ -43,15 +44,21 @@ from app_plugins.builtin import (
     TaskDeliveryPlugin,
     WasteReminderPlugin,
     TemporaryTotpPlugin,
+    QRToolsPlugin,
+    QuickWorkbenchPlugin,
+    PacketVideoPlugin,
 )
 from PYUI.main_setting_pyui import MainSettingDialog
 from PYUI.main_workspace_layout import MainWorkspaceLayout, PluginPanelScrollArea
+from PYUI.task_language_tooltip import TASK_HOVER_TEXT_ROLE, task_hover_text, tooltip_html
+from PYUI.task_color_marks import TaskColorMarks
 from PYUI.gemini_keys_pyui import GeminiKeysDialog
 from model.GeminiKeyManager import (
     GeminiKeyManager, KEYS_CONFIG_KEY, STATUSES_CONFIG_KEY,
     key_id, merge_statuses, normalize_keys,
 )
 from model.GeminiKeyRecovery import preserve_unedited_keys
+from model.AIProviderKeys import KEYS_CONFIG_KEY as AI_PROVIDER_KEYS_CONFIG_KEY
 from model.AppTheme import UI_THEME_CONFIG_KEY, apply_ui_theme
 from model.ConfigHotReload import ConfigHotReload
 from model.BackgroundTaskSettings import CONFIG_KEY as BACKGROUND_TASKS_CONFIG_KEY
@@ -70,7 +77,9 @@ from globalValue import globalValue
 from model.AppLogger import configure_application_logging
 from model.AudioHelper import CreateTTSAudio, CreateAudio, CreateAudio3, CreateAudioLatest
 from model.ClipboardHelper import set_internal_clipboard_text
-from model.ProjectInitializer import initialize_project_directory, task_table_template_candidates
+from model.ProjectInitializer import (
+    create_task_directories, initialize_project_directory, task_table_template_candidates,
+)
 from model.ApiKeyHelper import (
     API_KEY_STATUSES_CONFIG_KEY,
     format_unix_time,
@@ -120,9 +129,11 @@ from model.TaskTableSchema import (
     field_label,
     load_task_table_schema,
 )
+from model.TaskFileDrop import KEEP_ARCHIVE_FOLDERS_KEY
 from model.UiInterval import IntervalPrompt
 from model.VideoHelper import FeatureMatcher
 from PYUI.task_loading import TaskLoadController
+from PYUI.task_file_drop import TaskFileDropController
 
 
 def _missing_task_table_message(today_dir, file_name):
@@ -279,7 +290,7 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         self.setupNotificationTray()
         self.plugin_host = PluginHost(self)
         from app_paths import APP_ROOT
-        self.background_task_history_path = DATA_ROOT / 'logs' / 'background_tasks.json'
+        self.background_task_history_path = DATA_ROOT / 'logs' / 'background_tasks.sqlite3'
         self.background_tasks = self.plugin_host.background_tasks
         self._background_exit_pending = False
         self.background_tasks.idle.connect(self.onBackgroundTasksIdle)
@@ -303,7 +314,11 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         )
         self.script_segmenter_plugin = self.plugin_host.install(ScriptSegmenterPlugin())
         self.document_formatter_plugin = self.plugin_host.install(DocumentFormatterPlugin())
-        self.temporary_totp_plugin = self.plugin_host.install(TemporaryTotpPlugin())
+        self.quick_workbench_plugin = self.plugin_host.install(QuickWorkbenchPlugin())
+        # QR tools and temporary TOTP now live inside Quick Workbench.
+        self.temporary_totp_plugin = self.quick_workbench_plugin
+        self.qr_tools_plugin = self.quick_workbench_plugin
+        self.packet_video_plugin = self.plugin_host.install(PacketVideoPlugin())
         self.ai_agent_assistant_plugin = self.plugin_host.install(AIAgentAssistantPlugin())
         self.google_drive_browser_plugin = self.plugin_host.install(GoogleDriveBrowserPlugin())
         self.sheet_monitor_plugin = self.plugin_host.install(SheetMonitorPlugin())
@@ -320,10 +335,7 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
                 self.appendLog("Facebook 分镜插件加载失败，已跳过。", level=logging.ERROR)
                 logging.exception("Facebook 分镜插件加载失败")
         self.task_delivery_plugin = self.plugin_host.install(TaskDeliveryPlugin())
-        self.flow_assistant_plugin = self.plugin_host.install(FlowAssistantPlugin())
-        # One host plugin owns Chrome profiles/hotkey and Flow; keep the old
-        # controller alias for launch, connection setup and existing callers.
-        self.chrome_plugin = self.flow_assistant_plugin.browser_launcher
+        self.chrome_plugin = self.plugin_host.install(ChromeLauncherPlugin())
         self.codex_account_switcher_plugin = self.plugin_host.install(
             CodexAccountSwitcherPlugin()
         )
@@ -400,6 +412,9 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         self.updateActionShortcutTooltips()
 
         self.task_list = [] #type:list[TaskData]
+        self.task_color_marks = TaskColorMarks(self.task_table_widget)
+        self.task_file_drop = TaskFileDropController(self, self.task_table_widget)
+        self.task_pages.page_changed.connect(self.task_file_drop.clear)
 
         self.task_table_widget.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
 
@@ -430,6 +445,19 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         self.main_menu_bar = QtWidgets.QMenuBar(self)
         self.main_menu_bar.setObjectName('main_menu_bar')
         self.tools_menu = self.main_menu_bar.addMenu('工具')
+        self.feature_search_action = self.tools_menu.addAction('查找功能…')
+        self.feature_search_action.setShortcut(QtGui.QKeySequence("Ctrl+K"))
+        self.feature_search_action.triggered.connect(self.openFeatureSearch)
+        self.tools_menu.addSeparator()
+        self._feature_navigation = []
+        for title, keywords, callback in (
+            ("后台任务", "队列 进度 失败 导出 结果", lambda: self.tabWidget.setCurrentWidget(self.background_tasks_page)),
+            ("程序设置", "偏好 配置", self.openSettings),
+            ("插件管理", "启用 禁用", lambda: self.plugin_host.open_manager()),
+        ):
+            action = QtGui.QAction(title, self)
+            action.triggered.connect(lambda _checked=False, run=callback: run())
+            self._feature_navigation.append((action, keywords))
         self.gemini_keys_action = self.tools_menu.addAction('AI 密钥管理 · Gemini…')
         self.gemini_keys_action.setToolTip('所有插件共用的 Gemini Key、可用状态与冷却时间')
         self.gemini_keys_action.triggered.connect(self.openGeminiKeyManager)
@@ -458,6 +486,20 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         )
         self.flow_guard_action.toggled.connect(self.toggleFlowParameterGuard)
         self.gridLayout.setMenuBar(self.main_menu_bar)
+
+    def openFeatureSearch(self):
+        from PYUI.feature_search import FeatureSearchDialog
+
+        dialog = FeatureSearchDialog(self, [
+            *self._feature_navigation,
+            (self.offline_mode_action, "网络"),
+            (self.gemini_keys_action, "API Key"),
+        ])
+        try:
+            if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+                dialog.trigger_chosen()
+        finally:
+            dialog.deleteLater()
 
     def setupOfflineModeIndicator(self):
         self.network_mode_label = QtWidgets.QLabel(self.main_menu_bar)
@@ -808,7 +850,7 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
             self.plugin_main_frame,
             self.plugin_main_layout,
             compatibility_ids=(
-                "task_audio_subtitle.quick_actions", "flow_assistant.quick_actions",
+                "task_audio_subtitle.quick_actions", "chrome_launcher.quick_actions",
                 "music_ducker.quick_actions", "task_delivery.quick_actions",
             ),
         )
@@ -950,9 +992,15 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         if loader is not None:
             loader.cancel('任务路径或日期已改变，旧读取已取消。')
         self.loaded_project_dir = None
+        if hasattr(self, 'task_color_marks'):
+            self.task_color_marks.bind_project(None)
+        if hasattr(self, 'task_file_drop'):
+            self.task_file_drop.clear()
         if hasattr(self, 'plugin_host'): self.plugin_host.notify_project_changed(None)
 
     def updateGoogleSheetDownloadTarget(self):
+        if hasattr(self, 'task_color_marks'):
+            self.task_color_marks.bind_project(self.loaded_project_dir)
         self.plugin_host.notify_project_changed(self.loaded_project_dir, validated=True)
 
     def startGoogleSheetMonitor(self):
@@ -1158,48 +1206,90 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
     def Critical(self,text):
         QMessageBox.critical(self, "错误", text)
 
-    def loadTask(self):
-        # Capture only widget values here. Config, directory checks, ODS and
-        # language detection all run outside the GUI thread.
+    def _ensureTaskLoader(self):
         if getattr(self, 'task_loader', None) is None:
             self.task_loader = TaskLoadController(self, reader=ReadTaskOds2,
                 schema_loader=load_task_table_schema, missing_message=_missing_task_table_message)
-        return self.task_loader.request(self.task_path_edit.text(),
+        return self.task_loader
+
+    def loadTask(self):
+        # Capture only widget values here. Config, directory checks, ODS and
+        # language detection all run outside the GUI thread.
+        return self._ensureTaskLoader().request(self.task_path_edit.text(),
             self.dateEdit.date().toString('MMdd'), self.config_name)
 
-    def refreshTaskWidget(self, languages=None):
+    @contextmanager
+    def batchTaskTableUpdate(self):
+        """Suspend ResizeToContents and repaints so bulk updates stay O(N) instead of O(N^2)."""
+        depth = getattr(self, '_task_table_batch_depth', 0)
+        self._task_table_batch_depth = depth + 1
+        if depth > 0:
+            try:
+                yield
+            finally:
+                self._task_table_batch_depth -= 1
+            return
         table = self.task_table_widget
+        header = table.horizontalHeader()
         updates = table.updatesEnabled()
-        blocker = QtCore.QSignalBlocker(table)
+        prev_modes = [header.sectionResizeMode(col) for col in range(table.columnCount())]
+        table_blocker = QtCore.QSignalBlocker(table)
         table.setUpdatesEnabled(False)
         try:
-            self._fillTaskWidget(languages)
+            interactive = getattr(QHeaderView, 'Interactive', QHeaderView.ResizeMode.Interactive)
+            header.setSectionResizeMode(interactive)
+            yield
         finally:
+            self._task_table_batch_depth -= 1
+            del table_blocker
+            for col, mode in enumerate(prev_modes):
+                if col < table.columnCount():
+                    header.setSectionResizeMode(col, mode)
+            table.resizeColumnsToContents()
             table.setUpdatesEnabled(updates)
-            del blocker
+            table.viewport().update()
 
-    def _fillTaskWidget(self, languages=None):
+    def _populateTaskRow(self, row, task, language_code):
+        table = self.task_table_widget
+        data_col = [task.task_id, task.admin, task.task_type, task.task_date, task.task_audio_type]
+        language_name = self.getTaskLanguageName(language_code)
+        hover_text = task_hover_text(task, language_name, language_code)
+        tooltip = tooltip_html((hover_text,))
+        background = None
+        if language_code != "sk":
+            background = QtGui.QBrush(QtGui.QColor(self.getTaskLanguageColor(language_code)))
+        dark_fg = QtGui.QBrush(QtGui.QColor("#202124")) if background is not None else None
+        for c_i, c_a in enumerate(data_col):
+            item = QtWidgets.QTableWidgetItem(str(c_a or ""))
+            item.setFlags(item.flags() & ~QtCore.Qt.ItemIsEditable)
+            item.setToolTip(tooltip)
+            if c_i == 0:
+                item.setData(TASK_HOVER_TEXT_ROLE, hover_text)
+            if background is not None:
+                item.setBackground(background)
+                item.setForeground(dark_fg)
+            table.setItem(row, c_i, item)
+
+    def refreshTaskWidget(self, languages=None, *, refresh_badges=True):
+        with self.batchTaskTableUpdate():
+            self._fillTaskWidget(languages, refresh_badges=refresh_badges)
+
+    def _fillTaskWidget(self, languages=None, *, refresh_badges=True):
+        if languages is not None and len(languages) != len(self.task_list):
+            raise ValueError('语言检测结果与当前任务不一致，未应用旧结果。')
         self.task_table_widget.clearSelection()
         self.task_table_widget.setRowCount(len(self.task_list))
-        task: TaskData
+        self._task_language_by_row = {}
+        self._task_language_color_by_code = {}
         for index, task in enumerate(self.task_list):
-            data_col = [task.task_id, task.admin, task.task_type, task.task_date, task.task_audio_type]
-            stat_sheet = task.daily_stat_sheet
-            stat_category = task.daily_stat_category
-            stat_tooltip = (
-                "每日统计：{} / {}".format(stat_sheet or "未填写分页", stat_category or "未填写类别")
-                if stat_sheet or stat_category else "每日统计：未分类（不影响原有任务处理）"
-            )
-            for c_i,c_a in enumerate(data_col):
-                item = QtWidgets.QTableWidgetItem(str(c_a or ""))
-                item.setFlags(item.flags() & ~QtCore.Qt.ItemIsEditable)
-                if c_i == 0:
-                    item.setToolTip(stat_tooltip)
-                self.task_table_widget.setItem(index, c_i, item)
+            language_code = languages[index] if languages is not None else self.detectTaskLanguage(task)
+            self._task_language_by_row[index] = language_code
+            self._populateTaskRow(index, task, language_code)
 
-        # 加载完成后立即标记异常语言，不需要再手动点击检测按钮。
-        self.markTaskLanguages(languages)
-        if hasattr(self, 'plugin_host'): self.plugin_host.refresh_task_badges()
+        if hasattr(self, 'task_pages'):
+            self.task_pages.set_tasks(self.task_list)
+        if refresh_badges and hasattr(self, 'plugin_host'):
+            self.plugin_host.refresh_task_badges()
 
     def openTaskDirectoryForRow(self, row, _column):
         if row < 0 or row >= len(self.task_list):
@@ -1224,7 +1314,12 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         selection_model = self.task_table_widget.selectionModel()
         if selection_model is None:
             return []
-        return sorted({index.row() for index in selection_model.selectedRows()})
+        return sorted({index.row() for index in selection_model.selectedRows()
+                       if not self.task_table_widget.isRowHidden(index.row())})
+
+    def visibleTaskRows(self):
+        table = self.task_table_widget
+        return [row for row in range(min(table.rowCount(), len(self.task_list))) if not table.isRowHidden(row)]
 
     def showTaskContextMenu(self, position):
         index = self.task_table_widget.indexAt(position)
@@ -1241,10 +1336,20 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         plugin_actions = self.plugin_host.populate_task_context_menu(menu, rows)
         self.node_workspace.populate_task_menu(menu, rows)
         menu.addSeparator()
+        reload_row_action = menu.addAction(
+            "重载当前任务条目"
+            if len(rows) == 1
+            else f"重载所选 {len(rows)} 个任务条目"
+        )
+        if hasattr(self, 'task_color_marks'):
+            self.task_color_marks.add_menu(menu, rows)
         open_action = menu.addAction(
             "打开任务目录"
             if len(rows) == 1
             else f"打开所选 {len(rows)} 个任务目录"
+        )
+        create_action = menu.addAction(
+            "创建任务文件夹" if len(rows) == 1 else f"创建所选 {len(rows)} 个任务文件夹"
         )
         copy_path_action = menu.addAction("复制任务目录路径")
         menu.addSeparator()
@@ -1257,8 +1362,12 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         )
         if selected in plugin_actions:
             return
-        if selected == open_action:
+        if selected == reload_row_action:
+            self.reloadSelectedTaskRows(rows)
+        elif selected == open_action:
             self.openSelectedTaskDirectories(rows)
+        elif selected == create_action:
+            self.createSelectedTaskDirectories(rows)
         elif selected == copy_path_action:
             self.copySelectedTaskDirectoryPaths(rows)
         elif selected == copy_id_action:
@@ -1267,6 +1376,81 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
             self.copySelectedTaskValues(rows, "task_name", "任务名称")
         elif selected == copy_text_action:
             self.copySelectedTaskValues(rows, "task_audio_text", "语音文案")
+
+    def reloadSelectedTaskRows(self, rows):
+        valid_rows = [row for row in rows if 0 <= row < len(self.task_list)]
+        if not valid_rows:
+            return False
+        if self.loaded_project_dir is None:
+            return self.loadTask()
+        targets = [
+            (row, self.task_list[row].task_type, self.task_list[row].task_id, self.task_list[row].source_row)
+            for row in valid_rows
+        ]
+        return self._ensureTaskLoader().request_rows(
+            self.task_path_edit.text(),
+            self.dateEdit.date().toString('MMdd'),
+            self.config_name,
+            targets,
+        )
+
+    def applyReloadedTaskRows(self, result, targets):
+        by_exact = {}
+        by_type_id = {}
+        for idx, task in enumerate(result.tasks):
+            lang = result.languages[idx] if idx < len(result.languages) else 'unknown'
+            pair = (task, lang)
+            by_exact[(task.task_type, task.task_id, task.source_row)] = pair
+            by_type_id.setdefault((task.task_type, task.task_id), []).append(pair)
+
+        updated_rows = []
+        updated_tasks = []
+        missing_count = 0
+        with self.batchTaskTableUpdate():
+            for row, old_type, old_id, old_source_row in targets:
+                if not (0 <= row < len(self.task_list)):
+                    missing_count += 1
+                    continue
+                matched = by_exact.get((old_type, old_id, old_source_row))
+                if matched is None:
+                    candidates = by_type_id.get((old_type, old_id))
+                    if candidates:
+                        if len(candidates) == 1 or old_source_row is None:
+                            matched = candidates[0]
+                        else:
+                            matched = min(
+                                candidates,
+                                key=lambda pair: abs((pair[0].source_row or 0) - old_source_row),
+                            )
+                if matched is None:
+                    missing_count += 1
+                    continue
+                new_task, new_lang = matched
+                self.task_list[row] = new_task
+                if not hasattr(self, '_task_language_by_row'):
+                    self._task_language_by_row = {}
+                self._task_language_by_row[row] = new_lang
+                self._populateTaskRow(row, new_task, new_lang)
+                updated_rows.append(row)
+                updated_tasks.append(new_task)
+
+            if updated_rows:
+                if hasattr(self, 'task_pages'):
+                    self.task_pages.set_tasks(self.task_list)
+                if hasattr(self, 'task_color_marks'):
+                    self.task_color_marks.bind_project(self.loaded_project_dir)
+                if hasattr(self, 'plugin_host'):
+                    controller = getattr(self.plugin_host, '_task_badge_controller', None)
+                    if controller is not None:
+                        controller.update_rows(self.loaded_project_dir, updated_rows)
+
+        if updated_tasks and self.loaded_project_dir is not None:
+            if any(getattr(task, 'task_reference_link', '') for task in updated_tasks):
+                try:
+                    self.startTaskReferenceDownloads(self.loaded_project_dir, tasks_override=updated_tasks)
+                except Exception as error:
+                    self.appendLog('[任务加载] 条目已重载，附加参考文件核对失败：{}'.format(error), level=logging.WARNING)
+        return updated_rows, missing_count
 
     def taskTargetsForRows(self, rows, require_loaded=True):
         if require_loaded and self.loaded_project_dir is None:
@@ -1361,6 +1545,19 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         set_internal_clipboard_text(text)
         self.appendLog(f"已复制 {len(targets)} 个任务目录路径。", end="")
 
+    def createSelectedTaskDirectories(self, rows=None):
+        targets = self.taskTargetsForRows(self.selectedTaskRows() if rows is None else rows)
+        if not targets:
+            return
+        created, existing, failures = create_task_directories(targets)
+        message = f"创建任务文件夹：新建 {created} 个，已存在 {existing} 个，失败 {len(failures)} 个。"
+        self.appendLog(message + ("\n" + "\n".join(failures) if failures else ""))
+        if failures:
+            details = "\n".join(failures[:12])
+            if len(failures) > 12:
+                details += f"\n另有 {len(failures) - 12} 条，请查看日志。"
+            QMessageBox.warning(self, "部分任务文件夹未创建", message + "\n\n" + details)
+
     def copySelectedTaskValues(self, rows, attribute, label):
         values = []
         for row in rows:
@@ -1375,7 +1572,7 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         set_internal_clipboard_text("\n".join(values))
         self.appendLog(f"已复制 {len(values)} 条{label}。", end="")
 
-    def startTaskReferenceDownloads(self, today_dir):
+    def startTaskReferenceDownloads(self, today_dir, *, tasks_override=None):
         if is_offline():
             self.appendLog('[离线模式] 参考文件自动下载已暂停，本地缓存保留。')
             return
@@ -1387,7 +1584,9 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
             self.appendLog("参考文件仍在后台处理，当前项目已排队核对，不重复启动下载。")
             return
 
-        thread = TaskReferenceDownloadThread([], self, tasks=self.task_list, root_dir=today_dir)
+        target_tasks = self.task_list if tasks_override is None else list(tasks_override)
+        thread = TaskReferenceDownloadThread([], self, tasks=target_tasks, root_dir=today_dir,
+                                             config_path=getattr(self, 'config_name', None))
         thread.log.connect(self.onTaskReferenceDownloadLog)
         thread.completed.connect(self.onTaskReferenceDownloadCompleted)
         connect_thread_finished(thread, self, 'task_reference_download_thread', self.onTaskReferenceDownloadFinished)
@@ -1457,7 +1656,8 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
             language_counts[language_code] = language_counts.get(language_code, 0) + 1
 
             language_name = self.getTaskLanguageName(language_code)
-            tooltip = f"检测语言：{language_name} ({language_code})"
+            hover_text = task_hover_text(task, language_name, language_code)
+            tooltip = tooltip_html((hover_text,))
             background = None
             if language_code != "sk":
                 background = QtGui.QBrush(QtGui.QColor(
@@ -1469,6 +1669,8 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
                 if item is None:
                     continue
                 item.setToolTip(tooltip)
+                if column == 0:
+                    item.setData(TASK_HOVER_TEXT_ROLE, hover_text)
                 if background is None:
                     item.setBackground(QtGui.QBrush())
                 else:
@@ -1697,8 +1899,9 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         if 'config_hot_reload' in changed:
             applied.add('config_hot_reload')
         # These are already read directly from disk when a new operation starts.
-        dynamic = {'daily_quantity_sheet_url', 'daily_quantity_auto_write', 'task_submission_sheet_url', 'elevenlabs_api_keys', 'elevenlabs_alignment_key_id', 'elevenlabs_key_preferences',
-                   'elevenlabs_api_key_statuses', 'task_table_schema'}
+        from model.TransferConcurrency import FILE_TRANSFER_CONFIG_KEY, LEGACY_UPLOAD_WORKERS_KEY
+        dynamic = {FILE_TRANSFER_CONFIG_KEY, LEGACY_UPLOAD_WORKERS_KEY, 'daily_quantity_sheet_url', 'daily_quantity_auto_write', 'task_submission_sheet_url', 'elevenlabs_api_keys', 'elevenlabs_alignment_key_id', 'elevenlabs_key_preferences',
+                   'elevenlabs_api_key_statuses', 'task_table_schema', KEEP_ARCHIVE_FOLDERS_KEY}
         applied.update(changed & dynamic)
         deferred = changed - applied - retry
         parts = []
@@ -1715,7 +1918,7 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
             self.showDesktopNotification('检测到配置文件更新', note)
         return retry
 
-    def openSettings(self, focus_daily_quantity=False, focus_offline=False):
+    def openSettings(self, focus_daily_quantity=False, focus_offline=False, *, focus_ai_provider=None):
         """打开设置对话框"""
         previous_config = self.load_config()
         loaded_whisper_model = globalValue.loaded_whisper_model_name()
@@ -1723,6 +1926,7 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
             self, plugin_host=self.plugin_host,
             focus_daily_quantity=focus_daily_quantity,
             **({'focus_offline': True} if focus_offline else {}),
+            **({'focus_ai_provider': focus_ai_provider} if focus_ai_provider is not None else {}),
         )
         if settings:
             if isinstance(getattr(self, 'config_reload', None), ConfigHotReload):
@@ -1731,11 +1935,17 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
             self.gemini_keys.apply_config(current_config)
             changed_fields = {k for k in set(previous_config) | set(current_config)
                               if previous_config.get(k) != current_config.get(k)}
+            from model.TransferConcurrency import FILE_TRANSFER_CONFIG_KEY, LEGACY_UPLOAD_WORKERS_KEY
+            transfer_keys = {FILE_TRANSFER_CONFIG_KEY, LEGACY_UPLOAD_WORKERS_KEY}
+            if changed_fields & transfer_keys:
+                self.appendLog('[文件传输] 全局上传／下载线程数已保存，下次新任务生效；不会打断当前传输。')
+                if changed_fields <= transfer_keys:
+                    return
             if BACKGROUND_TASKS_CONFIG_KEY in changed_fields:
                 limits=self.plugin_host.apply_background_task_settings(current_config)
                 self.appendLog(f'[后台任务] 并发设置已生效：总{limits["max_parallel"]}、'
                     f'媒体{limits["kind_limits"]["media"]}、联网{limits["kind_limits"]["network"]}；保留资源和模型锁。')
-                if changed_fields <= {BACKGROUND_TASKS_CONFIG_KEY}:
+                if changed_fields <= ({BACKGROUND_TASKS_CONFIG_KEY} | transfer_keys):
                     return
             if OFFLINE_CONFIG_KEY in changed_fields:
                 self.updateOfflineModeIndicator(current_config)
@@ -1744,6 +1954,9 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
                     return
             if changed_fields and changed_fields <= {KEYS_CONFIG_KEY, STATUSES_CONFIG_KEY}:
                 self.appendLog('[AI 密钥] Gemini 配置已更新，无需重启插件或模型。')
+                return
+            if changed_fields == {AI_PROVIDER_KEYS_CONFIG_KEY}:
+                self.appendLog('[AI 服务密钥] 已保存，下次请求生效；已有批次仍按原 Key 收取。')
                 return
             if changed_fields and changed_fields <= {
                 'elevenlabs_api_keys', 'elevenlabs_api_key', 'elevenlabs_key_preferences', API_KEY_STATUSES_CONFIG_KEY,
@@ -1860,9 +2073,11 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
                 self.showDesktopNotification('设置未完全生效', message, critical=True)
 
     def updateBackgroundTasksTab(self, _task_id=None):
-        active = sum(row['status'] in {'queued', 'running', 'canceling'} for row in self.background_tasks.records())
+        active = len(self.background_tasks.active_progress())
         index = self.tabWidget.indexOf(self.background_tasks_page)
-        self.tabWidget.setTabText(index, f'后台任务（{active}）' if active else '后台任务')
+        title = f'后台任务（{active}）' if active else '后台任务'
+        if index >= 0 and self.tabWidget.tabText(index) != title:
+            self.tabWidget.setTabText(index, title)
 
     def onBackgroundTasksIdle(self):
         if self._background_exit_pending:

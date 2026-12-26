@@ -23,6 +23,10 @@ class FakePlayer(QtWidgets.QFrame):
         super().__init__(parent)
         self.playing, self.released = False, False
         self.preparations = []
+        self.monitor_audio = None
+
+    def set_monitor_audio(self, volume, muted):
+        self.monitor_audio = (volume, muted)
 
     def is_playing(self):
         return self.playing
@@ -246,9 +250,31 @@ class PlaybackBlurTests(unittest.TestCase):
             self.assertFalse(player.is_playing())
             dialog.play_preview_button.click()
             self.assertTrue(player.is_playing())
-            dialog.playback_slider.setValue(4200)
-            dialog.seek_preview()
+            controls = dialog.playback_controls
+            self.assertTrue(controls.isVisibleTo(dialog))
+            export_settings = dialog.read_settings()
+            revision = dialog.store.current_revision()
+            prepared_count = len(player.preparations)
+            controls.volume_slider.setValue(25)
+            controls.mute_button.click()
+            self.assertEqual(player.monitor_audio, (.25, True))
+            self.assertEqual(dialog.read_settings(), export_settings)
+            self.assertEqual(dialog.store.current_revision(), revision)
+            self.assertEqual(len(player.preparations), prepared_count)
+            dialog.seek_preview(4200)
             self.assertEqual(player.preparations[-1][-1],4.2)
+            self.assertTrue(player.is_playing())
+            controls.play_button.click()
+            self.assertFalse(player.is_playing())
+            self.assertEqual(controls.play_button.accessibleName(), '播放')
+            controls.forward_button.click()
+            self.assertEqual(player.preparations[-1][-1],9.2)
+            self.assertFalse(player.is_playing())
+            controls.forward_button.click()
+            self.assertAlmostEqual(player.preparations[-1][-1],9.96)
+            self.assertEqual(controls.position_label.text(), '00:10')
+            controls.play_button.click()
+            self.assertEqual(player.preparations[-1][-1],0)
             self.assertTrue(player.is_playing())
             dialog.edit_preview_button.click()
             self.assertFalse(player.is_playing())

@@ -15,6 +15,7 @@ from typing import Dict, List, Optional, Tuple
 from app_paths import DATA_ROOT as APP_ROOT
 from model.GoogleDriveDownloader import DownloadError, parse_drive_link
 from model.GoogleDriveHelper import load_drive_service
+from model.TaskIdentity import DEFAULT_CREATOR_LOCATION, task_sheet_creator
 from model.GoogleSheetsHelper import (
     config_bool,
     config_str,
@@ -35,6 +36,7 @@ from model.TaskTableSchema import (
     normalize_task_table_schema,
     submission_field_label,
 )
+from model.TableRuleLex import CURRENT_RULE, ODS_HEADER_LIMIT, active_code, adjust_task_updates, task_layout
 
 
 # Real spreadsheet targets belong in the ignored local configuration.
@@ -77,13 +79,16 @@ def _submission_columns_for_headers(headers: List[str], schema: Dict) -> Dict[st
     return result
 
 
-def resolve_task_submission_layout(values: List[List[str]], schema=None) -> Tuple[int, Dict[str, int]]:
+def resolve_task_submission_layout(values: List[List[str]], schema=None, *, layout_rule=CURRENT_RULE) -> Tuple[int, Dict[str, int]]:
     effective_schema = (
         load_task_table_schema()
         if schema is None
         else normalize_task_table_schema(schema)
     )
     settings = effective_schema["submission_sheet"]
+    code = active_code("task_read") if layout_rule is CURRENT_RULE else layout_rule
+    if code is not None:
+        return task_layout(code, values[:max(ODS_HEADER_LIMIT, settings["header_row"])], effective_schema, "google")
     configured_row = int(settings.get("header_row", 0))
     if configured_row:
         if configured_row > len(values):
@@ -458,6 +463,11 @@ def read_task_sheet_rows(
         if schema is None
         else normalize_task_table_schema(schema)
     )
+    table_values = fetch_task_submission_values(service, spreadsheet_id, sheet_name)
+    return parse_task_submission_values(table_values, effective_schema, include_incomplete=include_incomplete)
+
+
+def fetch_task_submission_values(service, spreadsheet_id, sheet_name):
     # Read one consistent snapshot of the worksheet's used range.  Do not put a
     # fixed right edge such as ZZ in the A1 range: Google rejects that request
     # when the worksheet grid has fewer columns.  A quoted sheet name by itself
@@ -470,10 +480,15 @@ def read_task_sheet_rows(
         valueRenderOption="FORMULA",
         majorDimension="ROWS",
     ).execute()
-    table_values = table_response.get("values", [])
+    return table_response.get("values", [])
+
+
+def parse_task_submission_values(table_values, schema, *, include_incomplete=False, layout_rule=CURRENT_RULE):
+    """Parse either the Google snapshot or the local test table."""
     header_row, column_map = resolve_task_submission_layout(
         table_values,
-        effective_schema,
+        schema,
+        layout_rule=layout_rule,
     )
 
     field_names = list(SUBMISSION_FIELD_ORDER)
@@ -624,13 +639,9 @@ def build_task_sheet_updates(
     first_data_row: int = 1,
     default_completion_date: Optional[str] = None,
 ) -> Tuple[List[Dict], List[Dict]]:
-    creator = config_str(
-        config,
-        "task_submission_creator",
-        config_str(config, "review_sheet_submitter"),
-    )
+    creator = task_sheet_creator(config)
     if not creator:
-        raise ValueError("未配置 task_submission_creator，无法填写任务表制作人")
+        raise ValueError(f"请填写「{DEFAULT_CREATOR_LOCATION}」或任务表专用制作人。")
 
     creator_marker = config_str(
         config,
@@ -1145,13 +1156,15 @@ def write_task_submission_links(
     gid = extract_sheet_gid(sheet_url)
     sheet_name, sheet_id = get_sheet_info(service, spreadsheet_id, gid)
     task_schema = load_task_table_schema()
-    header_row, rows, column_map = read_task_sheet_rows(
-        service,
-        spreadsheet_id,
-        sheet_name,
-        schema=task_schema,
-        include_incomplete=True,
-    )
+    read_rule, write_rule = active_code("task_read"), active_code("task_write")
+    before_values = None
+    if read_rule is None and write_rule is None:
+        header_row, rows, column_map = read_task_sheet_rows(
+            service, spreadsheet_id, sheet_name, schema=task_schema, include_incomplete=True)
+    else:
+        before_values = fetch_task_submission_values(service, spreadsheet_id, sheet_name)
+        header_row, rows, column_map = parse_task_submission_values(
+            before_values, task_schema, include_incomplete=True, layout_rule=read_rule)
     if any(bool(record.get("local_is_oral")) for record in records):
         populate_link_only_product_file_names(rows, drive_service=drive_service)
     failed_files = []
@@ -1186,6 +1199,14 @@ def write_task_submission_links(
         else:
             print("任务提交表格没有找到可以安全填写的任务。")
         return 0
+
+    if write_rule is not None:
+        adjust_task_updates(write_rule, updates, matched, sheet_name, column_map)
+    if read_rule is not None or write_rule is not None:
+        latest_values = fetch_task_submission_values(service, spreadsheet_id, sheet_name)
+        if (latest_values != before_values or read_rule != active_code("task_read")
+                or write_rule != active_code("task_write")):
+            raise ValueError("任务表或其 LEX 规则在准备写入期间已改变；本次未写入。")
 
     run_id = f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:8]}"
     prepared_events = [

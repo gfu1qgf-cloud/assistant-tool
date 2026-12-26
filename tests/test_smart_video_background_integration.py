@@ -258,8 +258,8 @@ class SmartVideoBackgroundTests(unittest.TestCase):
             self.assertEqual(background.render_resources({'tasks':[{'output_dir':str(self.root)}]}),())
 
     def test_encoding_and_next_analysis_overlap_even_when_both_reuse_model(self):
+        from app_plugins.builtin.smart_video_editor.recognition import SmartVideoRecognizer
         encoding, analyzing = threading.Event(), threading.Event()
-        loaded = object()
         def export(*_args, **kwargs):
             self.assertIsNone(kwargs['alignment_model'])
             self.assertTrue(callable(kwargs['alignment_model_loader']))
@@ -267,13 +267,13 @@ class SmartVideoBackgroundTests(unittest.TestCase):
             self.release.wait(4)
             return {'completed': [], 'skipped': [], 'failed': []}
         def analyze(jobs, model, settings, **_kwargs):
-            self.assertIs(model, loaded)
+            self.assertIsInstance(model, SmartVideoRecognizer)
             analyzing.set()
             self.release.wait(4)
             return {'tasks': [], 'summary': {'needs_review': True}}
         with patch.object(background, 'export_smart_video_bundle', side_effect=export), \
              patch.object(background, 'analyze_smart_video_jobs', side_effect=analyze), \
-             patch('globalValue.globalValue.get_whisper_model', return_value=loaded) as load:
+             patch('globalValue.globalValue.get_whisper_model') as load:
             first = self.plugin._start_worker('export', {}, bundle=self.bundle, model_loader=Mock())
             self.wait_until(encoding.is_set)
             second = self.plugin._start_worker('analyze', {}, jobs=[{'task_id': '2', 'task_dir': str(self.root / 'next')}], model_loader=Mock())
@@ -282,7 +282,7 @@ class SmartVideoBackgroundTests(unittest.TestCase):
             self.assertEqual(self.manager.get(second.task_id)['status'], 'running')
             self.assertEqual(self.manager.get(first.task_id)['kind'], 'media')
             self.assertEqual(self.manager.get(second.task_id)['kind'], 'media')
-            self.assertEqual(load.call_count, 1)  # Only analysis needs the model yet.
+            load.assert_not_called()  # Analysis only loads a model on a transcription cache miss.
             self.release.set()
             self.wait_until(lambda: not self.manager.is_busy())
 

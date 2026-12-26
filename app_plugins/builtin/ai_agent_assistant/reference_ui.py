@@ -1,6 +1,7 @@
 """Explicit per-operation local image upload review; no network in the dialog."""
 import base64
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.GoogleAccounts import GoogleAccountManager
 from .references import folder_id
 
@@ -11,7 +12,7 @@ class ReferenceUploadDialog(QtWidgets.QDialog):
         self.plugin = plugin; self.manager = GoogleAccountManager()
         self.setWindowTitle('确认上传本地图片'); self.resize(880, 560)
         layout = QtWidgets.QVBoxLayout(self)
-        note = QtWidgets.QLabel('以下本地图片将上传到所选Google Drive目录，随后把链接填入任务表。\n已有Drive链接直接沿用；不会上传整个任务文件夹，也不自动修改共享权限。', self)
+        note = WrappedHint('以下本地图片将上传到所选Google Drive目录，随后把链接填入任务表。\n已有Drive链接直接沿用；不会上传整个任务文件夹，也不自动修改共享权限。', self)
         note.setWordWrap(True); layout.addWidget(note)
         form = QtWidgets.QFormLayout(); self.accounts = QtWidgets.QComboBox(self)
         self.folder = QtWidgets.QLineEdit(plugin.store.settings().get('upload_folder', ''), self)
@@ -36,9 +37,9 @@ class ReferenceUploadDialog(QtWidgets.QDialog):
                     item = QtWidgets.QTableWidgetItem(text); item.setToolTip(text); table.setItem(row, column, item)
                 table.setRowHeight(row, 110); row += 1
         layout.addWidget(table, 1); self.table = table
-        warning = QtWidgets.QLabel('请确认图片正确，且制作Agent有权访问目标目录。取消不会上传，也不会提交这些任务。', self)
+        warning = WrappedHint('请确认图片正确，且制作Agent有权访问目标目录。取消不会上传，也不会提交这些任务。', self)
         warning.setWordWrap(True); layout.addWidget(warning)
-        self.error = QtWidgets.QLabel(self); self.error.setWordWrap(True); layout.addWidget(self.error)
+        self.error = WrappedHint(self); self.error.setWordWrap(True); layout.addWidget(self.error)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel, self)
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setText('确认上传并继续')
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Cancel).setText('取消')

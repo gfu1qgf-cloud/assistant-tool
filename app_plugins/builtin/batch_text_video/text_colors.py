@@ -13,6 +13,12 @@ DEFAULTS = {"color_mode": "fixed", "color_hue_variation": 8.0,
 
 
 def normalize_color(layer):
+    from .text_color_contrast import SETTING, THRESHOLD, DEFAULT_THRESHOLD, MAX_THRESHOLD
+    if SETTING in layer and type(layer[SETTING]) is not bool:
+        raise ValueError("自动增强文字与描边对比必须为开关值。")
+    threshold = layer.setdefault(THRESHOLD, DEFAULT_THRESHOLD)
+    if type(threshold) not in (int, float) or not math.isfinite(threshold) or not 0 <= threshold <= MAX_THRESHOLD:
+        raise ValueError(f"近黑阈值须为0–{MAX_THRESHOLD}%。")
     for key, value in DEFAULTS.items(): layer.setdefault(key, value)
     if layer["color_mode"] not in {"fixed", "family"}:
         raise ValueError("文字颜色模式无效。")
@@ -56,13 +62,16 @@ def family_color(layer, scope="design"):
     return result.name(result.NameFormat.HexArgb if result.alpha() != 255 else result.NameFormat.HexRgb)
 
 
-def resolve_colors(layers, scope="design"):
+def resolve_colors(layers, scope="design", *, palette_scope=None):
     result = copy.deepcopy(layers)
     from .components import walk_components
     for layer in walk_components(result):
         from .palette_rules import resolve_object
-        resolved=resolve_object(layer,scope);layer.clear();layer.update(resolved)
+        resolved=resolve_object(layer,palette_scope or scope);layer.clear();layer.update(resolved)
         if layer.get("kind") in {"title", "body", "text", "caption"} and layer.get("color_mode", "fixed") == "family":
+            from .text_color_contrast import RUNTIME, enabled
+            if enabled(layer):
+                layer[RUNTIME] = True
             layer["color"] = family_color(layer, scope)
             # Runtime clone only: prevents a second render pass re-randomizing
             # an already-picked color. Stored settings/base color stay intact.

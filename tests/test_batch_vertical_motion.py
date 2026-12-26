@@ -110,7 +110,7 @@ class VerticalMotionTests(unittest.TestCase):
                 for vertical in ("top", "center", "bottom"):
                     image, _ = render_text_box(text(text="AB\nC", font="Segoe UI", font_min=54, font_max=54,
                         writing_mode=mode, align=align, vertical=vertical), 360, 640)
-                    signatures.add(bytes(image.constBits().asstring(image.sizeInBytes())))
+                    signatures.add(bytes(image.constBits()))
         self.assertEqual(len(signatures), 18)
 
     def test_vertical_scroll_keeps_columns_and_rejects_width_overflow(self):
@@ -240,7 +240,7 @@ class NativeVerticalMotionTests(unittest.TestCase):
         def pillow(value):
             image = value.convertToFormat(QtGui.QImage.Format.Format_RGBA8888)
             return Image.frombytes("RGBA", (image.width(), image.height()),
-                image.constBits().asstring(image.sizeInBytes())).convert("RGB")
+                bytes(image.constBits())).convert("RGB")
         return sum(ImageStat.Stat(ImageChops.difference(pillow(a), pillow(b))).mean)/3
 
     def state(self, root, layers, duration=2):

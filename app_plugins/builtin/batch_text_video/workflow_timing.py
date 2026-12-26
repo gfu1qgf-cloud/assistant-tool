@@ -103,11 +103,20 @@ def caption_plane(operation, name, filter_name, style, context, video_info, timi
         args=[]
         append_native(args,filters,plane,'caption_cursor',Path(directory)/name,clip_layer,width,height,local_duration,fps,len(inputs))
         inputs+=tuple(tuple(args[i:i+2]) for i in range(0,len(args),2));plane='caption_cursor'
-    timed = (add_timed_plane(filters, plane, "caption_timed", width, height, duration, fps, timing, center=center)
-             if timing is not None else plane)
     from .layer_timing import active, expression
+    from .layer_transform import angle, rotated_overlay
     enable = f":enable='{expression(clip_layer, duration)}'" if clip_layer and active(clip_layer) else ''
-    filters.append(f"[input][{timed}]overlay=0:0:format=auto:eof_action=pass{enable}[output]")
+    if clip_layer and angle(clip_layer) and timing is None:
+        rotated_overlay(filters, 'input', plane, 'output', clip_layer, width, height, enable=enable)
+    else:
+        if clip_layer and angle(clip_layer):
+            filters.append(f"color=c=black@0:s={width}x{height}:r={float(fps):.9f}:d={local_duration:.9f},"
+                           "format=rgba[caption_blank]")
+            rotated_overlay(filters, 'caption_blank', plane, 'caption_transformed', clip_layer, width, height)
+            plane = 'caption_transformed'
+        timed = (add_timed_plane(filters, plane, "caption_timed", width, height, duration, fps, timing, center=center)
+                 if timing is not None else plane)
+        filters.append(f"[input][{timed}]overlay=0:0:format=auto:eof_action=pass{enable}[output]")
     context.check_canceled()
     return (VideoFilterFragment(operation.video, inputs, tuple(filters)),)
 
@@ -136,8 +145,8 @@ def timing_node():
     from .workflow_timing_ui import timing_inspector
     return NodeDefinition(KIND, "显示时段 · 出入场",
         inputs=(NodePort("operations", "叠加内容", "operations", multiple=True),
-                NodePort("start", "开始秒 · 覆盖设置", "number", required=False),
-                NodePort("end", "结束秒 · 0到视频末尾", "number", required=False)),
+                NodePort.bound("start", "开始秒 · 覆盖设置", "number"),
+                NodePort.bound("end", "结束秒 · 0到视频末尾", "number")),
         outputs=(NodePort("operations", "定时叠加操作", "operations"),),
         parameters=(NodeParameter("start", "开始显示（秒）", "number", 0., 0, 86400),
                     NodeParameter("end", "结束显示（秒；0＝视频末尾）", "number", 0., 0, 86400),

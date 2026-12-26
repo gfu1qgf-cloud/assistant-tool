@@ -11,8 +11,11 @@ DEFAULT_SETTINGS = {"durations": [6, 8, 10], "preferred_seconds": 10,
                     "boundary_strategy": "fewest", "total_limit_seconds": 180}
 ABBREVIATIONS = {"dr", "prof", "mr", "mrs", "ms", "sv", "napr", "tzv", "resp", "str", "č", "atď"}
 SPECIAL = re.compile(r"https?://[^\s<>]+|[\w.+-]+@[\w.-]+\.[\w-]+", re.UNICODE)
-SHORT_TAIL_SECONDS = 3.0
-TAIL_MERGE_OVERRUN_SECONDS = 3.0
+PHRASE_TOLERANCE_SECONDS = 0.3
+MAX_PHRASE_OVERRUN_SECONDS = 3.0
+# Beyond the small tolerance, about 1.2 seconds costs as much as one extra clip.
+OVERRUN_COST_SCALE_SECONDS = 1.2
+NUMERIC_RANGE_DASHES = "\u2012\u2013\u2014\u2212"
 
 
 def _number(value, default, low, high):
@@ -59,7 +62,8 @@ def _reading_word_units(word):
     """
     digits = sum(character.isdigit() for character in word)
     letters = sum(character.isalnum() and not character.isdigit() and not _cjk(character) for character in word)
-    connectors = sum(character in ".,:/\u2010\u2011-" and word[index-1].isdigit() and word[index+1].isdigit()
+    connectors = sum(character in ".,:/\u2010\u2011-" + NUMERIC_RANGE_DASHES
+                     and word[index-1].isdigit() and word[index+1].isdigit()
                      for index, character in enumerate(word) if 0 < index < len(word)-1)
     return digits + connectors + (max(1, letters / 12) if letters else 0)
 
@@ -93,6 +97,9 @@ def word_spans(text):
                   and _word_character(text[index + 1])):
                 index += 1
             elif (character in ".,:/" and text[index - 1].isdigit()
+                  and index + 1 < len(text) and text[index + 1].isdigit()):
+                index += 1
+            elif (character in NUMERIC_RANGE_DASHES and text[index - 1].isdigit()
                   and index + 1 < len(text) and text[index + 1].isdigit()):
                 index += 1
             else:
@@ -156,52 +163,60 @@ def _oversize_warning(start, end):
 
 
 def _punctuation_first_choices(prefix, boundaries, settings, canceled, links):
-    """Fill complete punctuation-delimited phrases, then retreat if needed.
-
-    Never start the next phrase merely to fill unused time. If the first phrase
-    itself is too long, fall back to whole words; the original text is untouched.
-    """
-    count, start = len(boundaries), 0
-    maximum, padding = max(settings["durations"]), settings["padding_seconds"]
+    """Compare complete plans using the same scoring at every position."""
+    count = len(boundaries)
+    durations = settings["durations"]
+    maximum, padding = max(durations), settings["padding_seconds"]
+    small_limit = maximum + PHRASE_TOLERANCE_SECONDS
+    cap = maximum + MAX_PHRASE_OVERRUN_SECONDS
+    epsilon = 1e-9
     choices = [None] * count
-    previous_start, tail_start = None, None
-    while start < count:
+    costs = [math.inf] * count + [0.0]
+    for start in range(count - 1, -1, -1):
+        if start in links:
+            continue
         if canceled and canceled():
             from model.BackgroundTasks import BackgroundTaskCanceled
             raise BackgroundTaskCanceled("已取消文案分段。")
         first_end = _first_unit_end(start, links)
-        last_word, last_pause = None, None
-        for end in range(start + 1, count + 1):
-            if prefix[end] - prefix[start] + padding > maximum + 1e-9:
+        last_fitting_pause = None
+        for end in range(first_end, count + 1):
+            estimated = prefix[end] - prefix[start]
+            needed = estimated + padding
+            if needed > cap + epsilon:
                 break
             if end in links:
                 continue
-            last_word = end
-            if end == count or boundaries[end - 1][0] != "词间":
-                last_pause = end
-        end = last_pause or last_word or first_end
-        estimated = prefix[end] - prefix[start]
-        fits = [seconds for seconds in settings["durations"] if estimated + padding <= seconds + 1e-9]
-        warning = "" if fits else _oversize_warning(start, end)
-        # In automatic mode a shorter complete phrase may only need 6/8 sec.
-        # Fixed 6/8/10-second modes still use exactly the user's chosen length.
-        choices[start] = (end, min(fits) if fits else maximum, estimated, warning)
-        previous_start, tail_start = tail_start, start
-        start = end
-    if previous_start is not None:
-        tail = choices[tail_start]
-        previous = choices[previous_start]
-        merged_estimated = prefix[count] - prefix[previous_start]
-        overrun = merged_estimated + padding - maximum
-        # Only absorb a genuinely short final segment. Existing oversized units
-        # retain their warnings; the normal strategy and earlier cuts stay intact.
-        if (tail[2] <= SHORT_TAIL_SECONDS + 1e-9 and not tail[3] and not previous[3]
-                and overrun <= TAIL_MERGE_OVERRUN_SECONDS + 1e-9):
-            fits = [seconds for seconds in settings["durations"]
-                    if merged_estimated + padding <= seconds + 1e-9]
-            warning = ("" if fits else
-                       f"末段过短，已并入上一段；预计朗读加预留超出{maximum}秒约{overrun:.2f}秒（最多允许3秒）。")
-            choices[previous_start] = (count, min(fits) if fits else maximum, merged_estimated, warning)
+            kind, boundary_penalty = boundaries[end - 1]
+            natural_end = end == count or kind != "词间"
+            if needed > maximum + epsilon and not natural_end:
+                continue
+            excess = max(0.0, needed - small_limit)
+            if excess > epsilon:
+                # Only allow a larger overrun when two pieces could each fit
+                # on their own. Use the latest such pause to check the suffix.
+                if last_fitting_pause is None or prefix[end] - last_fitting_pause + padding > small_limit + epsilon:
+                    continue
+            elif natural_end:
+                last_fitting_pause = prefix[end]
+
+            shortfall = max(0.0, 1.0 - estimated / (maximum * 0.45))
+            cut_cost = 0.0
+            if end < count:
+                cut_cost = boundary_penalty * 0.3 if natural_end else 3.0
+            overrun_cost = (excess / OVERRUN_COST_SCALE_SECONDS) ** 2
+            cost = costs[end] + 1.0 + cut_cost + 0.35 * shortfall ** 2 + overrun_cost
+            # Prefer the longer first segment when plans otherwise tie.
+            if cost <= costs[start] + epsilon:
+                costs[start] = cost
+                seconds = next((duration for duration in durations if needed <= duration + epsilon), maximum)
+                warning = (f"预计朗读加预留比{maximum}秒多约{needed - maximum:.2f}秒。"
+                           if excess > epsilon else "")
+                choices[start] = (end, seconds, estimated, warning)
+        if choices[start] is None:
+            costs[start] = costs[first_end] + 1.0
+            choices[start] = (first_end, maximum, prefix[first_end] - prefix[start],
+                              _oversize_warning(start, first_end))
     return choices
 
 
@@ -214,6 +229,12 @@ def split_copy(text, settings=None, canceled=None):
     spans = word_spans(text)
     if not spans:
         raise ValueError("文案中没有可朗读的文字。")
+    if settings["boundary_strategy"] == "punctuation_first":
+        # Non-spoken marks and underscores remain in the source slices. Keeping
+        # them out of the search avoids scanning long runs of zero-time tokens.
+        spoken_spans = [(start, end) for start, end in spans
+                        if any(character.isalnum() for character in text[start:end])]
+        spans = spoken_spans or [(spans[0][0], spans[-1][1])]
     maximum = max(settings["durations"])
     cuts = [0] + [_boundary(text, spans[i - 1][1], spans[i][0]) for i in range(1, len(spans))] + [len(text)]
     links = _numbered_item_links(text, spans)
@@ -290,8 +311,7 @@ def format_result(result, indices=None, with_labels=True):
     for segment in result.get("segments", []):
         if selected is not None and segment["index"] not in selected:
             continue
-        label = (f"第{segment['index']}段｜{segment['seconds']}秒"
-                 if not segment["warning"] else f"第{segment['index']}段｜超出{segment['seconds']}秒，需人工处理")
+        label = f"第{segment['index']}段｜{segment['seconds']}秒"
         blocks.append(f"【{label}】\n{segment['text']}" if with_labels else segment["text"])
     return "\n\n".join(blocks)
 

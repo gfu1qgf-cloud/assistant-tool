@@ -84,6 +84,25 @@ class LoopDissolveTests(unittest.TestCase):
         pixels = np.array([[[0, 255, 0, 0], [255, 0, 0, 255]]], np.uint8)
         self.assertEqual(loops.resize_rgba(pixels, 1, 1)[0, 0].tolist(), [255, 0, 0, 128])
 
+    def test_blend_matches_float_reference_across_a_partial_block(self):
+        width, height = 1027, 131
+        generator = np.random.default_rng(172)
+        first = generator.integers(0, 256, (height, width, 4), dtype=np.uint8)
+        second = generator.integers(0, 256, first.shape, dtype=np.uint8)
+        first[::3, :, 3] = second[::3, :, 3] = 0
+        a, b = first.astype(np.float32), second.astype(np.float32)
+        for weight in (0., 1/31, .3, .5, 30/31, 1.):
+            with self.subTest(weight=weight):
+                alpha_a, alpha_b = a[:, :, 3:4]*(1-weight), b[:, :, 3:4]*weight
+                alpha = alpha_a + alpha_b
+                rgb = a[:, :, :3]*alpha_a + b[:, :, :3]*alpha_b
+                np.divide(rgb, alpha, out=rgb, where=alpha > 0)
+                rgb[alpha[:, :, 0] == 0] = 0
+                expected = np.concatenate([rgb, alpha], axis=2)
+                expected = np.rint(np.clip(expected, 0, 255)).astype(np.uint8)
+                self.assertEqual(loops.blend(first.tobytes(), second.tobytes(), weight, width, height),
+                                 expected.tobytes())
+
     @unittest.skipUnless(os.name == 'nt' and FFMPEG, 'Windows FFmpeg required')
     def test_native_playback_and_converted_node_dissolve_match(self):
         from types import SimpleNamespace

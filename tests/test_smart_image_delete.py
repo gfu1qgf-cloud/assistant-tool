@@ -140,7 +140,7 @@ class ImageDeleteTests(unittest.TestCase):
             if Path(source) == paths[0]:
                 raise PermissionError('无法写入保留文件夹')
             return rename(source, target)
-        with patch(MODULE + 'image_delete.data_io.rename', side_effect=partial):
+        with patch('model.MediaLibraryDeletion.data_io.rename', side_effect=partial):
             self.confirm_move()
         self.assertTrue(paths[0].is_file())
         self.assertFalse(paths[1].exists())
@@ -181,7 +181,7 @@ class ImageDeleteTests(unittest.TestCase):
     def test_locked_volume_prevents_deletion(self):
         storage = Mock()
         storage.check.side_effect = OSError('密盘不可用')
-        with patch(MODULE + 'image_delete.application_storage', return_value=storage):
+        with patch('model.MediaLibraryDeletion.application_storage', return_value=storage):
             with self.assertRaisesRegex(OSError, '密盘不可用'):
                 trash_selected([str(self.paths[0])], [self.library], Mock(), lambda: False)
         self.assertTrue(self.paths[0].is_file())
@@ -256,7 +256,7 @@ class ImageDeleteTests(unittest.TestCase):
         self.assertTrue(targets[2].is_relative_to(other / DELETED_IMAGES_FOLDER))
 
     def test_move_failure_never_falls_back_to_permanent_deletion(self):
-        with patch(MODULE + 'image_delete.data_io.rename', side_effect=OSError('移动失败')):
+        with patch('model.MediaLibraryDeletion.data_io.rename', side_effect=OSError('移动失败')):
             result = trash_selected([str(self.paths[0])], [self.library], Mock(), lambda: False)
         self.assertFalse(result['permanent'])
         self.assertEqual(result['deleted'], [])
@@ -264,7 +264,7 @@ class ImageDeleteTests(unittest.TestCase):
 
     def test_existing_retained_file_is_never_overwritten(self):
         source = self.paths[0]
-        with patch(MODULE + 'image_delete.uuid.uuid4', return_value=Mock(hex='same-batch-id')):
+        with patch('model.MediaLibraryDeletion.uuid.uuid4', return_value=Mock(hex='same-batch-id')):
             first = trash_selected([str(source)], [self.library], Mock(), lambda: False)
             target = Path(first['moved'][0]['target'])
             expected = target.read_bytes()

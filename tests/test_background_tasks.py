@@ -215,12 +215,52 @@ class BackgroundTasksTests(unittest.TestCase):
             def runner(*_args): raise ValueError('api_key="secret-value"')
             handle = self.submit(runner)
             self.wait_until(lambda: not self.manager.is_busy())
+            self.wait_until(
+                lambda: self.manager._history_path.is_file() and not self.manager.has_pending_history_write()
+            )
             text = self.manager._history_path.read_text(encoding="utf-8")
             rows = json.loads(text)
             self.assertNotIn("secret-value", text)
             self.assertIn("[REDACTED]", rows[0]["error"])
             self.assertIn("[REDACTED]", self.manager.get(handle.task_id)["traceback"])
             self.manager._history_path = None
+
+    def test_queued_async_snapshot_never_overwrites_subsequent_clear(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            db_path = Path(temporary) / "history.db"
+            manager = BackgroundTaskManager(history_path=db_path)
+            handle = manager.submit(owner="demo", title="to clear", runner=lambda *_args: None)
+            self.wait_until(lambda: not manager.is_busy())
+            self.wait_until(lambda: not manager.has_pending_history_write())
+
+            first_write_entered = threading.Event()
+            release_first_write = threading.Event()
+            original_write = manager._write_history_snapshot
+            calls = []
+
+            def controlled_write(safe_rows):
+                calls.append([row["id"] for row in safe_rows])
+                if len(calls) == 1:
+                    first_write_entered.set()
+                    release_first_write.wait(timeout=3.0)
+                return original_write(safe_rows)
+
+            manager._write_history_snapshot = controlled_write
+            manager._flush_history_async()
+            self.assertTrue(first_write_entered.wait(timeout=2.0))
+
+            # Release the in-flight older write shortly after remove_many() enqueues the clear.
+            threading.Timer(0.05, release_first_write.set).start()
+            removed = manager.remove_many([handle.task_id])
+            self.assertEqual(removed, 1)
+            self.wait_until(lambda: not manager.has_pending_history_write())
+
+            reloaded = BackgroundTaskManager(history_path=db_path)
+            self.assertEqual(reloaded.records(), [])
+            reloaded.shutdown()
+            manager.shutdown()
+            reloaded.deleteLater()
+            manager.deleteLater()
 
     def test_corrupt_history_is_preserved_before_replacement(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -242,12 +282,50 @@ class BackgroundTasksTests(unittest.TestCase):
         self.wait_until(lambda: not self.manager.is_busy())
         self.manager._records[success.task_id]["finished_at"] = time.time() - 10
         view.refresh()
-        self.assertTrue(view._cards[success.task_id].isHidden())
+        self.assertNotIn(success.task_id, view._cards)
+        self.assertTrue(view.clear_finished_action.isEnabled())
         self.assertFalse(view._cards[failure.task_id].isHidden())
         view.show_completed.setChecked(True)
         view.refresh()
         self.assertFalse(view._cards[success.task_id].isHidden())
+        self.assertEqual(
+            [view.card_layout.itemAt(i).widget().task_id for i in range(2)],
+            [failure.task_id, success.task_id],
+        )
         view.deleteLater()
+
+    def test_search_and_status_find_hidden_results_without_marking_them_reviewed(self):
+        completed = self.manager.submit(owner="smart_video_editor", title="口播 603 · 导出",
+                                        runner=lambda *_: None)
+        review = self.manager.submit(owner="smart_video_editor", title="口播 717 · 分析",
+                                     runner=lambda *_: None)
+        failure = self.manager.submit(owner="batch_text_video", title="文案视频 · 导出",
+                                      runner=lambda *_: (_ for _ in ()).throw(OSError("空间不足")))
+        self.wait_until(lambda: not self.manager.is_busy())
+        review.set_result_handler(lambda: None, pending=True)
+        for handle in (completed, review, failure):
+            self.manager._records[handle.task_id]["finished_at"] = time.time() - 10
+        view = BackgroundTasksWidget(self.manager)
+        self.addCleanup(view.deleteLater)
+        self.assertNotIn(completed.task_id, view._cards)
+
+        view.task_search.setText("６０３ editor")
+        view.refresh()
+        self.assertEqual(set(view._cards), {completed.task_id})
+        view.task_status.setCurrentIndex(view.task_status.findData("review"))
+        view.refresh()
+        self.assertFalse(view._cards)
+        self.assertIn("没有符合", view.empty_label.text())
+        view.task_search.clear()
+        view.refresh()
+        self.assertEqual(set(view._cards), {review.task_id})
+        self.assertTrue(review.has_pending_result())
+
+        view.task_status.setCurrentIndex(view.task_status.findData("errors"))
+        view.task_search.setText("空间不足")
+        view.refresh()
+        self.assertEqual(set(view._cards), {failure.task_id})
+        self.assertEqual(len(self.manager.records()), 3)
 
     def test_pending_review_stays_visible_until_opened_and_ordinary_results_still_hide(self):
         review = self.submit(lambda *_args: None)
@@ -264,12 +342,33 @@ class BackgroundTasksTests(unittest.TestCase):
         self.assertFalse(card.isHidden())
         self.assertEqual(card.state.text(), '待核对')
         self.assertEqual(card.result_button.text(), '核对')
-        self.assertTrue(view._cards[ordinary.task_id].isHidden())
+        self.assertNotIn(ordinary.task_id, view._cards)
         card.result_button.click()
         view.refresh()
         self.assertEqual(opened, ['review'])
         self.assertFalse(review.has_pending_result())
-        self.assertTrue(card.isHidden())
+        self.assertNotIn(review.task_id, view._cards)
+        self.assertEqual(len(self.manager.records()), 2)
+        view.deleteLater()
+
+    def test_many_hidden_completions_do_not_build_widgets_and_recent_card_ages_out(self):
+        handle = self.submit(lambda *_: None)
+        self.wait_until(lambda: not self.manager.is_busy())
+        recent = self.manager.get(handle.task_id)
+        for index in range(300):
+            key = f'old-{index}'
+            self.manager._records[key] = dict(recent, id=key, created_at=recent['created_at'] - index - 10,
+                                               finished_at=recent['finished_at'] - 10)
+        view = BackgroundTasksWidget(self.manager)
+        view.show()
+        self.assertEqual(set(view._cards), {handle.task_id})
+        self.assertIsNotNone(view._next_hide_at)
+        with patch('PYUI.background_tasks_pyui.time.time', return_value=recent['finished_at'] + 4):
+            view._age_refresh()
+        self.assertFalse(view._cards)
+        self.assertIsNone(view._next_hide_at)
+        self.assertEqual(len(self.manager.records()), 301)
+        view.close()
         view.deleteLater()
 
     def test_deferred_result_and_failed_callback_keep_review_pending(self):

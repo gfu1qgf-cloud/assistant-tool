@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 from .classifier import (
     IMAGE_CLASSIFIER_CONFIG_KEY,
@@ -211,7 +212,7 @@ class ImageClassifierDialog(QtWidgets.QDialog):
             "QLabel{background:#202124;color:#EEE;border:1px solid #555;}"
         )
         self.preview_label.setWordWrap(True)
-        self.preview_detail = QtWidgets.QLabel("", preview_panel)
+        self.preview_detail = WrappedHint("", preview_panel)
         self.preview_detail.setWordWrap(True)
         self.preview_detail.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         preview_layout.addWidget(self.preview_label, 1)

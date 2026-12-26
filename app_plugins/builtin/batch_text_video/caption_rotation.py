@@ -8,7 +8,7 @@ MAX_STYLES=32
 SHARED={'id','kind','name','enabled','source','source_file','text','path','thumbnail','caption_file',
         'caption_source','caption_timing','caption_language','caption_cloud_consent',
         'pool_id','pool_name','pool_field','copy_binding','sequence_items','sequence_cursor','show_start','show_end',
-        'x','y','width','height','size_mode','position_anchor_x','position_anchor_y','position_reference','unit'}
+        'x','y','width','height','layer_rotation','size_mode','position_anchor_x','position_anchor_y','position_reference','unit'}
 
 
 def snapshot(layer):
@@ -96,6 +96,9 @@ def bind(layer,state):
 
 def frozen(layer):
     result=snapshot(layer)
+    from .text_color_contrast import RUNTIME, SETTING
+    if layer.get(RUNTIME):
+        result.setdefault(SETTING, True)
     if result.get('caption_cursor_source') in {'pool','sequence'}:
         result.update(caption_cursor_source='file',caption_cursor_items=[],caption_cursor_pool_id='',caption_cursor_cursor=0)
     entry=next((v for v in layer.get('caption_variants',[]) if v['id']==layer.get('_caption_variant_id')),None)

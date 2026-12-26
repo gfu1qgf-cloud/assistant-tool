@@ -16,6 +16,7 @@ from bisect import bisect_right
 import edge_tts
 from dotenv import load_dotenv
 from elevenlabs.client import ElevenLabs
+from httpx import Client as SpeechHttpClient
 
 from model.ApiKeyHelper import (
     get_subscription_snapshot,
@@ -42,6 +43,14 @@ def _emit_progress(progress_callback, message):
         print(message)
     else:
         progress_callback(message)
+
+
+def _speech_connect_timeout(request):
+    # The SDK sets a request-level timeout for long generations; cap only
+    # socket establishment so a dead connection does not stall a batch.
+    timeouts = request.extensions.setdefault("timeout", {})
+    connect = timeouts.get("connect")
+    timeouts["connect"] = 10.0 if connect is None else min(10.0, connect)
 
 
 def _api_error_details(error):
@@ -168,7 +177,7 @@ def _record_quota_exhausted(config_path, api_key, details,
 
 def _save_audio_with_api_keys(api_keys, filename, convert_audio,
                               api_key_status_config='config.json',
-                              progress_callback=None):
+                              progress_callback=None, *, raise_transport_failure=False):
     """依次尝试 Key，并仅在音频完整生成后替换目标文件。"""
     from model.OfflineMode import require_online
     require_online("ElevenLabs 音频生成")
@@ -176,6 +185,8 @@ def _save_audio_with_api_keys(api_keys, filename, convert_audio,
     from model.ApiKeyHelper import select_api_keys_for_attempt
     from model.ConfigTransactions import read_elevenlabs_state, ELEVENLABS_STATUSES
     from model.ElevenLabsKeyPolicy import AttemptPlan, PREFERENCES, is_paid, paid_access_error
+    from model.BackgroundTasks import BackgroundTaskCanceled
+    from model.ElevenLabsSpeech import SpeechTransportFailure
     state = read_elevenlabs_state(api_key_status_config) if api_key_status_config else None
     statuses = state[ELEVENLABS_STATUSES] if state is not None else getattr(api_keys, 'statuses', {})
     preferences = state[PREFERENCES] if state is not None else getattr(api_keys, 'preferences', {})
@@ -203,15 +214,17 @@ def _save_audio_with_api_keys(api_keys, filename, convert_audio,
             )
             if is_paid(preferences, api_key):
                 _emit_progress(progress_callback, '普通 Key 已明确遇到权限限制，本次尝试已标记的付费备用 Key。')
-            elevenlabs_client = ElevenLabs(api_key=api_key)
-            audio = convert_audio(elevenlabs_client)
-
-            has_audio = False
-            with data_io.open(temp_filename, "wb") as f:
-                for chunk in audio:
-                    if chunk:
-                        f.write(chunk)
-                        has_audio = True
+            # A redirect can follow a POST that was already accepted. Keep
+            # retries scoped to the original request, not a redirect chain.
+            with SpeechHttpClient(timeout=240, follow_redirects=False,
+                                  event_hooks={"request": [_speech_connect_timeout]}) as http:
+                elevenlabs_client = ElevenLabs(api_key=api_key, httpx_client=http)
+                audio = convert_audio(elevenlabs_client)
+                with data_io.open(temp_filename, "wb") as f:
+                    for chunk in audio:
+                        if chunk:
+                            f.write(chunk)
+                            has_audio = True
 
             if not has_audio:
                 raise RuntimeError("ElevenLabs 返回了空音频")
@@ -252,6 +265,13 @@ def _save_audio_with_api_keys(api_keys, filename, convert_audio,
             if os.path.exists(temp_filename):
                 data_io.remove(temp_filename)
 
+            if isinstance(e, BackgroundTaskCanceled):
+                raise
+            if isinstance(e, SpeechTransportFailure):
+                _emit_progress(progress_callback, str(e))
+                if raise_transport_failure:
+                    raise
+                return False
             error_type, details = _classify_api_error(e)
             logger.warning(
                 "ElevenLabs 音频生成请求失败（第 %s 个 Key，%s，HTTP %s）",
@@ -373,7 +393,8 @@ def _credentials(api_keys, api_key, config_path, session):
 
 def CreateAudio(text, filename, voice_id=None, model_id=None, speed=1.0,
                 pitch=1.0, api_key=None, api_keys=None,
-                api_key_status_config='config.json', progress_callback=None, api_session=None):
+                api_key_status_config='config.json', progress_callback=None, api_session=None, *,
+                is_canceled=lambda: False, raise_transport_failure=False):
     """
     创建 ElevenLabs 语音文件
 
@@ -413,14 +434,14 @@ def CreateAudio(text, filename, voice_id=None, model_id=None, speed=1.0,
     )
 
     def convert_audio(elevenlabs_client):
-        from model.ElevenLabsSpeech import timed_response
-        return timed_response(elevenlabs_client.text_to_speech.convert_with_timestamps(
+        from model.ElevenLabsSpeech import request_speech, timed_response
+        return timed_response(request_speech(lambda: elevenlabs_client.text_to_speech.convert_with_timestamps(
             text=text,
             voice_id=voice_id,
             model_id=model_id,
             output_format="mp3_44100_128",
             voice_settings=voice_settings, request_options={'max_retries':0,'timeout_in_seconds':180}
-        ))
+        ), lambda message: _emit_progress(progress_callback, message), is_canceled=is_canceled))
 
     return _save_audio_with_api_keys(
         keys,
@@ -428,6 +449,7 @@ def CreateAudio(text, filename, voice_id=None, model_id=None, speed=1.0,
         convert_audio,
         api_key_status_config=api_key_status_config,
         progress_callback=progress_callback,
+        raise_transport_failure=raise_transport_failure,
     )
 
 
@@ -466,7 +488,8 @@ def _speech_ffmpeg():
 
 
 def CreateAudioLatest(text, filename, voice_id=None, api_key=None, api_keys=None,
-                      api_key_status_config='config.json', progress_callback=None, api_session=None):
+                      api_key_status_config='config.json', progress_callback=None, api_session=None, *,
+                      is_canceled=lambda: False, raise_transport_failure=False):
     """Use the current latest model for an explicit task-table Voice ID.
 
     Existing profile-based v2/v3 calls remain unchanged. Long texts are sent in
@@ -489,10 +512,11 @@ def CreateAudioLatest(text, filename, voice_id=None, api_key=None, api_keys=None
     def convert_audio(client):
         from model.ElevenLabsSpeech import dialogue_audio
         return dialogue_audio(client, chunks, filename, voice_id, LATEST_ELEVENLABS_MODEL_ID, ffmpeg,
-            lambda message: _emit_progress(progress_callback, message))
+            lambda message: _emit_progress(progress_callback, message), is_canceled=is_canceled)
 
     return _save_audio_with_api_keys(keys, filename, convert_audio,
-        api_key_status_config=api_key_status_config, progress_callback=progress_callback)
+        api_key_status_config=api_key_status_config, progress_callback=progress_callback,
+        raise_transport_failure=raise_transport_failure)
 
 
 def CreateAudio3(
@@ -505,6 +529,9 @@ def CreateAudio3(
         api_key_status_config='config.json',
         progress_callback=None,
         api_session=None,
+        *,
+        is_canceled=lambda: False,
+        raise_transport_failure=False,
 ):
     """
     使用 ElevenLabs eleven_v3 模型，自动注入 Audio Tags 实现情感表演。
@@ -534,14 +561,14 @@ def CreateAudio3(
     )
 
     def convert_audio(elevenlabs_client):
-        from model.ElevenLabsSpeech import timed_response
-        return timed_response(elevenlabs_client.text_to_speech.convert_with_timestamps(
+        from model.ElevenLabsSpeech import request_speech, timed_response
+        return timed_response(request_speech(lambda: elevenlabs_client.text_to_speech.convert_with_timestamps(
             text=text,
             voice_id=voice_id,
             model_id="eleven_v3",  # 保留既有v3配置，不随任务语音ID的默认模型改变
             output_format="mp3_44100_128",
             voice_settings=voice_settings, request_options={'max_retries':0,'timeout_in_seconds':180},
-        ))
+        ), lambda message: _emit_progress(progress_callback, message), is_canceled=is_canceled))
 
     return _save_audio_with_api_keys(
         keys,
@@ -549,6 +576,7 @@ def CreateAudio3(
         convert_audio,
         api_key_status_config=api_key_status_config,
         progress_callback=progress_callback,
+        raise_transport_failure=raise_transport_failure,
     )
 
 

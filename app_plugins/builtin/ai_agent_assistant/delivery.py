@@ -2,10 +2,14 @@
 from collections import defaultdict
 import hashlib
 from pathlib import Path
+from threading import Lock
 import time
 from uuid import uuid4
 
 from app_plugins.api import load_google_service
+from model.BackgroundTasks import BackgroundTaskCanceled
+from model.InventoryDownloadPool import DriveDownloadClients, completed_downloads
+from model.TransferConcurrency import file_workers
 from .delivery_drive import result_links, collect_files, output_directory, download_file, cached_file, relocate_cached_file, error_message
 from .sheets import inspect, a1, column, _execute
 from .store import Store
@@ -23,16 +27,67 @@ RECEIPT_PROGRESS_PREFIX = 'Agent收取进度：'
 class LeasedRun:
     def __init__(self, run, store, token):
         self.run, self.store, self.token, self.renewed = run, store, token, time.monotonic()
+        self._renew_lock = Lock()
         self.progress_count=''
     def check_canceled(self):
         self.run.check_canceled()
         if time.monotonic() - self.renewed > 20:
-            self.store.renew_delivery_run(self.token); self.renewed = time.monotonic()
+            with self._renew_lock:
+                if time.monotonic() - self.renewed > 20:
+                    self.store.renew_delivery_run(self.token); self.renewed = time.monotonic()
     def report(self, message, percent=None):
         self.check_canceled()
         if self.progress_count and not message.startswith(RECEIPT_PROGRESS_PREFIX):
             message=self.progress_count+' · '+message
         self.run.report(message,percent)
+
+    def canceled(self):
+        try:
+            self.run.check_canceled()
+        except BackgroundTaskCanceled:
+            return True
+        return False
+
+
+class ParallelReceiptProgress:
+    """Individual byte percentages must not replace the whole task's progress."""
+    def __init__(self, run):
+        self.run = run
+
+    def check_canceled(self):
+        self.run.check_canceled()
+
+    def report(self, message, percent=None):
+        self.run.report(message)
+
+
+def receipt_downloads(work, *, drive, run, workers, job, fetch):
+    if not work:
+        return
+    clients = DriveDownloadClients(lambda: drive, seed=drive)
+    limit = clients.limit(min(workers, len(work))) if drive is not None else min(workers, len(work))
+    progress = ParallelReceiptProgress(run) if limit > 1 else run
+
+    def transfer(entry):
+        item, record, directory = entry
+        run.check_canceled()
+        output_directory(job, supplemental=item['_receipt_role'] == 'supplemental',
+                         review=item['_receipt_role'] == 'review')
+        value = None
+        if (not record.get('force_download') and
+                (not item.get('md5Checksum') or record.get('md5') == item['md5Checksum'])):
+            value = relocate_cached_file(record, directory, progress)
+        if value is None:
+            if drive is None or limit == 1:
+                value = fetch(job, item, directory, drive, progress)
+            else:
+                value = fetch(job, item, directory, clients.get(), progress)
+        if not cached_file(value, directory):
+            raise ValueError('下载器未返回完整的原任务目录成品。')
+        return value
+
+    with clients:
+        yield from completed_downloads(work, transfer, workers=limit, cancelled=run.canceled)
 
 
 def _cell(row, mapping, key):
@@ -128,6 +183,7 @@ def run_receipts(payload, run, *, sheets=None, drive=None, fetch=download_file, 
             destination = job['destination'] or (image_default if task_kind(job['payload']) == 'image' else default)
             if destination: groups[destination].append(job)
         downloaded, failed, pending, budget, ack_budget = 0, 0, False, 8, 8
+        workers = file_workers('agent', payload.get('download_workers'))
         partial_count=0
         continue_ids = []
         for destination, jobs in groups.items():
@@ -235,7 +291,12 @@ def run_receipts(payload, run, *, sheets=None, drive=None, fetch=download_file, 
                     completed, attempted = 0, 0
                     def report_count():
                         leased.progress_count=f'任务 {job["payload"]["task_id"]} · {completed}/{expected_total}'
-                        leased.report(RECEIPT_PROGRESS_PREFIX+leased.progress_count)
+                        if not leased.canceled():
+                            try:
+                                leased.report(RECEIPT_PROGRESS_PREFIX+leased.progress_count)
+                            except BackgroundTaskCanceled:
+                                pass  # Keep recording completed transfers during cancellation.
+                    transfers = []
                     for item in files:
                         leased.check_canceled(); record = records.get(item['id'], {})
                         if not record.get('force_download') and is_cached(record,item) and (not item.get('md5Checksum') or record.get('md5') == item['md5Checksum']):
@@ -243,27 +304,24 @@ def run_receipts(payload, run, *, sheets=None, drive=None, fetch=download_file, 
                         if record.get('retry_at', 0) > clock(): pending = True; continue
                         if budget <= 0 or attempted >= 8: pending = True; continue
                         attempted += 1; budget -= 1
+                        transfers.append((item, record, item_directory(item)))
+                    if transfers:
                         store.delivery_note(job['id'], '正在下载', f'已收取 {completed}/{expected_total} 个视频')
                         report_count()
-                        try:
-                            output_directory(job,supplemental=item['_receipt_role']=='supplemental',review=item['_receipt_role']=='review')
-                            value=None
-                            if (not record.get('force_download') and
-                                    (not item.get('md5Checksum') or record.get('md5')==item['md5Checksum'])):
-                                value=relocate_cached_file(record,item_directory(item),leased)
-                            if value is None:value = fetch(job, item, item_directory(item), drive, leased)
-                            if not cached_file(value, item_directory(item)): raise ValueError('下载器未返回完整的原任务目录成品。')
+                    for (item, record, _target), value, error in receipt_downloads(
+                            transfers, drive=drive, run=leased, workers=workers, job=job, fetch=fetch):
+                        if error is None:
                             if item['_receipt_role']!='segment':value['category']=item['_receipt_role']
                             else:value.pop('category',None)
                             store.save_delivery(job['id'], item['id'], value)
                             completed += 1; downloaded += 1
                             report_count()
-                        except Exception as error:
-                            leased.check_canceled()
+                        elif not isinstance(error, BackgroundTaskCanceled) and not leased.canceled():
                             attempts = int(record.get('attempts', 0)) + 1
                             store.save_delivery(job['id'], item['id'], {**record, 'state': 'retry', 'attempts': attempts,
                                 'retry_at': clock() + min(3600, 60 * 2 ** min(attempts - 1, 6)), 'detail': error_message(error)})
                             failed += 1; pending = True
+                    leased.check_canceled()
                     if completed == len(files):
                         if plan_problem or not cloud_done:
                             verified=store.delivery_files(job['id'])

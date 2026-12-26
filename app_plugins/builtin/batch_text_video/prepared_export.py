@@ -34,8 +34,26 @@ class PreparedExport:
     caption_memory_bytes: int = 0
     render_config: dict = field(default_factory=dict)
     association_updates: dict = field(default_factory=dict)
+    encoder_choices: tuple = ()
+
+    def _args_for_encoder(self, encoder):
+        from model.MediaEncoding import video_encoding_args, video_pixel_format
+        if encoder == self.encoder:
+            return self.args
+        settings = dict(preview=self.preview, workers=self.workers, quality=self.quality)
+        old = video_encoding_args(self.encoder, **settings)
+        start = next((i for i in range(len(self.args)) if self.args[i:i+len(old)] == old), None)
+        if start is None:
+            raise RuntimeError('找不到明确的编码参数，未盲目替换命令。')
+        new = video_encoding_args(encoder, **settings)
+        args = self.args[:start] + new + self.args[start+len(old):]
+        if video_pixel_format(encoder) != video_pixel_format(self.encoder):
+            pixel = args.index('-pix_fmt', start+len(new))
+            args[pixel+1] = video_pixel_format(encoder)
+        return args
 
     def encode(self):
+        from model.MediaEncoding import encoder_slot
         from .render_slots import render_slot
         from .render_progress import stage
         from .memory_pressure import ADMISSION,estimate
@@ -46,8 +64,11 @@ class PreparedExport:
             try:
                 with render_slot(self.render_scope,self.workers,self.cancel,self.report,
                                  memory_bytes=amount*(attempt+1),progress=self.progress):
-                    stage(self.progress,'编码中')
-                    return self._encode()
+                    with encoder_slot(self.encoder_choices or (self.encoder,)) as encoder:
+                        self.args = self._args_for_encoder(encoder)
+                        self.encoder = encoder
+                        stage(self.progress, '编码中')
+                        return self._encode()
             except Exception as error:
                 if not memory_failure(error):raise
                 if self.cancel and self.cancel.is_set():
@@ -62,7 +83,7 @@ class PreparedExport:
 
     def _encode(self):
         from .engine import _run, probe, Cancelled
-        from model.MediaEncoding import hardware_error, video_encoding_args, encoder_label
+        from model.MediaEncoding import hardware_error, encoder_label
         from .encoding_watchdog import EncodingStalled, serial_filters
         started = time.monotonic()
         try:
@@ -82,14 +103,7 @@ class PreparedExport:
                 if self.progress: self.progress(0)
             else:
                 self.report(encoder_label(self.encoder)+'编码初始化／会话失败，本条使用CPU重新编码；不更改画布或滤镜。')
-            old = video_encoding_args(self.encoder, preview=self.preview, workers=self.workers, quality=self.quality)
-            start = next((i for i in range(len(self.args)) if self.args[i:i+len(old)] == old), None)
-            if start is None:
-                raise RuntimeError('找不到明确的编码参数，未盲目替换命令。') from error
-            args = self.args[:start] + video_encoding_args('cpu', preview=self.preview, workers=self.workers, quality=self.quality) + self.args[start+len(old):]
-            if self.encoder == 'qsv':
-                pixel = args.index('-pix_fmt', start)
-                args[pixel+1] = 'yuv420p'
+            args = self._args_for_encoder('cpu')
             if stalled:
                 args = serial_filters(args)
             _run(args, self.cancel, self.progress, self.duration,

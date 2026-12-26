@@ -20,7 +20,7 @@ class ExportSettingsUiTests(unittest.TestCase):
             with patch.object(BatchTextVideoDialog,'request_background'),patch.object(BatchTextVideoDialog,'update_preview'):
                 dialog=BatchTextVideoDialog(store=store)
                 try:
-                    self.assertEqual(dialog.controls['video_encoder'].currentData(),'cpu')
+                    self.assertEqual(dialog.controls['video_encoder'].currentData(),'auto')
                     self.assertEqual(dialog.controls['export_workers'].value(),2)
                     self.assertEqual(dialog.controls['export_workers'].maximum(),64)
                     quality=dialog.controls['export_quality']

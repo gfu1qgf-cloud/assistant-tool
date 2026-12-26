@@ -80,7 +80,7 @@ class BatchTextVideoTests(unittest.TestCase):
             for horizontal in ("left", "center", "right"):
                 image, _ = render_overlay("Hello", "Text", 360, 640,
                     {**DEFAULTS, "vertical": vertical, "title_align": horizontal, "body_align": horizontal})
-                hashes.add(bytes(image.constBits().asstring(image.sizeInBytes())))
+                hashes.add(bytes(image.constBits()))
         self.assertEqual(len(hashes), 9)
         self.assertEqual(output_size(DEFAULTS), (1080, 1920))
         self.assertEqual(output_size({**DEFAULTS, "aspect": "landscape"}), (1920, 1080))

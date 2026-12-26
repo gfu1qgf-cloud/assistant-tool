@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from qt_compat import QtCore,QtGui,QtWidgets
-from PyQt6.QtTest import QTest
+from PySide6.QtTest import QTest
 from app_plugins.builtin.batch_text_video.layer_ui import LayerPanel
 from app_plugins.builtin.batch_text_video.preview import Preview,dragged_geometry
 from app_plugins.builtin.batch_text_video.store import DEFAULTS,Store,fresh_state

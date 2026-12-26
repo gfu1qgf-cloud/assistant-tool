@@ -2,6 +2,7 @@
 import copy
 from pathlib import Path
 from qt_compat import QtCore,QtGui,QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.QtThreadLifecycle import connect_thread_finished,thread_is_active
 from .task_render_config import bound,media,replace
 
@@ -29,7 +30,7 @@ class TaskPreviewDialog(QtWidgets.QDialog):
         self.timeline.timeChanged.connect(self.timeline_changed)
         split.addWidget(left)
         right=QtWidgets.QWidget();details=QtWidgets.QVBoxLayout(right);details.setContentsMargins(0,0,0,0)
-        self.summary=QtWidgets.QLabel();self.summary.setWordWrap(True);details.addWidget(self.summary)
+        self.summary=WrappedHint();self.summary.setWordWrap(True);details.addWidget(self.summary)
         self.items=QtWidgets.QTableWidget(0,2);self.items.setHorizontalHeaderLabels(['控件','素材'])
         self.items.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.items.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
@@ -48,7 +49,7 @@ class TaskPreviewDialog(QtWidgets.QDialog):
         self.seek.sliderReleased.connect(self.seek_playback);row.addWidget(self.seek,1)
         self.rerender=QtWidgets.QPushButton('重新渲染');self.rerender.clicked.connect(self.resubmit);row.addWidget(self.rerender)
         close=QtWidgets.QPushButton('关闭');close.clicked.connect(self.close);row.addWidget(close)
-        self.status=QtWidgets.QLabel();self.status.setWordWrap(True);layout.addWidget(self.status)
+        self.status=WrappedHint();self.status.setWordWrap(True);layout.addWidget(self.status)
         self.populate()
         can_edit=submit is not None and bool(job.get('render_assignment'))
         self.change.setEnabled(can_edit);self.pool.setEnabled(can_edit);self.rerender.setEnabled(submit is not None)
@@ -56,7 +57,7 @@ class TaskPreviewDialog(QtWidgets.QDialog):
             self.rerender.setText('按当前配置渲染')
             self.change.setToolTip('尚无固定分配记录，不能保证只换这一项；请先完成一次正式导出。')
             self.pool.setToolTip(self.change.toolTip())
-        if autostart:QtCore.QTimer.singleShot(0,self.refresh)
+        if autostart:QtCore.QTimer.singleShot(0, self, self.refresh)
 
     def populate(self):
         self.entries=media(self.job,self.state)
@@ -125,8 +126,8 @@ class TaskPreviewDialog(QtWidgets.QDialog):
     def finished_worker(self,attribute):
         setattr(self,attribute,None)
         if self.workers():return
-        if self.closing:QtCore.QTimer.singleShot(0,self.close)
-        elif self.pending:self.pending=False;QtCore.QTimer.singleShot(0,self.refresh)
+        if self.closing:QtCore.QTimer.singleShot(0, self, self.close)
+        elif self.pending:self.pending=False;QtCore.QTimer.singleShot(0, self, self.refresh)
         self.play.setText('暂停' if self.surface and self.surface.is_playing() else '播放预览')
 
     def refresh(self):
@@ -263,7 +264,7 @@ def open_task(panel,key,*,rerender=False):
     if not owner.is_batch_busy():
         owner.edit_timer.stop()
         if not owner.persist():raise ValueError(owner.status.text())
-    state=owner.store.load()
+    state=owner.store.load(project_ids=(key[0],))
     from .project_migration import profile_data
     from .store import DEFAULTS
     data=profile_data(state,key[0],DEFAULTS)

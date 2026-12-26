@@ -164,7 +164,7 @@ class AudioSourceTests(unittest.TestCase):
             self.assertTrue(dialog.controls["use_voice"].isChecked())
             self.assertEqual(card.mode.currentData(), "rotate")
             self.assertEqual(dialog.active_voice(dialog.state["jobs"][1]), pools[1]["items"][1]["path"])
-            self.assertIn("音频设置", [section.toggle.text() for section in dialog.project_sections.sections.values()])
+            self.assertTrue(dialog.project_tabs.pages['audio'].isAncestorOf(dialog.audio_cards['voice']))
             self.assertTrue(all(layer["kind"] not in {"voice", "music"} for layer in dialog.read_settings()["layers"]))
             self.assertTrue(dialog.persist())
             self.assertEqual(store.load()["settings"]["voice_pool_id"], pools[1]["id"])

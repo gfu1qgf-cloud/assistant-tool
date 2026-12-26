@@ -79,7 +79,7 @@ class CoverPlan:
 
 
 def prepare_cover(settings, frame_counts, width, height, fps, directory, ffmpeg,
-                  run_process, progress, cancelled):
+                  run_process, progress, cancelled, *, nvenc=False):
     if not is_active(settings) or len(frame_counts) < 2:
         return None
     if cancelled():
@@ -96,6 +96,9 @@ def prepare_cover(settings, frame_counts, width, height, fps, directory, ffmpeg,
     cover = Path(directory) / "seam_cover.mp4"
     used_frames = sum(window.end - window.start for window in windows)
     progress("[智能剪辑] 准备接缝补画面：保留访谈原声，补画面视频静音、顺序取用并循环。")
+    from model.MediaEncoding import nvenc_video_args
+    encoding = (nvenc_video_args(cq=18) if nvenc else
+                ["-c:v", "libx264", "-preset", "medium", "-crf", "18"])
     # A video-only, fixed-rate source gives looping an unambiguous duration,
     # even if the selected file has a longer audio track or variable frame rate.
     # Decode only the prefix actually needed by this edit, not an entire long asset.
@@ -104,8 +107,7 @@ def prepare_cover(settings, frame_counts, width, height, fps, directory, ffmpeg,
         "-vf", (f"fps={fps:.3f}:start_time=0,"
                 f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
                 f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1"),
-        "-frames:v", str(used_frames), "-c:v", "libx264", "-preset", "medium",
-        "-crf", "18", "-pix_fmt", "yuv420p", "-bf", "0", str(cover),
+        "-frames:v", str(used_frames), *encoding, "-pix_fmt", "yuv420p", "-bf", "0", str(cover),
     ], progress, cancelled)
     info = probe(str(cover), ffprobe)
     frames = max(1, int(round(info["duration"] * fps)))

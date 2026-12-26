@@ -2,9 +2,39 @@
 import re
 
 MODELS = ('gpt-image-2.5-flare', 'gpt-image-2.5-sunburst')
+DEFAULT_REWRITE_MODEL = 'gpt-6.1-terra'
+RETIRED_REWRITE_MODELS = {'gpt-5-mini', 'gpt-5-mini-2025-08-07'}
 SIZES = ('1024x1536', '1024x1024', '1536x1024', '864x1536', '1536x864')
+SCENE_TIME_RULE = (
+    '用户明确指定的时段是画面约束，优先于创新程度、参考图时段和风格示例。'
+    '用户未改写时段且提供了整图参考时，应保留参考图原本的时段（白天／晨昏／夜晚），不得将夜景参考图改成白天或日光。'
+    '夜景可以明亮清晰，优先使用符合原场景的月光、灯火或柔和补光照亮主体，'
+    '以深色夜空、夜间窗外或较暗远景维持夜晚的环境特征。'
+    '用户要求明亮时，调整布光和曝光，保持原定时段。'
+)
+NIGHT_TIME = re.compile(r'夜晚|晚上|夜里|夜间|夜景|深夜|半夜|午夜|入夜|天黑后|夜色|夜空|夜幕|月光下'
+                        r'|\b(?:nighttime|night scene|at night|midnight|after dark)\b', re.I)
+OTHER_TIME = re.compile(r'白天|日间|白昼|白日|黎明|破晓|清晨|早晨|正午|下午|傍晚|黄昏|日出|日落'
+                        r'|\b(?:daytime|daylight|dawn|sunrise|morning|noon|afternoon|dusk|sunset)\b', re.I)
+TIME_NEGATION = re.compile(r'(?:(?:不要|不用|避免|排除|去掉|无需|别)(?:出现|使用|描写|变成|改成|改为)?'
+                           r'|不是|并非|不在|非|\b(?:no|not|without))\s*$', re.I)
 ANGLES = ('正面中景，镜头稍低', '侧前方四分之三视角', '稍高机位的中景',
           '平视近景，突出主体', '平视较宽景别，保留环境', '轻微侧面视角，保持自然透视')
+
+
+def night_scene_direction(source):
+    def mentions(pattern):
+        return any(not TIME_NEGATION.search(source[:match.start()]) for match in pattern.finditer(source))
+
+    if mentions(NIGHT_TIME) and not mentions(OTHER_TIME):
+        return ('画面时段固定为夜晚。人物和关键细节可由符合场景的月光、灯火或柔和补光充分照亮，'
+                '环境应保有清楚可辨的夜间特征。以下描述中的布光、背景与窗外景色均以这个时段为准。')
+    return ''
+
+
+def generation_prompt(source, planned):
+    direction = night_scene_direction(source)
+    return f'{direction}\n{planned}' if direction else planned
 
 
 def validate_spec(value):
@@ -19,7 +49,7 @@ def validate_spec(value):
     if type(spec.get('rewrite_enabled', False)) is not bool:
         raise ValueError('提示词创新开关格式不正确。')
     if spec.get('rewrite_enabled'):
-        model = str(spec.get('rewrite_model') or 'gpt-5-mini').strip()
+        model = str(spec.get('rewrite_model') or DEFAULT_REWRITE_MODEL).strip()
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,99}', model):
             raise ValueError('请填写有效的文字模型ID。')
         spec['rewrite_model'] = model
@@ -38,8 +68,8 @@ def validate_spec(value):
     if not isinstance(references, list) or len(references) > 4 or any(not isinstance(p, str) for p in references):
         raise ValueError('人物参考图最多4张，请选择本地图片。')
     spec.update(prompt=prompt, references=references)
-    from .skill_rules import SKILL_ID
-    if spec.get('prompt_skill', 'none') not in ('none', SKILL_ID):
+    from .skill_rules import SKILL_IDS
+    if spec.get('prompt_skill', 'none') not in ('none', *SKILL_IDS):
         raise ValueError('请选择有效的图片提示词SKILL。')
     if spec.get('reference_mode', 'identity') not in ('identity', 'scene'):
         raise ValueError('参考图用途格式不正确。')

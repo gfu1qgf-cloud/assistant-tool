@@ -7,6 +7,7 @@ from pathlib import Path
 from model.BackgroundTasks import BackgroundTaskResultError, directory_resource, directory_tree_resource
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from pydub import AudioSegment, silence
 
 from app_plugins.api import TASK_CONTEXT_MENU, TOOLS_MENU, PluginCommand, PluginSettingsPage
@@ -361,7 +362,7 @@ class AudioSplitBatchDialog(QtWidgets.QDialog):
         self.setWindowTitle("批量切分音频")
         self.resize(760, 520)
         layout = QtWidgets.QVBoxLayout(self)
-        hint = QtWidgets.QLabel(
+        hint = WrappedHint(
             "把一个或多个音频文件、或者包含音频的文件夹拖到下面。"
             "支持的格式和切分参数在“程序设置 → 切分音频插件”中维护。",
             self,
@@ -388,7 +389,7 @@ class AudioSplitBatchDialog(QtWidgets.QDialog):
         edit_buttons.addStretch(1)
         layout.addLayout(edit_buttons)
 
-        self.status_label = QtWidgets.QLabel("尚未开始", self)
+        self.status_label = WrappedHint("尚未开始", self)
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
         action_buttons = QtWidgets.QHBoxLayout()
@@ -520,7 +521,7 @@ class AudioSplitterSettingsPage:
         form.addRow("扫描方式：", self.recursive_checkbox)
         form.addRow("输出命名：", self.include_source_name_checkbox)
         layout.addLayout(form)
-        hint = QtWidgets.QLabel(
+        hint = WrappedHint(
             "只有达到容忍上限的音频才会切分；切点优先放在静音结束处，"
             "仍然过长时才按最大时长强制切开。输出为源目录下的 320 kbps MP3。",
             self.widget,

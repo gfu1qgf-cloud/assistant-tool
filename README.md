@@ -8,9 +8,9 @@
 
 本机面向内部／外部用户的配套资料统一放在程序根目录 `本地分发/`，其中 `内部版/当前配置`、`外部版/当前配置` 是固定维护入口，另设配套资源和历史归档。整个目录不提交 Git、不包含在公开 EXE 中；具体包名与范围由目录内的 `分发清单.json` 记录。不要把这两套资料和下面的公开初始化模板混为一谈。
 
-仓库和发布包不包含任何真实 API Key、OAuth 凭据、Token、表格链接、客户数据或历史运行记录。首次启动没有配置时，会打开[首次使用向导](docs/首次使用向导.md)，可创建普通配置或直接在已挂载的 VeraCrypt 卷内创建配置，之后通过程序设置填写账号与本机参数。启动的密盘选择窗口也固定提供“首次使用／配置向导…”按钮，已有用户可随时进入查看。已有配置或密盘绑定不会被空配置覆盖。
+仓库和发布包不包含任何真实 API Key、OAuth 凭据、Token、表格链接、客户数据或历史运行记录。首次启动通过[首次使用向导](docs/首次使用向导.md)创建或打开加密配置，必须选择已挂载、可写的 VeraCrypt 卷。新配置默认使用 Whisper large-v3；已有密盘或配置不会被空配置覆盖。已绑定的用户也可以在启动选盘窗口打开操作向导。
 
-Google 服务需要用户自行创建 OAuth 桌面客户端，再通过主程序的 Google 账号管理器导入并按插件用途授权。账号凭据加密保存，已有授权保留兼容导入；不同插件不会因选择账号而相互覆盖授权用途。程序生成的 `config.json`、Token、监视状态、库存状态和提交日志均已被 Git 忽略。
+Google 服务需要用户自行创建 OAuth 桌面客户端，并把相应凭据文件放在程序目录中。程序生成的 `config.json`、Token、监视状态、库存状态和提交日志均已被 Git 忽略。
 
 可选的 AI 视频检测目标、说明、规则和结果复核关键词全部由本机配置提供，源码不包含具体业务判定规则。
 
@@ -47,16 +47,20 @@ Google 服务需要用户自行创建 OAuth 桌面客户端，再通过主程序
 - Windows 10/11
 - Python 3.14.10 或更新的 3.14 安全补丁版（从源码运行时；使用独立虚拟环境）
 - Google Chrome（仅浏览器启动功能需要）
-- Windows 发行包自带标准 FFmpeg；从源码构建时运行 `python packaging/fetch_ffmpeg.py` 获取校验后的固定版本
+- 可选的外部视频编码器及预设（仅启用视频压缩时需要）
 - 首次使用字幕识别时需要联网下载所选 Whisper 模型
 
 从源码运行：
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe main.py
+py -3.14 -m venv .venv-py314
+.\.venv-py314\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv-py314\Scripts\python.exe packaging/install_source_media.py
+.\.venv-py314\Scripts\python.exe packaging/fetch_ffmpeg.py
+.\启动程序.cmd
 ```
+
+媒体准备只改此源码环境。字幕解码使用独立的 LGPL FFmpeg DLL；渲染使用 `runtime/ffmpeg` 中单独执行的 FFmpeg，保留原有 H.264/H.265 编码。已准备好的工作树只需运行 `启动程序.cmd`，不必重复安装或打包。源码首次启动使用该工作树自己的配置；不要把另一份正在运行的程序的私有数据目录直接接到这里。
 
 ## 离线安全模式
 
@@ -82,7 +86,7 @@ python -m venv .venv
 
 下载后解压整个目录，运行 `AssistantTool.exe` 并完成首次使用向导。保留 `config.example.json` 作为初始化模板；不要只移动 EXE，旁边的 `_internal` 目录是运行所需依赖。
 
-视频预览使用 PyQt6 自带的 Qt Multimedia，等比显示完整画面，不再嵌入 mpv／FFplay 外部窗口。
+视频预览使用 PySide6 自带的 Qt Multimedia，等比显示完整画面，不再嵌入 mpv／FFplay 外部窗口。
 发布包包含 Qt6 媒体模块与解码插件，完整性检查会验证这些文件，不再下载或打包 mpv。
 剪辑导出、字幕渲染和媒体探测继续使用随包提供的标准 FFmpeg 工具。
 
@@ -97,17 +101,11 @@ gh attestation verify AssistantTool-Windows.zip --repo gfu1qgf-cloud/assistant-t
 
 发布包根目录的 `BUILD_INFO.json` 记录版本标签、源码提交和实际依赖版本。
 核对其中的 `source_commit` 与 Release 标签指向的提交，可确认源码和安装包对应。
-v3.5.0 使用 Python 3.14.10、OpenCV 4.14.0、NumPy 2.5.4、Qt 运行库 6.11.2，
-以及经隔离验证的 PyTorch 2.13.0 CPU / TorchAudio 2.11.0 CPU 组合。
-解压发行包不会安装或替换系统 Python。原生第三方库不属于 pip 漏洞扫描的完整覆盖范围，
-不能据此宣称零漏洞。构建会隔离开发机中无关工具的 DLL 搜索路径；上传前还会实际运行
-EXE 的离线界面、媒体解码、CPU 运算与正常关闭检查，而不只测试源码。
+v2.0.0 使用通过隔离媒体读取及模型兼容测试的 OpenCV 4.14 / NumPy 2.2；
+不会改动系统 Python 或其他软件环境。原生第三方库不属于 pip 漏洞扫描的完整覆盖范围，
+不能据此宣称零漏洞；基础 Python 迁移仍单独安排。
 
 ## 安全检查与发布
-
-3.5.0 最终审核结论先看 `docs/security/release-final-summary-v3.5.0-20261117.txt`；具体问题、条件与原始失败证据保留在其引用的阶段报告中。
-
-3.5.0 发布前的完整 CodeQL 追加复核、告警判定与 Flow 1.1.63 加固，见 `docs/security/codeql-release-followup-v3.5.0-20261117.txt`。阶段性验收与原始失败记录保留，不把扫描评分直接当成已确认利用，也不靠隐藏扫描目录消除告警。
 
 GitHub 在提交和 Pull Request 上运行 CodeQL（security-extended）；每周继续扫描。
 Dependabot 跟踪依赖与 Actions 更新，仓库启用密钥扫描与推送保护。
@@ -115,9 +113,8 @@ Dependabot 跟踪依赖与 Actions 更新，仓库启用密钥扫描与推送保
 发布完成后再运行一次 CodeQL，确保扫描结果晚于新 Release 的发布时间。
 不手工上传发布附件，不公开本机配置、Token、日志或模型缓存。
 
-PyTorch 的已确认旧版本问题已按本次审查升级；`.pt2` 反序列化公告仍作为条件性风险记录，
-程序未发现调用 `torch.export.load`。已归档的 stable-ts 暂时保留，替换原型和兼容性评估
-见 `docs/security/subtitle-engine-replacement-20261117.txt`；未通过业务效果验收前不静默替换字幕算法。
+当前 PyTorch 2.10 配套版本仍有已记录的条件性公告。程序不直接使用公告涉及的
+`.pt2` 加载与 `torch.jit.script`；保留已验证版本，不自动跳过测试或升级不兼容依赖。
 请只加载可信模型、插件和 Fusion 预设。扫描通过不代表不存在安全风险。
 
 ## 更新日志

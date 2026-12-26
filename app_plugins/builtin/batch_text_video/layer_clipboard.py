@@ -97,6 +97,9 @@ def prepare(layers, background, payload, *, profile='', scope=''):
                 notices.append('外部资源池已保存为控件内轮换副本')
         if component.get('source') == 'sequence':
             for item in component.get('sequence_items', []): item['id'] = uuid.uuid4().hex
+        if (not same_project or not existing) and component.get('scroll_follow_target'):
+            component['scroll_follow_target'] = ''
+            notices.append('请为复制的滚动文字框重新选择跟随元素')
         if component.get('wrap_targets'):
             targets = [clone['id'] if key == old_id else key for key in component['wrap_targets']
                        if same_project or key == old_id]

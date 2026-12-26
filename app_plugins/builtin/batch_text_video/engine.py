@@ -29,6 +29,38 @@ AUDIO_SUFFIXES = frozenset({".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg", ".o
 _LAYER_CACHE = threading.local()
 
 
+def _compact_video_overlay(image):
+    width, height = image.width(), image.height()
+    if width < 2 or height < 2 or width % 2 or height % 2:
+        return image, 0, 0
+    if image.pixelColor(0, 0).alpha() and image.pixelColor(width-1, height-1).alpha():
+        return image, 0, 0  # Full-canvas tint or opacity.
+    from .watermark_render import alpha_bounds
+    bounds = alpha_bounds(image)
+    if bounds.isEmpty():
+        # Keep the overlay's RGBA format negotiation, with only one 4:2:0 cell.
+        return image.copy(0, 0, 2, 2), 0, 0
+    # Align the origin and edge to the chroma grid and include a clear border.
+    left = max(0, bounds.left()//2*2 - 4)
+    top = max(0, bounds.top()//2*2 - 4)
+    right = min(width, (bounds.right()+2)//2*2 + 4)
+    bottom = min(height, (bounds.bottom()+2)//2*2 + 4)
+    if (right-left)*(bottom-top)*8 >= width*height*7:
+        return image, 0, 0
+    return image.copy(left, top, right-left, bottom-top), left, top
+
+
+def _background_decoder_args(video, width, height, parallelism):
+    if parallelism < 8 or not video or video.get('codec_name') != 'h264':
+        return []
+    # The original and cached crossfade are separate H.264 inputs. Keep each
+    # decoder small when many 1080p-class jobs share the filter/encoder CPUs.
+    pixels = (video.get('width') or 0)*(video.get('height') or 0)
+    if not 0 < pixels <= 1920*1080 or width*height > 1920*1080:
+        return []
+    return ['-threads:v', str(max(1, min(2, (os.cpu_count() or 2)//parallelism)))]
+
+
 class Cancelled(Exception):
     pass
 
@@ -127,7 +159,12 @@ def _run_inputs(inputs, cancel=None, progress=None, duration=0, timeout=3600, *,
                         if progress and percent != last_percent:
                             progress(percent)
                             last_percent = percent
-                    time.sleep(0.1)
+                    # Wake as soon as FFmpeg exits while keeping the existing
+                    # cancellation, storage and progress polling interval.
+                    try:
+                        process.wait(timeout=0.1)
+                    except subprocess.TimeoutExpired:
+                        pass
             except BaseException:
                 process.kill()
                 process.wait(timeout=10)
@@ -153,13 +190,18 @@ def filter_file_option(ffmpeg):
     return "-/filter_complex" if version and int(version.group(1)) >= 7 else "-filter_complex_script"
 
 
-def probe(path, ffprobe, audio_only=False):
+def _probe_media(path, ffprobe):
     result = subprocess.run([ffprobe, "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
                             capture_output=True, timeout=30,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if result.returncode:
         raise ValueError("无法读取媒体：" + Path(path).name)
-    data = json.loads(result.stdout)
+    return result.stdout
+
+
+def probe(path, ffprobe, audio_only=False):
+    from .probe_metadata import read_probe
+    data = json.loads(read_probe(path, ffprobe, _probe_media))
     stream = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), None)
     duration_stream = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), None) if audio_only else stream
     raw_duration = (duration_stream or {}).get("duration") or data.get("format", {}).get("duration")
@@ -383,6 +425,7 @@ def source_paths(state):
 
 
 def safe_output(folder, name, inputs, *, input_identities=None):
+    from .source_identities import source_identities
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(name)).strip(" .")
     if not name:
         raise ValueError("输出文件名为空。")
@@ -392,14 +435,14 @@ def safe_output(folder, name, inputs, *, input_identities=None):
         name = "_" + name
     result = Path(folder).resolve() / (name + ".mp4")
     identities = (input_identities if input_identities is not None else
-                  {file_identity(path) for path in dict.fromkeys(inputs)})
+                  source_identities(inputs, identify=file_identity))
     if file_identity(result) in identities:
         raise ValueError("输出会覆盖源文件，已阻止。请另选目录或文件名。")
     return result
 
 
 @contextmanager
-def _prepare_static_text(job, state, directory, cancel=None, progress=None, report=None, preview=False, *, node_effects=None, preview_limit=None):
+def _prepare_static_text(job, state, directory, cancel=None, progress=None, report=None, preview=False, *, node_effects=None, preview_limit=None, reserve_assignment=None):
     started = time.monotonic()
     if preview_limit is not None and (not preview or isinstance(preview_limit, bool) or
             not isinstance(preview_limit, (int, float)) or not math.isfinite(preview_limit) or
@@ -426,7 +469,7 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
     settings.pop("_background_trim", None)
     from .voice_effects import active as voice_fx_active, normalized as normalize_voice_fx, PRESETS
     settings.update(normalize_voice_fx(settings))
-    from model.MediaEncoding import normalize_export_settings, resolve_video_encoder, video_encoding_args, filter_thread_args, encoder_label, video_pixel_format, quality_label
+    from model.MediaEncoding import normalize_export_settings, resolve_video_encoders, video_encoding_args, filter_thread_args, encoder_label, video_pixel_format, quality_label
     normalize_export_settings(settings)
     workers = 1 if preview else settings['export_workers']
     if node_effects is not None and not preview:
@@ -444,7 +487,9 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
     from .palette_rules import resolve_settings
     settings=resolve_settings(settings,settings['_color_scope'])
     from .components import resolve_sources
-    settings["layers"], sequence_plan = resolve_sources(settings["layers"], job.get("title", ""), job.get("body", ""), job=job)
+    from .audio_visualizer import bind_pools as bind_visualizer_pools
+    layers = bind_visualizer_pools(settings['layers'], state)
+    settings["layers"], sequence_plan = resolve_sources(layers, job.get("title", ""), job.get("body", ""), job=job)
     settings=resolve_settings(settings,settings['_color_scope'])
     from .pool_exclusion import freeze_resolved
     settings["layers"] = freeze_resolved(settings["layers"])
@@ -455,10 +500,14 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
     ffmpeg, ffprobe = resolve_tools(settings["ffmpeg_path"])
     report("编码器：" + ffmpeg)
     try:
-        encoder = resolve_video_encoder(ffmpeg, settings, cancel, report)
+        encoder_settings = settings
+        if preview and settings['video_encoder'] == 'hybrid':
+            encoder_settings = dict(settings, video_encoder='auto')
+        encoders = resolve_video_encoders(ffmpeg, encoder_settings, cancel, report)
+        encoder = encoders[0]
     except InterruptedError as error:
         raise Cancelled(str(error)) from error
-    report('视频编码：'+encoder_label(encoder)+'；'
+    report('视频编码：'+' + '.join(map(encoder_label, encoders))+'；'
         + ('播放预览采用快速编码；成品质量：' if preview else '导出质量：')
         + quality_label(settings['export_quality']))
     if job.get("path") and not Path(job["path"]).is_file():
@@ -482,6 +531,10 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
     voice_path, adaptation = resolve_voice(job, state, discover=True), None
     from .captions import active_captions, task_word_timings, static_planes, write_caption_ass, filter_path
     captions = active_captions(settings["layers"])
+    if captions:
+        from .cloud_subtitles import require_native_layer
+        for caption in captions:
+            require_native_layer(caption)
     if captions and not voice_path:
         from .export_validation import missing_voice
         raise missing_voice(settings['layers'],job)
@@ -515,42 +568,98 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
         inputs.append(voice_path)
     from .export_destination import output_stem
     name = job["name"] if preview else output_stem(job, routing)
-    identities = frozenset(file_identity(value) for value in dict.fromkeys(inputs))
+    from .source_identities import source_identities
+    identities = source_identities(inputs, identify=file_identity)
     requested_output = safe_output(folder, name, inputs, input_identities=identities)
     output = requested_output if settings['overwrite'] else OutputNames().choose(requested_output, input_identities=identities)
     report("成品目录："+str(output.parent))
+    from model.MediaStorage import require_media_output
+    require_media_output(output)
     data_directory(output.parent).ensure(parents=True, exist_ok=True)
-    from model.MediaStorage import media_cache_root
-    media_directory = media_cache_root(directory, anchors=(output.parent, Path(job['path']).parent if job.get('path') else None), namespace='batch-text-video')
+    from .media_cache import choose_root
+    cache_root = choose_root(directory, settings, source=job.get('path'), voice=voice_path, destination=output.parent)
+    report('媒体缓存目录：'+str(cache_root))
+    media_directory = cache_root
     from .music_preparation import current_music_session
     music_session = current_music_session()
     if music_session is not None:
         media_directory = music_session.media_cache.directory(media_directory, keep=settings.get('keep_media_cache', True))
         music_session.prime(state, media_directory / 'music-cache', ffmpeg, ffprobe)
-    settings = prepare_background_settings(job["path"], media, settings, ffmpeg, directory, cancel)
-    if settings.get("_background_crop"):
-        report("铺满画面：自动去除素材自带的稳定黑边（不修改原文件）。")
-    # Keep all Qt/font work on its stable preparation thread, while independent
-    # audio read-ahead overlaps background analysis, text layout and alignment.
-    if job.get('render_cache_token') or not hasattr(_LAYER_CACHE, "images"):
-        _LAYER_CACHE.images = ImageCache()
-    stage(progress, '生成文字／图层')
-    overlay, layout = render_overlay(job["title"], job["body"], width, height, settings, _LAYER_CACHE.images)
-    with data_io.TemporaryDirectory(prefix=".text-video-", dir=output.parent) as temporary, ExitStack() as leases:
+    from .render_assignment import capture as capture_assignment
+    from .task_associations import dependencies
+
+    def assignment_for(music):
+        assignment = capture_assignment(job, state, settings['layers'], music, voice_path)
+        effective_assignment = copy.deepcopy(discovered['job'].get('render_assignment') or assignment)
+        effective_assignment.setdefault('cursor_sources', {}).update(assignment.get('cursor_sources', {}))
+        signature = dependencies({**discovered['job'], 'render_assignment': effective_assignment}, association_state['settings'])[0]
+        change = discovered['proposal']['fields'].setdefault('association_signature', dict(
+            present='association_signature' in discovered['job'], before=discovered['job'].get('association_signature')))
+        change['after'] = signature
+        return assignment
+
+    with (data_io.TemporaryDirectory(prefix=".text-video-", dir=output.parent) as output_temp,
+          data_io.TemporaryDirectory(prefix="prepare-", dir=media_directory) as temporary,
+          ExitStack() as leases):
         temporary = Path(temporary)
         from model.MediaCacheLeases import media_cache_lease, trim_generated_cache
-        target = temporary / "video.mp4"
+        target = Path(output_temp) / "video.mp4"
+
+        def prepare_music():
+            stage(progress, '准备音乐')
+            music_started = time.monotonic()
+            track = choose_music(state, duration, media_directory / 'music-cache', ffmpeg, ffprobe, cancel, report)
+            if track:
+                report(f'音乐准备完成：{time.monotonic()-music_started:.2f}秒（含预取等待）。')
+                if track.get('generated', False):
+                    leases.callback(trim_generated_cache, Path(track['path']).parent, '.flac', 1024**3)
+                    leases.enter_context(media_cache_lease(track['path']))
+                    if music_session is not None:
+                        music_session.release(track['path'])
+            return track
+
+        if reserve_assignment is not None:
+            # Advance each pool in queue order, then release the expensive
+            # image/ASS/FFmpeg preparation to this job's worker independently.
+            from types import SimpleNamespace
+            music = prepare_music()
+            assignment = assignment_for(music)
+            reservation = reserve_assignment(SimpleNamespace(output=output, duration=duration,
+                overwrite=settings['overwrite'], requested_output=requested_output, source_paths=tuple(inputs),
+                music=music, sequence_plan=sequence_plan, assignment=assignment, render_config=config,
+                association_updates=discovered['proposal']))
+            output = reservation.output
+        settings = prepare_background_settings(job["path"], media, settings, ffmpeg, directory, cancel)
+        if settings.get("_background_crop"):
+            report("铺满画面：自动去除素材自带的稳定黑边（不修改原文件）。")
+        if job.get('render_cache_token') or not hasattr(_LAYER_CACHE, "images"):
+            # Keep the old aggregate image-cache budget across preparation lanes.
+            _LAYER_CACHE.images = (ImageCache(limit=64*1024**2//workers)
+                                   if reserve_assignment is not None else ImageCache())
+        stage(progress, '生成文字／图层')
         from .visual_media import needs_plane, add_plane
+        from .audio_visualizer import KIND as AUDIO_VISUALIZER, append as append_visualizer
         from .scrolling_text import is_scrolling, prepare_scroll_plane, add_scroll_plane
         from . import layer_timing
-        planes = static_planes(job["title"], job["body"], width, height, settings, _LAYER_CACHE.images) if captions or any(
-            (needs_plane(layer) or is_scrolling(layer) or layer['kind'] == 'node_effect' or layer_timing.active(layer)) and layer["enabled"] and layer["opacity"] for layer in settings["layers"]) else [("image", overlay)]
+        split_planes = captions or any(
+            (needs_plane(layer) or is_scrolling(layer) or layer['kind'] in {'node_effect', AUDIO_VISUALIZER}
+             or layer_timing.active(layer)) and layer["enabled"] and layer["opacity"] for layer in settings["layers"])
+        text_rasters = {} if split_planes and settings.get('_editor_timing') is None else None
+        overlay, layout = render_overlay(job["title"], job["body"], width, height, settings, _LAYER_CACHE.images,
+                                        text_rasters=text_rasters)
+        if split_planes:
+            del overlay
+            planes = static_planes(job["title"], job["body"], width, height, settings, _LAYER_CACHE.images,
+                                   text_rasters=text_rasters)
+            del text_rasters
+        else:
+            planes = [("image", overlay)]
         prepared = []
         display_layers = {}
         for index, (kind, value) in enumerate(planes):
             if cancel and cancel.is_set():
                 raise Cancelled("已取消。")
-            if kind in {"visual", 'node_effect'}:
+            if kind in {"visual", 'node_effect', AUDIO_VISUALIZER}:
                 display_layers[index] = value
                 prepared.append((kind, value))
                 continue
@@ -571,21 +680,20 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
                 stage(progress, '生成字幕')
                 from .caption_ass_stream import checking
                 with checking(cancel):write_caption_ass(path, words, value, width, height, duration)
-            elif not value.save(str(path), "PNG"):
+                prepared.append((kind, (path, value)))
+                continue
+            x = y = 0
+            if not (still or empty or preview):
+                value, x, y = _compact_video_overlay(value)
+            if not value.save(str(path), "PNG", 95):
                 raise RuntimeError("文字图层保存失败。")
-            prepared.append((kind, (path,value) if kind=='caption' else path))
-        stage(progress, '准备音乐')
-        music_started = time.monotonic()
-        music = choose_music(state, duration, media_directory / 'music-cache', ffmpeg, ffprobe, cancel, report)
-        if music:
-            report(f'音乐准备完成：{time.monotonic()-music_started:.2f}秒（含预取等待）。')
+            prepared.append((kind, (path, x, y)))
+        if reserve_assignment is None:
+            music = prepare_music()
         stage(progress, '组装画面与音轨')
-        if music and music.get('generated', False):
-            leases.callback(trim_generated_cache, Path(music['path']).parent, '.flac', 1024**3)
-            leases.enter_context(media_cache_lease(music['path']))
-            if music_session is not None:
-                music_session.release(music['path'])
         args = [ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", *filter_thread_args(workers)]
+        from .export_preparation import current_encoding_workers
+        decoder_args = _background_decoder_args(media['video'], width, height, current_encoding_workers()) if not preview else []
         if not media.get("_background_trim") and adaptation and adaptation["repeating"] and (not adaptation["fade"] or
                 media["audio"] and settings["keep_audio"] and not voice_path):
             args += ["-stream_loop", str(adaptation["loops"])]
@@ -596,21 +704,33 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
             args += ["-framerate", str(FPS), "-i", image_path]
         else:
             from .background_trim import input_for
-            args += ["-i", input_for(job["path"], media, duration*(adaptation["speed"] if adaptation else 1.))]
+            args += [*decoder_args, "-i", input_for(job["path"], media, duration*(adaptation["speed"] if adaptation else 1.))]
+        from .background_visual import control as background_control
+        bottom = background_control(settings)
+        static_composition = (still and bottom['visual_animation'] == 'none'
+            and not layer_timing.active(bottom) and all(kind == 'image' for kind, _ in prepared))
         next_index = 1
         if empty:
             filters = ['[0:v]setpts=PTS-STARTPTS,setsar=1[background]']
         elif still:
             fit = framing_filter(width, height, settings)
-            motion = motion_filter(width, height, settings, duration)
-            # Decode and fit once. Only one fitted frame lives in FFmpeg's RAM loop.
-            filters = [f"[0:v]{fit},loop=loop=-1:size=1:start=0,setpts=N/({FPS}*TB),{motion}[background]"]
+            if static_composition:
+                filters = [f"[0:v]{fit},setsar=1[background]"]
+            else:
+                motion = motion_filter(width, height, settings, duration)
+                # Decode and fit once. Only one fitted frame lives in FFmpeg's RAM loop.
+                filters = [f"[0:v]{fit},loop=loop=-1:size=1:start=0,setpts=N/({FPS}*TB),{motion}[background]"]
         elif adaptation and adaptation["fade"]:
-            cycle, cycle_duration = prepare_cycle(input_for(job["path"], media, media["duration"]), media_directory, ffmpeg, ffprobe, width, height,
+            # These are large intermediates, owned only by the consuming batch.
+            if music_session is not None:
+                cycles = music_session.media_cache.directory(cache_root, keep=False)
+            else:
+                cycles = Path(leases.enter_context(data_io.TemporaryDirectory(prefix='temporary-', dir=cache_root)))
+            cycle, cycle_duration = prepare_cycle(input_for(job["path"], media, media["duration"]), cycles, ffmpeg, ffprobe, width, height,
                 settings, adaptation, fps, cancel, report, leases=leases)
             prefix = adaptation["clip_duration"] - adaptation["fade"]
             cycle_loops = max(0, math.ceil((duration-prefix)/cycle_duration)-1)
-            args += ["-stream_loop", str(cycle_loops), "-i", str(cycle)]
+            args += ["-stream_loop", str(cycle_loops), *decoder_args, "-i", str(cycle)]
             next_index += 1
             filters = [f"[0:v]{base_filter(width,height,settings,adaptation,fps)},trim=duration={prefix:.9f}[prefix]",
                        f"[1:v]settb=AVTB,setpts=PTS-STARTPTS,trim=duration={duration-prefix:.9f}[cycles]",
@@ -623,8 +743,7 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
             color = settings['_source_color_filter']
             from .background_trim import prefix as trim_prefix
             filters = [f"[0:v]{trim_prefix(settings)}setpts=PTS-STARTPTS,{color + ',' if color else ''}{fit},setsar=1[background]"]
-        from .background_visual import control as background_control
-        if not (still or empty) and background_control(settings)["visual_animation"] != "none":
+        if not (still or empty) and bottom['visual_animation'] != 'none':
             filters.append(f"[background]{motion_filter(width, height, settings, duration, source_fps(media))}[moving_background]")
             background_base = "moving_background"
         else:
@@ -641,13 +760,18 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
         # when finite reverb/ducking branches finish, despite output -t.
         filters.append(f"[{background}]trim=duration={duration:.9f},format=rgba[composition_background]")
         background = 'composition_background'
-        bottom = background_control(settings)
         if layer_timing.active(bottom):
             filters += [f'color=c=black:s={width}x{height}:r={FPS}:d={duration:.9f},format=rgba[bottom_blank]',
                 f"[bottom_blank][{background}]overlay=0:0:format=auto:eof_action=pass:repeatlast=0:"
                 f"enable='{layer_timing.expression(bottom, duration)}'[bottom_timed]"]
             background = 'bottom_timed'
         visual_audio_specs = []
+        visualizer_taps = {}
+        from .scroll_follow import bindings as scroll_bindings, motion as scroll_motion
+        scroll_assets = {display_layers[index]['id']: value for index, (kind, value) in enumerate(prepared)
+                         if kind == 'scroll'}
+        follow = {target: scroll_motion(source, scroll_assets[source['id']], duration).expression()
+                  for target, source in scroll_bindings(display_layers.values()).items()}
         for index, (kind, path) in enumerate(prepared):
             label = f"layer{index}"
             control = display_layers.get(index, {})
@@ -667,23 +791,40 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
                 next_index = node_effects.append(job, path, args, filters, background, next_index, label,
                     temporary, info, voice_path, ffmpeg)
             elif kind == "visual":
-                next_index += add_plane(args, filters, path, next_index, background, label, width, height, duration, source_fps(media), ffmpeg=ffmpeg, cancel=cancel, audio_specs=visual_audio_specs)
+                next_index += add_plane(args, filters, path, next_index, background, label, width, height,
+                    duration, source_fps(media), ffmpeg=ffmpeg, cancel=cancel, audio_specs=visual_audio_specs,
+                    follow=follow.get(control['id'], ''))
+            elif kind == AUDIO_VISUALIZER:
+                next_index += append_visualizer(args, filters, control, next_index, background, label,
+                    width, height, duration, source_fps(media), has_voice=bool(voice_path),
+                    has_music=bool(music), taps=visualizer_taps, ffprobe=ffprobe, report=report, directory=temporary)
             elif kind == "scroll":
                 show = layer_timing.window(control, duration, clock='restart') if layer_timing.active(control) else None
                 if show and show.end <= show.start:
                     filters.append(f'[{background}]null[{label}]')
                 else:
-                    next_index += add_scroll_plane(args, filters, path, next_index, background, label, duration, source_fps(media), timing=show)
+                    next_index += add_scroll_plane(args, filters, path, next_index, background, label, duration,
+                                                   source_fps(media), timing=show, cancel=cancel)
             else:
-                args += ["-loop", "1", "-i", str(path)]
+                # Each generated PNG is immutable. Framesync holds the decoded overlay
+                # on the main stream's clock, including when a visibility window is used.
+                image_path, x, y = path
+                args += ["-i", str(image_path)]
                 enabled = f":enable='{layer_timing.expression(control, duration)}'" if kind == 'timed_image' else ''
-                filters.append(f"[{background}][{next_index}:v]overlay=0:0:shortest=1:format=auto{enabled}[{label}]")
+                movement = follow.get(control.get('id'))
+                position = f"'{y}+({movement})'" if movement else str(y)
+                filters.append(f"[{background}][{next_index}:v]overlay={x}:{position}:format=auto:"
+                               f"eof_action=repeat:repeatlast=1{enabled}[{label}]")
                 next_index += 1
             if gated:
                 layer_timing.end_gate(filters, output_label, control, duration)
             background = output_label
         downscale = f"scale={encoded_width}:{encoded_height}:flags=lanczos," if (encoded_width, encoded_height) != (width, height) else ""
-        filters.append(f"[{background}]{downscale}{sdr_output_filter()}[v]")
+        # Only a fully static composition can be repeated after color conversion.
+        # Keep its normal output clock finite for interleaved video and audio.
+        static_tail = (f",loop=loop=-1:size=1:start=0,setpts=N/({FPS}*TB),"
+                       f"fps={FPS},trim=duration={duration:.9f}" if static_composition else "")
+        filters.append(f"[{background}]{downscale}{sdr_output_filter()}{static_tail}[v]")
         from .visual_audio import append as append_visual_audio
         next_index, visual_audio_labels = append_visual_audio(args, filters, visual_audio_specs, next_index,
             duration, ffmpeg, ffprobe, report=report, voice_path=voice_path)
@@ -697,7 +838,14 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
         if music:
             music_index = next_index
             from .music_inputs import append_inputs
-            needed = min(duration, preview_limit) if preview_limit is not None else duration
+            needed = duration
+            if preview_limit is not None:
+                from .audio_visualizer import SHAPED_SPECTRUM
+                from .audio_visualizer_soft_bars import ANALYSIS_LOOKAHEAD
+                reserve_context = 'music' in visualizer_taps and any(
+                    kind == AUDIO_VISUALIZER and layer['source'] == 'music' and layer['visualizer_style'] in SHAPED_SPECTRUM
+                    for kind, layer in prepared)
+                needed = min(duration, preview_limit + (ANALYSIS_LOOKAHEAD if reserve_context else 0.))
             count, music_input, music_start = append_inputs(args, filters, music, next_index, needed,
                 media_directory/'music-cache', ffmpeg, ffprobe, cancel, report, leases)
             next_index += count
@@ -715,9 +863,23 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
             anchor = 'atrim=start=0.000001,' if media['_background_trim']['start'] > 0 else ''
             filters.append('[0:a]aselect=concatdec_select,'+anchor+'asetpts=PTS-STARTPTS[trimmed_original_audio]')
             original_input = '[trimmed_original_audio]'
+        extra_track_inputs = []
+        for trk in settings.get("extra_audio_tracks") or ():
+            if not isinstance(trk, dict) or not trk.get("enabled", True):
+                continue
+            trk_path = str(trk.get("path") or "").strip()
+            if not trk_path or not Path(trk_path).is_file():
+                continue
+            if trk.get("loop", True):
+                args += ["-stream_loop", "-1", "-i", trk_path]
+            else:
+                args += ["-i", trk_path]
+            extra_track_inputs.append((next_index, trk))
+            next_index += 1
         audio_filters, has_audio = audio_graph(settings, duration, voice_index, music_index, music, media["audio"],
             original_speed=adaptation["speed"] if adaptation and not voice_path else None, voice_ir_index=voice_ir_index,
-            music_input=music_input, music_start=music_start, original_input=original_input, extra_sources=visual_audio_labels)
+            music_input=music_input, music_start=music_start, original_input=original_input,
+            extra_sources=visual_audio_labels, extra_track_inputs=extra_track_inputs, visualizer_taps=visualizer_taps)
         filters += audio_filters
         script = temporary / "render.filter"
         data_file(script).write_text(";\n".join(filters), "utf-8")
@@ -741,15 +903,10 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
             sequence_plan.extend(copy.deepcopy(node_effects.sequence_plan))
         from .prepared_export import PreparedExport
         from .caption_resources import memory_for_directory
-        from .render_assignment import capture as capture_assignment
-        assignment = capture_assignment(job, state, settings['layers'], music, voice_path)
-        from .task_associations import dependencies
-        effective_assignment=copy.deepcopy(discovered['job'].get('render_assignment') or assignment)
-        effective_assignment.setdefault('cursor_sources',{}).update(assignment.get('cursor_sources',{}))
-        final_signature=dependencies({**discovered['job'],'render_assignment':effective_assignment},association_state['settings'])[0]
-        change=discovered['proposal']['fields'].setdefault('association_signature',dict(
-            present='association_signature' in discovered['job'],before=discovered['job'].get('association_signature')))
-        change['after']=final_signature
+        if reserve_assignment is None:
+            assignment = assignment_for(music)
+        else:
+            music, sequence_plan = reservation.music, reservation.sequence_plan
         stage(progress, '等待编码名额')
         yield PreparedExport(args, target, output, ffprobe, encoded_duration, has_audio, music,
             sequence_plan, cancel, progress, report, settings['overwrite'], encoder,
@@ -757,11 +914,12 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
             cwd=temporary if effects else None, timings={'prepare_seconds': time.monotonic()-started},
             quality=settings['export_quality'], render_scope='' if preview else file_identity(Path(directory)/'state.json'),
             source_paths=tuple(inputs), requested_output=requested_output, assignment=assignment,
-            caption_memory_bytes=memory_for_directory(temporary), render_config=config, association_updates=discovered['proposal'])
+            caption_memory_bytes=memory_for_directory(temporary), render_config=config,
+            association_updates=discovered['proposal'], encoder_choices=encoders)
 
 
 @contextmanager
-def prepare_static_text(job, state, directory, cancel=None, progress=None, report=None, preview=False, *, node_effects=None, preview_limit=None):
+def prepare_static_text(job, state, directory, cancel=None, progress=None, report=None, preview=False, *, node_effects=None, preview_limit=None, reserve_assignment=None):
     # Reject a malformed/forbidden proxy limit before reading state, creating
     # cache sessions or touching media. Keep formal export untruncated.
     if preview_limit is not None and (not preview or isinstance(preview_limit, bool) or
@@ -770,15 +928,16 @@ def prepare_static_text(job, state, directory, cancel=None, progress=None, repor
         raise ValueError('预览时长限制只用于播放预览，须为0–86400秒之间的正数；不会截短正式导出。')
     from .music_preparation import MusicPreparationSession, current_music_session, music_session
     from .alpha_bounds import cancel_scope
+    from .probe_metadata import preparation_probes
     with ExitStack() as stack:
         if not state['settings'].get('keep_media_cache', True) and current_music_session() is None:
             session = stack.enter_context(MusicPreparationSession(cancel, 1))
             stack.enter_context(music_session(session))
         # Preparation and encoding/publication can live on different workers.
         # Restore this thread's cancellation scope before yielding the export.
-        with cancel_scope(cancel):
+        with cancel_scope(cancel), preparation_probes():
             prepared = stack.enter_context(_prepare_static_text(job, state, directory, cancel, progress, report, preview,
-                node_effects=node_effects, preview_limit=preview_limit))
+                node_effects=node_effects, preview_limit=preview_limit, reserve_assignment=reserve_assignment))
         yield prepared
 
 
@@ -797,6 +956,7 @@ def render_static_text(job, state, directory, cancel=None, progress=None, report
 
 
 render_static_text.prepare_export = prepare_static_text
+prepare_static_text.supports_early_assignment = True
 
 
 RENDERERS = {"static_text": render_static_text}

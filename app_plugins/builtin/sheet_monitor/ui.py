@@ -1,4 +1,5 @@
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.GoogleSheetMonitor import normalize_monitor_settings, read_monitor_state
 from model.GoogleSheetsHelper import extract_spreadsheet_id
 
@@ -12,7 +13,7 @@ class GoogleSheetMonitorDialog(QtWidgets.QDialog):
         settings = normalize_monitor_settings(settings)
 
         layout = QtWidgets.QVBoxLayout(self)
-        intro = QtWidgets.QLabel(
+        intro = WrappedHint(
             "监视指定表格中新增的 Google Drive/Docs 链接。第一次启用只建立基线，"
             "不会下载表格里原有的旧链接。"
         )
@@ -44,7 +45,7 @@ class GoogleSheetMonitorDialog(QtWidgets.QDialog):
         layout.addLayout(form)
 
         state = read_monitor_state()
-        self.status_label = QtWidgets.QLabel(
+        self.status_label = WrappedHint(
             "运行状态：{}\n待下载：{} 个；下载记录：{} 个".format(
                 status_text or "未启动",
                 len(state.get("pending", [])),
@@ -54,7 +55,7 @@ class GoogleSheetMonitorDialog(QtWidgets.QDialog):
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
 
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             "新增链接会通过系统通知、提示音和插件菜单状态提醒。"
             "未加载项目时会持久排队，加载项目后自动下载。"
         )

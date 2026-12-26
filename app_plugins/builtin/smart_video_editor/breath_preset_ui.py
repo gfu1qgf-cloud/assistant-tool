@@ -1,5 +1,6 @@
 """One explicit preset action shared by selection, settings and review."""
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .breath_presets import BREATH_PRESETS, get_preset
 
 
@@ -22,8 +23,7 @@ class BreathPresetPicker(QtWidgets.QWidget):
         row.addWidget(self.choice, 1)
         row.addWidget(self.apply_button)
         layout.addLayout(row)
-        self.description = QtWidgets.QLabel("选择后点“应用预设”，参数仍可手动调整。", self)
-        self.description.setWordWrap(True)
+        self.description = WrappedHint("选择后点“应用预设”，参数仍可手动调整。", self)
         self.description.setStyleSheet("color:#616B7E;")
         layout.addWidget(self.description)
         self.setToolTip("灵敏度对应现有的人声检测开始阈值；越高越不容易把底噪当作人声。"

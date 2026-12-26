@@ -26,6 +26,8 @@ DEFAULTS = {"caption_preset": "pop", "caption_source": "body", "caption_words": 
             "caption_seed": 1, "caption_size_contrast": 1., "caption_language": "sk", "caption_timing": "auto", "caption_file": "",
             "caption_effects": {}}
 DEFAULTS['caption_cloud_consent'] = False
+DEFAULTS['caption_cloud_style'] = ''
+DEFAULTS['caption_cloud_native'] = False
 DEFAULTS['caption_random_size'] = False
 DEFAULTS['caption_effects_version'] = 0
 from .caption_appearance import DEFAULTS as APPEARANCE_DEFAULTS
@@ -52,6 +54,12 @@ def normalize_caption(layer):
     for key, value in DEFAULTS.items():
         if key not in DISPLAY_DEFAULTS:
             layer.setdefault(key, copy.deepcopy(value))
+    if layer['caption_cloud_style'] != '':
+        from .cloud_subtitles import migrate_layer, normalize_code
+        layer['caption_cloud_style'] = normalize_code(layer['caption_cloud_style'])
+        migrate_layer(layer)
+    if type(layer['caption_cloud_native']) is not bool:
+        raise ValueError('字幕原生样式标记无效。')
     from .caption_display import normalize_display
     normalize_display(layer)
     normalize_appearance(layer)
@@ -478,7 +486,7 @@ def caption_events(words, layer, width, height, duration, *, native=False):
     """Stable layout for each group; a future word is NEVER shown early."""
     from .size_modes import effective
     layer=effective(layer)
-    from .caption_styles import uses_style_renderer
+    from .caption_styles import effects, uses_style_renderer
     if uses_style_renderer(layer):
         from .caption_style_render import groups_and_events
         return groups_and_events(words,layer,width,height,duration)[0]
@@ -489,7 +497,10 @@ def caption_events(words, layer, width, height, duration, *, native=False):
                         height * (layer["y"]-layer["height"]/2)/100,
                         width*layer["width"]/100, height*layer["height"]/100).intersected(QtCore.QRectF(0,0,width,height))
     from .shadow_render import shadow_extent
-    pad = max(layer["padding"], layer["outline_width"] + 3*layer.get('outline_blur',0)+2, shadow_extent(layer)) * scale
+    from .caption_depth import margin as depth_margin
+    style = effects(layer)
+    pad = max(layer["padding"], layer["outline_width"] + 3*layer.get('outline_blur',0)+2,
+              shadow_extent(layer), depth_margin(layer, style)) * scale
     box.adjust(pad, pad, -pad, -pad)
     seed = hashlib.sha256(f"{layer['caption_seed']}|".encode() + json.dumps(words, ensure_ascii=False).encode()).digest()
     rng = random.Random(seed)
@@ -498,8 +509,6 @@ def caption_events(words, layer, width, height, duration, *, native=False):
     events = []
     count, per_line = layer["caption_words"], layer["caption_per_line"]
     # Leave room for the 108% pop peak; positions do not jump when another word enters.
-    from .caption_styles import effects
-    style = effects(layer)
     peak = max(1,style['pop_start'],style['pop_peak']) if style['anim_in_type'] == 'pop' else 1
     trusted_cues = all("cue" in word for word in words)
     from .caption_display import display_settings, layout_glyphs
@@ -587,7 +596,7 @@ def filter_path(path):
     return "".join("\\"+char if char in "\\'[],;" else char for char in value)
 
 
-def static_planes(title, body, width, height, settings, image_cache):
+def static_planes(title, body, width, height, settings, image_cache, *, text_rasters=None):
     """Split static runs at caption layers, preserving user-controlled Z order."""
     from .palette_rules import resolve_settings
     settings=resolve_settings(settings,settings.get('_color_scope','design'))
@@ -600,9 +609,15 @@ def static_planes(title, body, width, height, settings, image_cache):
     from .layer_timing import active as timed
     layers, _ = resolve_sources(layers, title, body)
     from .text_colors import resolve_colors
-    layers = resolve_colors(layers, settings.get("_color_scope", "design"))
+    layers = resolve_colors(layers, settings.get("_color_scope", "design"), palette_scope=settings.get('_palette_scope'))
     from .size_modes import effective
     layers=[effective(layer) for layer in layers]
+    from .scroll_follow import bindings, preview_offsets
+    followers = bindings(layers)
+    clock = settings.get('_editor_timing')
+    offsets = preview_offsets(layers, width, height, clock) if clock is not None and followers else {}
+    if offsets:
+        settings = dict(settings, _scroll_follow_offsets=offsets)
     result, group, first = [], [], True
     def flush(timing_layer=None):
         nonlocal group, first
@@ -614,8 +629,11 @@ def static_planes(title, body, width, height, settings, image_cache):
             image, _ = render_overlay(title, body, width, height,
                 {**settings, "layers": selected, "_text_wrap_layers": layers, "darkness": settings["darkness"] if first else 0,
                  "background_tint_strength": settings.get("background_tint_strength",0) if first else 0},
-                image_cache, allow_empty=True)
+                image_cache, allow_empty=True, text_rasters=text_rasters)
         else:
+            if not settings.get("darkness") and not settings.get("background_tint_strength", 0):
+                group, first = [], False
+                return
             image = compose_layers({}, [], width, height, settings["darkness"], image_cache,
                 settings.get("background_tint_color", "#000000"), settings.get("background_tint_strength", 0))
         result.append(('timed_image', (image, timing_layer)) if timing_layer else ("image", image))
@@ -623,9 +641,9 @@ def static_planes(title, body, width, height, settings, image_cache):
     for layer in layers:
         if not layer["enabled"] or not layer["opacity"]:
             continue
-        if layer["kind"] == "node_effect":
+        if layer["kind"] in {"node_effect", "audio_visualizer"}:
             flush()
-            result.append(("node_effect", layer))
+            result.append((layer["kind"], layer))
         elif layer["kind"] == "caption":
             flush()
             result.append(("caption", layer))
@@ -634,8 +652,10 @@ def static_planes(title, body, width, height, settings, image_cache):
             result.append(("scroll", layer))
         elif needs_plane(layer):
             flush()
+            if layer['id'] in offsets:
+                layer = dict(layer, _scroll_follow_preview_y=offsets[layer['id']])
             result.append(("visual", layer))
-        elif timed(layer):
+        elif timed(layer) or layer['id'] in followers:
             flush()
             group.append(layer)
             flush(layer)

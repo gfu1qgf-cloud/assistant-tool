@@ -2,6 +2,7 @@
 import copy
 import math
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .components import new_text_component
 
 
@@ -158,14 +159,20 @@ class WatermarkProperties(QtWidgets.QWidget):
         for key, label, *_ in CORNERS:
             self.corner.addItem(label, key)
         self.corner.currentIndexChanged.connect(self._select_corner)
-        selector = QtWidgets.QFormLayout()
+        self.corner_group = QtWidgets.QWidget()
+        selector = QtWidgets.QFormLayout(self.corner_group)
+        selector.setContentsMargins(0, 0, 0, 0)
         selector.addRow("当前调整角落", self.corner)
-        layout.addLayout(selector)
+        layout.addWidget(self.corner_group)
+        self.content_group = QtWidgets.QWidget()
+        content_layout = QtWidgets.QVBoxLayout(self.content_group)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.content_group)
         self.source_editor = ContentSourceEditor()
         self.source_editor.allow_copy_pick = False
         self.source_editor.show_fixed_text = False
         self.source_editor.changed.connect(self._source_changed)
-        layout.addWidget(self.source_editor)
+        content_layout.addWidget(self.source_editor)
         form = QtWidgets.QFormLayout()
         form.setRowWrapPolicy(QtWidgets.QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
@@ -178,7 +185,11 @@ class WatermarkProperties(QtWidgets.QWidget):
             entry.textChanged.connect(self._content_changed)
             form.addRow(label, entry)
             self.inputs[key] = entry
-        layout.addLayout(form)
+        content_layout.addLayout(form)
+        self.position_group = QtWidgets.QWidget()
+        position_layout = QtWidgets.QVBoxLayout(self.position_group)
+        position_layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.position_group)
         position = QtWidgets.QFormLayout()
         position.setRowWrapPolicy(QtWidgets.QFormLayout.RowWrapPolicy.WrapLongRows)
         position.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
@@ -199,28 +210,28 @@ class WatermarkProperties(QtWidgets.QWidget):
             spin.valueChanged.connect(lambda _value, field=key: self._position_changed(field))
             position.addRow(label, spin)
             self.insets[key] = spin
-        self.canvas_label = QtWidgets.QLabel()
+        self.canvas_label = WrappedHint()
         self.canvas_label.setWordWrap(True)
         self.canvas_label.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         position.addRow(self.canvas_label)
         from .property_pairs import pair_form_fields
         pair_form_fields(position,'内缩',[('x','X',self.insets['watermark_inset_x']),
             ('y','Y',self.insets['watermark_inset_y'])])
-        layout.addLayout(position)
+        position_layout.addLayout(position)
         self.apply_positions_button = QtWidgets.QPushButton("将贴边与内缩设置应用到四角")
         self.apply_positions_button.clicked.connect(self._apply_positions)
-        layout.addWidget(self.apply_positions_button)
-        hint = QtWidgets.QLabel("0 = 可见水印贴边；底色、描边和阴影也计入边界。")
+        position_layout.addWidget(self.apply_positions_button)
+        hint = WrappedHint("0 = 可见水印贴边；底色、描边和阴影也计入边界。")
         hint.setWordWrap(True)
         hint.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
-        layout.addWidget(hint)
+        position_layout.addWidget(hint)
         from .geometry_ui import GeometryEditor
         self.geometry_editor=GeometryEditor()
         self.advanced_positions=self.geometry_editor
         self.positions=self.geometry_editor.properties
         self.geometry_editor.changed.connect(self._geometry_changed)
         from .property_sections import PropertySections
-        self.sections=PropertySections(); layout.addWidget(self.sections)
+        self.sections=PropertySections(); position_layout.addWidget(self.sections)
         frame=self.sections.add_section('watermark_frame','文字框尺寸／自由坐标',self.advanced_positions)
         self.advanced_position_toggle=frame.toggle
         self.text_style = TextBoxProperties()

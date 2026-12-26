@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Mapping, Optional
 
 from model.GoogleDriveHelper import load_drive_service
+from model.TaskIdentity import task_sheet_creator
 from model.GoogleSheetsHelper import (
     config_str,
     extract_link_text,
@@ -436,7 +437,7 @@ def scan_task_submission_sheet(
     # The ledger may not cover very old manual submissions.  Include every
     # filled row belonging to the configured creator whose video type is blank,
     # while avoiding other people's rows in a shared spreadsheet.
-    creator_key = normalize_match_text(config_str(config, "task_submission_creator"))
+    creator_key = normalize_match_text(task_sheet_creator(config))
     if creator_key:
         for row in rows:
             if (

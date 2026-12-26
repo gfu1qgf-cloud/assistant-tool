@@ -18,6 +18,7 @@ class WhisperModelRestartRequired(RuntimeError):
 class GlobalValue:
     def __init__(self):
         self.__whisper_model = None
+        self.__cuda_whisper = threading.local()
         self.__whisper_model_name = ""
         self.__whisper_model_error = ""
         self.__whisper_model_lock = threading.RLock()
@@ -87,29 +88,40 @@ class GlobalValue:
                     return str(candidate)
         return "large-v3"
 
-    def get_whisper_model(self, model_name=None):
+    def get_whisper_model(self, model_name=None, *, device="cpu"):
+        if device not in {"cpu", "cuda"}:
+            raise ValueError(f"未知的 Whisper 设备：{device}")
         requested = self._normalize_whisper_model_name(
             model_name or self._configured_whisper_model_name()
         )
         with self.__whisper_model_lock:
-            if self.__whisper_model is not None:
-                if requested == self.__whisper_model_name or model_name is None:
-                    return self.__whisper_model
-                # CTranslate2 can keep allocations and worker references alive
-                # after Python drops the old object.  Never load a second model
-                # into the same process; the saved preference takes effect next
-                # launch instead of risking a native crash.
-                raise WhisperModelRestartRequired(
-                    f"当前已加载 {self.__whisper_model_name}，已选择 {requested}。"
-                    "请保存设置并重启程序后使用新模型。"
-                )
+            if self.__whisper_model_name:
+                # Keep the same model size across CPU alignment and CUDA recognition.
+                if model_name is not None and requested != self.__whisper_model_name:
+                    raise WhisperModelRestartRequired(
+                        f"当前已加载 {self.__whisper_model_name}，已选择 {requested}。"
+                        "请保存设置并重启程序后使用新模型。"
+                    )
+                requested = self.__whisper_model_name
+            cached = getattr(self.__cuda_whisper, "model", None) if device == "cuda" else self.__whisper_model
+            if cached is not None:
+                return cached
             source = self._model_source(requested)
             try:
+                if device == "cuda":
+                    try:
+                        import ctranslate2
+                        supported = set(ctranslate2.get_supported_compute_types("cuda"))
+                        compute_type = "float16" if "float16" in supported else "int8_float32"
+                    except Exception:
+                        compute_type = "int8_float32"
+                else:
+                    compute_type = "int8"
                 replacement = WhisperModel(
                     source,
-                    device="cpu",
-                    compute_type="int8",
-                    **({"local_files_only": True} if is_offline() else {}),
+                    device=device,
+                    compute_type=compute_type,
+                    **({"local_files_only": True} if device == "cuda" or is_offline() else {}),
                 )
             except Exception as error:
                 self.__whisper_model_error = (
@@ -117,10 +129,20 @@ class GlobalValue:
                 )
                 raise RuntimeError(self.__whisper_model_error) from error
 
-            self.__whisper_model = replacement
+            if device == "cuda":
+                # The native CUDA model must live and be used on its worker thread.
+                self.__cuda_whisper.model = replacement
+            else:
+                self.__whisper_model = replacement
             self.__whisper_model_name = requested
             self.__whisper_model_error = ""
             return replacement
+
+    def release_cuda_whisper_model(self):
+        with self.__whisper_model_lock:
+            self.__cuda_whisper.model = None
+            if self.__whisper_model is None:
+                self.__whisper_model_name = ""
 
     def _model_source(self, model_name):
         return (

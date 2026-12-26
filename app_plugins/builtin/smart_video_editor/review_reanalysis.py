@@ -49,6 +49,7 @@ def analysis_summary(bundle, task_cache_count=0, transcription_cache_count=0):
 
 
 def refresh_job(task, settings):
+    from .advanced_timeline import dedicated_overlay_videos, source_key
     from .engine import discover_task_videos
     if not isinstance(task, dict) or not str(task.get("task_dir") or "").strip():
         raise ValueError("当前任务缺少目录，无法重新选择片段。")
@@ -57,7 +58,10 @@ def refresh_job(task, settings):
         raise FileNotFoundError(f"任务目录不存在：\n{directory}")
     sources, seen = [], set()
     current = [clip.get("source") for clip in task.get("clips", []) if clip.get("source")]
-    for raw in current + list(discover_task_videos(directory, settings)):
+    supplemental = dedicated_overlay_videos(task)
+    discovered = [path for path in discover_task_videos(directory, settings)
+                  if source_key(Path(path).absolute()) not in supplemental]
+    for raw in current + discovered:
         path = Path(raw).resolve()
         key = os.path.normcase(str(path))
         if key in seen or not path.is_file():
@@ -86,7 +90,8 @@ def merge_task_result(bundle, task_index, result):
     if task_identity(tasks[task_index]) != task_identity(fresh[0]):
         raise ValueError("重新分析返回了其他任务，原结果已保留。")
     merged = copy.deepcopy(bundle)
-    merged["tasks"][task_index] = copy.deepcopy(fresh[0])
+    from .advanced_timeline import preserve_advanced_edit
+    merged["tasks"][task_index] = preserve_advanced_edit(merged["tasks"][task_index], copy.deepcopy(fresh[0]))
     # Keep the active panel settings and all OTHER tasks exactly as collected.
     merged["summary"] = analysis_summary(merged,
         sum(bool(task.get("analysis_from_cache")) for task in merged["tasks"]),

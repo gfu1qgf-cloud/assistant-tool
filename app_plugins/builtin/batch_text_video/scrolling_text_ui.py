@@ -1,8 +1,10 @@
 """Text motion controls shared by the batch editor and text node inspector."""
 import copy
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .component_ui import Combo
-from .scrolling_text import DEFAULTS, normalize_scroll, START_ANCHORS, END_ANCHORS, LEGACY_ANCHORS
+from .scrolling_text import DEFAULTS, normalize_scroll, is_scrolling, START_ANCHORS, END_ANCHORS, LEGACY_ANCHORS
+from .scroll_follow import KEY as FOLLOW_TARGET, can_follow
 
 
 class MotionSpin(QtWidgets.QDoubleSpinBox):
@@ -17,6 +19,7 @@ class ScrollTextProperties(QtWidgets.QWidget):
         super().__init__(parent)
         self.layer, self.canvas_height, self.loading = None, 1920, False
         self._last_direction = {}
+        self.follow_layers = ()
         self.enable_control = QtWidgets.QCheckBox('启用文字滚动')
         self.enable_control.toggled.connect(self._toggle_enabled)
         root = QtWidgets.QVBoxLayout(self)
@@ -61,19 +64,26 @@ class ScrollTextProperties(QtWidgets.QWidget):
         self.controls['scroll_start_offset'].setToolTip('相对“起点位置”微调；正数向下、负数向上。100%等于一个文字框高度，动画快览选择“开头”可检查实际起点。')
         self.controls['scroll_end_offset'].setToolTip('相对“终点位置”微调；正数向下、负数向上。文案视频画面下方点击动画快览“结尾”即可检查终点，不必先渲染视频。')
         self.controls["scroll_end_early"].setToolTip("相对动画结束：负数提前到达并停留，正数延后到达；正数时视频结尾可能尚未滚到终点。")
-        self.controls["scroll_edge_fade"].setToolTip("框顶部和底部各占框高度的此比例；0 = 硬裁切。只渐隐文字，不渐隐背景底板。")
+        self.controls["scroll_edge_fade"].setToolTip("0 = 硬裁切。文字和普通跟随底色按此范围渐隐；增长整组底框保持完整边缘。")
         from .property_pairs import pair_form_fields
         pair_form_fields(form,'滚动位置',[('start','起点',self.start_anchor),('end','终点',self.end_anchor)])
         pair_form_fields(form,'动画时间',[('start','起始偏移',self.controls['scroll_start_delay']),
             ('end','结束偏移',self.controls['scroll_end_early'])])
         pair_form_fields(form,'文字偏移',[('start','起点',self.controls['scroll_start_offset']),
             ('end','终点',self.controls['scroll_end_offset'])])
+        self.follow = Combo()
+        self.follow.setToolTip('首行在字幕框内移动时，所选元素同步上下移动。首行离开字幕框后，元素停在最后位置。')
+        form.addRow('垂直偏移跟随', self.follow)
+        self.follow_label = form.labelForField(self.follow)
+        self.follow.hide()
+        self.follow_label.hide()
+        self.follow.currentIndexChanged.connect(self._edit)
         root.addLayout(form)
-        self.info = QtWidgets.QLabel()
+        self.info = WrappedHint()
         self.info.setWordWrap(True)
         self.info.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         root.addWidget(self.info)
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             "起点按首行、终点按尾行，可选居中、贴顶、贴底或框外；文字偏移继续微调。\n"
             "选择框外时，向上＝框下方→框上方；向下反向。正数向下，负数向上。\n"
             "自定义起终点后，实际运动方向由两者位置决定。\n"
@@ -112,6 +122,7 @@ class ScrollTextProperties(QtWidgets.QWidget):
             del blocker
             self._anchor_options(self.start_anchor,START_ANCHORS,self.layer['scroll_start_anchor'])
             self._anchor_options(self.end_anchor,END_ANCHORS,self.layer['scroll_end_anchor'])
+            self._follow_options()
             self.units.setCurrentIndex(self.units.findData(self.layer["scroll_offset_units"]))
             for key, spin in self.controls.items():
                 if key not in {"scroll_start_offset", "scroll_end_offset"}:
@@ -119,6 +130,26 @@ class ScrollTextProperties(QtWidgets.QWidget):
             self._refresh_offsets()
             self._enabled()
         self.loading = False
+
+    def set_follow_layers(self, layers, *, available):
+        self.follow_layers = tuple(layers) if available else ()
+        self.follow.setVisible(available)
+        self.follow_label.setVisible(available)
+
+    def _follow_options(self):
+        saved = self.layer[FOLLOW_TARGET]
+        identifier = self.layer['id']
+        claimed = {layer.get(FOLLOW_TARGET) for layer in self.follow_layers
+                   if layer['id'] != identifier and is_scrolling(layer)}
+        self.follow.clear()
+        self.follow.addItem('不跟随', '')
+        for layer in self.follow_layers:
+            candidate = layer['id']
+            if candidate != identifier and can_follow(layer) and (candidate == saved or candidate not in claimed):
+                self.follow.addItem(layer['name'], candidate)
+        if saved and self.follow.findData(saved) < 0:
+            self.follow.addItem('目标已移除或不可跟随', saved)
+        self.follow.setCurrentIndex(self.follow.findData(saved))
 
     def _toggle_enabled(self, enabled):
         if self.loading or not self.layer:
@@ -148,7 +179,7 @@ class ScrollTextProperties(QtWidgets.QWidget):
         del blocker
         if active and self.layer:
             self._last_direction[self.layer['id']] = self.mode.currentData()
-        for widget in (self.units, self.start_anchor, self.end_anchor, *self.controls.values()):
+        for widget in (self.units, self.start_anchor, self.end_anchor, self.follow, *self.controls.values()):
             widget.setEnabled(active)
 
     def _units_changed(self):
@@ -169,5 +200,6 @@ class ScrollTextProperties(QtWidgets.QWidget):
         self.layer["text_animation"] = self.mode.currentData()
         self.layer['scroll_start_anchor'] = self.start_anchor.currentData()
         self.layer['scroll_end_anchor'] = self.end_anchor.currentData()
+        self.layer[FOLLOW_TARGET] = self.follow.currentData() or ''
         self._enabled()
         self.changed.emit({key: self.layer[key] for key in DEFAULTS})

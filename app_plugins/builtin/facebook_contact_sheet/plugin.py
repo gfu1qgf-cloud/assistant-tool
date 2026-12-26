@@ -1,12 +1,13 @@
 from app_plugins.api import MAIN_MENU, TASK_CONTEXT_MENU, PluginCommand
 
 from .batch import unique_jobs
-from .task_cache import cache_directory, cached_sheets, extract_facebook_references
+from .download import reference_platform
+from .task_cache import cache_directory, cached_sheets, extract_reference_links
 
 
 class FacebookContactSheetPlugin:
     plugin_id = "facebook_contact_sheet"
-    display_name = "Facebook 视频分镜速览"
+    display_name = "FB／IG 视频分镜速览"
     version = "1.5"
     required_api_version = 1
 
@@ -19,31 +20,31 @@ class FacebookContactSheetPlugin:
         self.context = context
         context.register_command(PluginCommand(
             command_id="open_task_reference",
-            title="打开 FB 参考链接…",
+            title="打开 FB／IG 参考链接…",
             callback=self.open_task_reference,
             locations=frozenset({TASK_CONTEXT_MENU}),
-            tooltip="在浏览器打开所选任务的原始 Facebook 参考链接",
+            tooltip="在浏览器打开所选任务的原始 Facebook 或 Instagram 参考链接",
             order=33,
         ))
         context.register_command(PluginCommand(
             command_id="open",
-            title="Facebook 视频分镜速览…",
+            title="FB／IG 视频分镜速览…",
             callback=lambda _rows: self.open_dialog(),
             locations=frozenset({MAIN_MENU}),
-            tooltip="粘贴 Facebook 链接或选择本地视频，可合成大图或分别保存各镜头图片",
+            tooltip="粘贴 Facebook／Instagram 视频链接或选择本地视频，可合成大图或分别保存图片",
             order=18,
         ))
         context.register_command(PluginCommand(
             command_id="generate_task_references",
-            title="生成 Facebook 参考大图…",
+            title="生成 FB／IG 参考大图…",
             callback=self.generate_task_references,
             locations=frozenset({TASK_CONTEXT_MENU}),
-            tooltip="批量生成所选任务的全部 Facebook 参考视频大图；已有缓存自动跳过",
+            tooltip="批量生成所选任务的 Facebook 和 Instagram 参考大图；已有缓存自动跳过",
             order=34,
         ))
         context.register_command(PluginCommand(
             command_id="view_task_reference",
-            title="查看 Facebook 参考大图…",
+            title="查看 FB／IG 参考大图…",
             callback=self.view_task_reference,
             locations=frozenset({TASK_CONTEXT_MENU}),
             tooltip="优先打开任务目录中的参考大图；没有缓存时自动在后台生成并打开",
@@ -58,18 +59,18 @@ class FacebookContactSheetPlugin:
         from model.OfflineMode import require_online
         references = list(dict.fromkeys(url
             for target in self.context.task_targets(rows)
-            for url in extract_facebook_references(getattr(target['task'], 'task_reference_link', ''))))
+            for url in extract_reference_links(getattr(target['task'], 'task_reference_link', ''))))
         if not references:
-            QtWidgets.QMessageBox.information(self.context.parent_widget, '没有 Facebook 参考',
-                '所选任务没有可识别的 Facebook 参考链接。请先在任务表格的参考链接列填写。')
+            QtWidgets.QMessageBox.information(self.context.parent_widget, '没有 FB／IG 参考',
+                '所选任务没有可识别的 Facebook 或 Instagram 参考链接。请先填写任务表的参考链接列。')
             return None
         url = references[0]
         if len(references) > 1:
             url, accepted = QtWidgets.QInputDialog.getItem(self.context.parent_widget,
-                '打开 FB 参考', '选择要在浏览器打开的参考链接：', references, 0, False)
+                '打开 FB／IG 参考', '选择要在浏览器打开的参考链接：', references, 0, False)
             if not accepted:
                 return None
-        require_online('打开 Facebook 参考链接')
+        require_online('打开视频参考链接')
         if not QtGui.QDesktopServices.openUrl(QtCore.QUrl(url)):
             QtWidgets.QMessageBox.warning(self.context.parent_widget, '无法打开浏览器',
                 '系统未能打开默认浏览器，请检查浏览器设置。\n' + url)
@@ -102,15 +103,15 @@ class FacebookContactSheetPlugin:
         references = [
             (target, url)
             for target in targets
-            for url in extract_facebook_references(
+            for url in extract_reference_links(
                 getattr(target["task"], "task_reference_link", "")
             )
         ]
         if not references:
             QtWidgets.QMessageBox.information(
                 self.context.parent_widget,
-                "没有 Facebook 参考",
-                "所选任务的参考链接中没有可识别的 Facebook 视频地址。",
+                "没有 FB／IG 参考",
+                "所选任务的参考链接中没有可识别的 Facebook 或 Instagram 视频地址。",
             )
             return None
         choices = [
@@ -126,7 +127,7 @@ class FacebookContactSheetPlugin:
             label, accepted = QtWidgets.QInputDialog.getItem(
                 self.context.parent_widget,
                 "选择参考视频",
-                "该任务选择中有多个 Facebook 链接，请选择要查看的一个：",
+                "所选任务有多个参考视频链接，请选择要查看的一个：",
                 labels, 0, False,
             )
             if not accepted:
@@ -157,7 +158,7 @@ class FacebookContactSheetPlugin:
             return None
         local = sheets[0] if len(sheets) == 1 else sheets[0].parent
         QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(local)))
-        self.context.log(f"任务 {target['label']}：参考大图命中本地缓存，未访问 Facebook。")
+        self.context.log(f"任务 {target['label']}：参考大图命中本地缓存，未访问 {reference_platform(url)}。")
         return sheets
 
     def generate_task_references(self, rows):
@@ -166,8 +167,8 @@ class FacebookContactSheetPlugin:
         jobs = unique_jobs(self.context.task_targets(rows))
         if not jobs:
             QtWidgets.QMessageBox.information(
-                self.context.parent_widget, "没有 Facebook 参考",
-                "所选任务的参考链接中没有可识别的 Facebook 视频地址。",
+                self.context.parent_widget, "没有 FB／IG 参考",
+                "所选任务的参考链接中没有可识别的 Facebook 或 Instagram 视频地址。",
             )
             return None
         if self.batch_dialog is None:

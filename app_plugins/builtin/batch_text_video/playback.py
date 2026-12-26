@@ -10,6 +10,7 @@ import threading
 import traceback
 
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .engine import Cancelled, probe, render_static_text, resolve_tools
 from .audio_sources import resolve_voice
 
@@ -35,12 +36,14 @@ def preview_key(job, state, node_bundle=None, *, preview_limit=None):
         from model.ElevenLabsTimings import artifact_files
         for metadata in artifact_files(paths[1]): paths.extend((str(metadata), str(metadata.with_suffix('.srt'))))
     from .node_effects import active_effects, subtitle_for
-    if active_effects(settings):
+    effects = active_effects(settings)
+    if effects:
         paths.append(subtitle_for(job, paths[1]))
     from .captions import active_captions, caption_subtitle_path
     paths.extend(paths_cursor)
     uses_model = False
-    for caption in active_captions(settings["layers"]):
+    captions = active_captions(settings["layers"])
+    for caption in captions:
         try:
             subtitle = caption_subtitle_path(job,paths[1],caption)
         except FileNotFoundError:
@@ -60,11 +63,16 @@ def preview_key(job, state, node_bundle=None, *, preview_limit=None):
     from .custom_pools import music_source
     music, next_id, _pool = music_source(state) if settings.get("music_enabled", True) else ([], "", None)
     paths += [item.get("path") for item in music]
+    paths += [trk.get("path") for trk in (settings.get("extra_audio_tracks") or ()) if isinstance(trk, dict) and trk.get("enabled", True) and trk.get("path")]
     for layer in walk_components(original_layers):
         paths.append(layer.get("source_file"))
         if layer["kind"] == "image":
             paths += [layer.get("path")] + [item.get("path") for item in layer.get("sequence_items", [])]
     paths += [layer["path"] for layer in walk_components(settings["layers"]) if layer.get("kind") == "image" and layer.get("path")]
+    from .audio_visualizer import active as active_visualizer
+    from .audio_visualizer_perspective import STYLE as PERSPECTIVE
+    visualizers = [layer for layer in settings['layers'] if active_visualizer(layer)]
+    paths += [layer.get('path') for layer in visualizers if layer['source'] not in {'voice', 'music'}]
     from .chroma_key import active_mask
     paths += [active_mask(layer) for layer in walk_components(settings["layers"]) if layer.get("kind") == "image"]
     fingerprints = []
@@ -79,7 +87,10 @@ def preview_key(job, state, node_bundle=None, *, preview_limit=None):
             fingerprints.append((str(path), None, None))
     from .text_colors import job_color_scope
     from .palette_rules import palette_scope
-    values = ["playback-v41-task-config", job.get("render_cache_token"), preview_limit, job_color_scope(job), palette_scope(job), settings, job.get("title", ""), job.get("body", ""),
+    cache_version = "playback-v44-caption-effects" if captions or effects else "playback-v43-text-gradients"
+    if any(layer['visualizer_style'] == PERSPECTIVE for layer in visualizers):
+        cache_version += '-perspective-flow-v3'
+    values = [cache_version, job.get("render_cache_token"), preview_limit, job_color_scope(job), palette_scope(job), settings, job.get("title", ""), job.get("body", ""),
               job.get("requires_title", False), job.get("voice_override", False), fingerprints, music, next_id]
     from .node_effects import cache_snapshot
     values.append(cache_snapshot(node_bundle, job.get('id')))
@@ -105,7 +116,7 @@ class PlaybackWorker(QtCore.QThread):
 
     def run(self):
         result = {"key": self.key, "preview_limit": self.preview_limit}
-        from .media_cache import MediaCacheSession
+        from .media_cache import MediaCacheSession, choose_root
         cache_owner = MediaCacheSession()
         try:
             from .task_associations import for_state as refresh_associations
@@ -113,9 +124,8 @@ class PlaybackWorker(QtCore.QThread):
             if not self.job.get('render_assignment'):
                 from .background_visual import background_job
                 self.job = background_job(self.job, self.state)
-            from model.MediaStorage import media_cache_root
-            root = media_cache_root(self.directory, anchors=(self.job.get('task_dir'), self.state['settings'].get('output_dir'),
-                Path(self.job['path']).parent if self.job.get('path') else None), namespace='batch-text-video')
+            root = choose_root(self.directory, self.state['settings'], source=self.job.get('path'),
+                               voice=self.job.get('voice_path'), destination=self.job.get('task_dir'))
             keep = self.state['settings'].get('keep_media_cache', True)
             cache = cache_owner.directory(root, keep=keep) / 'playback-cache'
             data_directory(cache).ensure(parents=True, exist_ok=True)
@@ -213,12 +223,23 @@ class PlaybackController:
         self._playback_key = None
         self._playback_file = ""
         self._playback_duration = 0.0
+        self._preview_at_end = False
         self._playback_preview_limit = None
         self._batch_after_preview = None
         self.preview_stack = QtWidgets.QStackedWidget()
         self.preview_stack.addWidget(self.preview)
         layout.addWidget(self.preview_stack, 1)
+        from PYUI.playback_controls import PlaybackControls
+        self.playback_controls = PlaybackControls()
+        self.playback_controls.playRequested.connect(self._resume_preview)
+        self.playback_controls.pauseRequested.connect(self._pause_preview)
+        self.playback_controls.seekRequested.connect(self.seek_preview)
+        self.playback_controls.volumeChanged.connect(self._apply_preview_audio)
+        self.playback_controls.mutedChanged.connect(self._apply_preview_audio)
+        layout.addWidget(self.playback_controls)
+        self.playback_controls.hide()
         row = QtWidgets.QHBoxLayout()
+        row.setSpacing(6)
         self.play_preview_button = QtWidgets.QPushButton("播放预览")
         self.play_preview_button.setAutoDefault(False)
         self.play_preview_button.setToolTip("首次后台生成低分辨率完整预览，包含当前图层、人声和音乐；不推进任何轮换记录。再次播放复用缓存。")
@@ -234,22 +255,11 @@ class PlaybackController:
         self.quick_export_button.setAutoDefault(False)
         self.quick_export_button.setToolTip("Ctrl+E：只将当前预览的搭配导出为正式成品，不生成其他队列任务；沿用成品分辨率、任务目录及覆盖设置。成功后保存轮换进度。")
         self.quick_export_button.clicked.connect(self.quick_export_current)
-        self.playback_slider = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
-        self.playback_slider.setRange(0, 0)
-        self.playback_slider.setEnabled(False)
-        self.playback_slider.sliderReleased.connect(self.seek_preview)
-        self.playback_time = QtWidgets.QLabel("00:00 / 00:00")
-        for widget in (self.quick_preview_button, self.play_preview_button, self.edit_preview_button, self.quick_export_button):
+        for widget in (self.play_preview_button, self.quick_preview_button, self.edit_preview_button):
             row.addWidget(widget)
         row.addStretch(1)
+        row.addWidget(self.quick_export_button)
         layout.addLayout(row)
-        self.playback_timeline = QtWidgets.QWidget()
-        timeline = QtWidgets.QHBoxLayout(self.playback_timeline)
-        timeline.setContentsMargins(0, 0, 0, 0)
-        timeline.addWidget(self.playback_slider, 1)
-        timeline.addWidget(self.playback_time)
-        layout.addWidget(self.playback_timeline)
-        self.playback_timeline.hide()
         from .pool_preview import PoolPreview
         self.pool_preview = PoolPreview(self)
         self.pool_preview.selectionChanged.connect(self._pool_preview_changed)
@@ -257,7 +267,8 @@ class PlaybackController:
         self.animation_timeline = AnimationTimeline(self)
         self.animation_timeline.timeChanged.connect(self._animation_preview_changed)
         layout.addWidget(self.animation_timeline)
-        self.playback_status = QtWidgets.QLabel("拖动动画快览可检查滚动文字的中途／结尾，不渲染整片；播放预览用于完整合成。")
+        self.animation_timeline.setToolTip('拖动时间轴检查动画的中途或结尾。')
+        self.playback_status = WrappedHint()
         self.playback_status.setWordWrap(True)
         layout.addWidget(self.playback_status)
 
@@ -278,10 +289,11 @@ class PlaybackController:
             owner.close()
         self.preview_stack.setCurrentWidget(self.preview)
         self.animation_timeline.show()
-        self.playback_timeline.hide()
-        self.playback_slider.setEnabled(False)
-        self.playback_slider.setRange(0, 0)
-        self.playback_time.setText("00:00 / 00:00")
+        if hasattr(self, 'audio_timeline'):
+            self.audio_timeline.set_playhead_ratio(self.animation_timeline.ratio())
+        self._preview_at_end = False
+        self.playback_controls.hide()
+        self.playback_controls.reset()
         self._refresh_playback_buttons()
 
     def play_preview(self, _checked=False, *, preview_limit=None):
@@ -314,11 +326,11 @@ class PlaybackController:
             if key == self._playback_key and self._playback_file and Path(self._playback_file).is_file():
                 self.preview_stack.setCurrentWidget(self.playback_surface)
                 self.animation_timeline.hide()
-                self.playback_timeline.show()
+                self.playback_controls.show()
                 if self.playback_surface.is_playing():
-                    self.playback_surface.pause()
+                    self._pause_preview()
                 else:
-                    self.playback_surface.play()
+                    self._resume_preview()
                 return
             self.invalidate_playback()
             self._playback_key = key
@@ -365,13 +377,14 @@ class PlaybackController:
                 self.playback_surface.positionChanged.connect(self._playback_position)
                 self.playback_surface.playingChanged.connect(self._playback_playing)
                 self.playback_surface.errorOccurred.connect(self._playback_error)
+                self._apply_preview_audio()
                 self.preview_stack.addWidget(self.playback_surface)
             self._playback_file, self._playback_duration = result["path"], result["duration"]
-            self.playback_slider.setRange(0, round(self._playback_duration*1000))
-            self.playback_slider.setEnabled(True)
+            self._preview_at_end = False
+            self.playback_controls.set_media(round(self._playback_duration*1000))
             self.preview_stack.setCurrentWidget(self.playback_surface)
             self.animation_timeline.hide()
-            self.playback_timeline.show()
+            self.playback_controls.show()
             self.playback_surface.prepare(self._playback_file, 0, self._playback_duration, 0)
             self.playback_surface.play()
             self.playback_status.setText('播放的是开头最多10秒的快速预览；正式导出仍是完整时长。' if self._playback_preview_limit else
@@ -385,7 +398,7 @@ class PlaybackController:
         self.playback_worker = None
         self._refresh_playback_buttons()
         if self._batch_after_preview is not None:
-            QtCore.QTimer.singleShot(0,self._start_pending_batch)
+            QtCore.QTimer.singleShot(0, self, self._start_pending_batch)
 
     def _start_pending_batch(self):
         selected, self._batch_after_preview = self._batch_after_preview, None
@@ -397,6 +410,7 @@ class PlaybackController:
     def _playback_playing(self, playing):
         if self.sender() is not None and self.sender() is not self.playback_surface:
             return
+        self.playback_controls.set_playing(playing)
         self._refresh_playback_buttons(playing)
 
     def _refresh_playback_buttons(self, playing=None):
@@ -407,24 +421,53 @@ class PlaybackController:
         self.quick_preview_button.setText('暂停快览' if playing and quick else '快速预览 · 前10秒')
         if self.playback_worker:
             (self.quick_preview_button if quick else self.play_preview_button).setText('取消准备')
+        qbp = getattr(self, 'quick_batch_panel', None)
+        board = getattr(qbp, 'loadout_board', None)
+        if board is not None and hasattr(board, 'set_playback_state'):
+            state = 'preparing' if self.playback_worker else ('playing' if playing else 'idle')
+            board.set_playback_state(state)
 
     def _playback_position(self, value):
         if self.sender() is not None and self.sender() is not self.playback_surface:
             return
-        if not self.playback_slider.isSliderDown():
-            self.playback_slider.setValue(round(value*1000))
-        def text(seconds):
-            value = max(0, int(seconds))
-            return f"{value//60:02}:{value%60:02}"
-        self.playback_time.setText(text(value) + " / " + text(self._playback_duration))
+        position = self._playback_duration if self._preview_at_end else value
+        self.playback_controls.set_position(round(position*1000))
+        if hasattr(self, 'audio_timeline') and self._playback_duration > 0:
+            self.audio_timeline.set_playhead_time(position, self._playback_duration)
 
-    def seek_preview(self):
+    def _apply_preview_audio(self, *_):
+        if self.playback_surface is not None:
+            controls = self.playback_controls
+            self.playback_surface.set_monitor_audio(controls.volume_percent/100, controls.muted)
+
+    def _resume_preview(self):
+        if self.playback_surface is None:
+            return
+        if self._preview_at_end:
+            self.seek_preview(0)
+        self.playback_surface.play()
+
+    def _pause_preview(self):
+        if self.playback_surface is not None:
+            self.playback_surface.pause()
+
+    def seek_preview(self, position_ms):
         if not self.playback_surface or not self._playback_file:
             return
         playing = self.playback_surface.is_playing()
-        value = self.playback_slider.value()/1000
+        self._preview_at_end = position_ms >= round(self._playback_duration*1000)
+        value = min(self._playback_duration, max(0, position_ms/1000))
+        if self._preview_at_end:
+            # A timestamp at EOF has no frame. Seek just inside the clip and
+            # keep the transport at the logical end until replay or a new seek.
+            value = max(0, self._playback_duration-.04)
+            self._pause_preview()
         self.playback_surface.prepare(self._playback_file, 0, self._playback_duration, value)
-        if playing:
+        if hasattr(self, 'audio_timeline') and self._playback_duration > 0:
+            self.audio_timeline.set_playhead_time(
+                self._playback_duration if self._preview_at_end else value, self._playback_duration
+            )
+        if playing and not self._preview_at_end:
             self.playback_surface.play()
 
     def return_to_editor(self):
@@ -435,7 +478,9 @@ class PlaybackController:
             self.playback_surface.pause()
         self.preview_stack.setCurrentWidget(self.preview)
         self.animation_timeline.show()
-        self.playback_timeline.hide()
+        if hasattr(self, 'audio_timeline'):
+            self.audio_timeline.set_playhead_ratio(self.animation_timeline.ratio())
+        self.playback_controls.hide()
 
     def _playback_error(self, message):
         self.return_to_editor()

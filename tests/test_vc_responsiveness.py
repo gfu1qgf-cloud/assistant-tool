@@ -188,7 +188,7 @@ class AsyncMonitorTests(unittest.TestCase):
         return monitor,path,runtime,applied
 
     def test_destroying_window_during_probe_does_not_touch_deleted_qt_objects(self):
-        from PyQt6 import sip
+        from qt_compat import delete_qobject
         entered=threading.Event();release=threading.Event()
         def health():entered.set();release.wait(2);return 10**10
         window=QtWidgets.QWidget();window.background_tasks=Mock()
@@ -196,12 +196,12 @@ class AsyncMonitorTests(unittest.TestCase):
         monitor.timer.stop();monitor.poll();monitor.timer.stop()
         worker=monitor.worker
         try:
-            self.assertTrue(entered.wait(1));sip.delete(window)
+            self.assertTrue(entered.wait(1));delete_qobject(window)
         finally:release.set();worker.join(2)
         self.assertFalse(worker.is_alive())
 
     def test_destroying_config_watcher_during_read_has_no_qt_worker_callback(self):
-        from PyQt6 import sip
+        from qt_compat import delete_qobject
         with tempfile.TemporaryDirectory() as root:
             path=Path(root)/'config.json';path.write_text('{"safe":1}')
             monitor=ConfigHotReload(path,lambda:{'safe':1},lambda *_:None,lambda *_:None)
@@ -211,7 +211,7 @@ class AsyncMonitorTests(unittest.TestCase):
             with patch('model.ConfigHotReload._probe_config',side_effect=probe):
                 monitor.request_poll();monitor.timer.stop();worker=monitor.worker
                 try:
-                    self.assertTrue(entered.wait(1));sip.delete(monitor)
+                    self.assertTrue(entered.wait(1));delete_qobject(monitor)
                 finally:release.set();worker.join(2)
                 self.assertFalse(worker.is_alive())
 

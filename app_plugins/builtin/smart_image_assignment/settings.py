@@ -1,4 +1,5 @@
 from qt_compat import QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 CONFIG_KEY = "smart_image_assignment"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
@@ -33,7 +34,7 @@ class SmartAssignmentSettingsPage:
         form.addRow("每任务候选图片", self.candidate_count)
         form.addRow("自动推荐最低评分", self.min_fit)
         layout.addLayout(form)
-        note = QtWidgets.QLabel(
+        note = WrappedHint(
             "仅处理你勾选的素材／人物素材条目。先复用“智能搜图”的模型和增量索引筛选候选，"
             "再把候选缩略图和完整任务文案发给 Gemini 核对，不发送文件路径或管理员信息。"
             "首次需在智能搜图中下载当前检索模型。匹配结果缓存于本机；确认后才移动文件。"

@@ -1,6 +1,7 @@
 """Shared review/settings controls for optional join-cover footage."""
 from pathlib import Path
 from qt_compat import QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .seam_cover import ENABLED, SOURCE, DURATION, normalize_options, validate_source
 
 
@@ -61,7 +62,7 @@ class SeamCoverControls(QtWidgets.QWidget):
         dialog = QtWidgets.QDialog(self)
         dialog.setWindowTitle("接缝补画面设置")
         layout = QtWidgets.QVBoxLayout(dialog)
-        note = QtWidgets.QLabel("在每个拼接点前后覆盖补画面，保留访谈原声和成片总时长。\n"
+        note = WrappedHint("在每个拼接点前后覆盖补画面，保留访谈原声和成片总时长。\n"
                                "补画面顺序取用，用完循环；效果在导出成片中可见。", dialog)
         note.setWordWrap(True)
         layout.addWidget(note)

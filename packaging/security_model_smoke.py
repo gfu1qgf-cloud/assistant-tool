@@ -7,6 +7,7 @@ os.environ['USE_TF'] = '0'
 os.environ['KMP_DUPLICATE_LIB_OK'] = 'TRUE'
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import wave
@@ -61,6 +62,30 @@ elif mode == 'audio':
     model = faster_whisper.WhisperModel(str(cached), device='cpu', compute_type='int8')
     segments, info = model.transcribe(samples, language='sk', vad_filter=True)
     result['whisper_segments'] = np.array([len(list(segments))])
+elif mode == 'audio-files':
+    import faster_whisper
+    from faster_whisper.audio import decode_audio
+    cached_model = Path.home()/'.cache'/'huggingface'/'hub'/'models--Systran--faster-whisper-base'
+    cached = next(path for path in (cached_model/'snapshots').glob('*') if (path/'model.bin').is_file())
+    model = faster_whisper.WhisperModel(str(cached), device='cpu', compute_type='int8')
+    ffmpeg = Path(os.environ.get('NODE_FFMPEG') or ROOT/'runtime/ffmpeg/ffmpeg.exe').resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix='subtitle-audio-files-') as folder:
+        wav = Path(folder)/'本地字幕测试.wav'
+        sine = (np.sin(np.arange(32000) * 2 * np.pi * 440 / 16000) * 8192).astype('<i2')
+        with wave.open(str(wav), 'wb') as audio:
+            audio.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+            audio.writeframes(sine.tobytes())
+        for suffix, encoder in (('m4a', 'aac'), ('mp3', 'libmp3lame')):
+            subprocess.run([str(ffmpeg), '-nostdin', '-v', 'error', '-i', str(wav),
+                            '-c:a', encoder, str(wav.with_suffix('.'+suffix))], check=True, timeout=30)
+        for suffix in ('wav', 'm4a', 'mp3'):
+            source = str(wav.with_suffix('.'+suffix))
+            decoded = decode_audio(source)
+            assert abs(len(decoded) - 32000) < 2048 and np.std(decoded) > .1, suffix
+            result['decoded_'+suffix] = decoded
+        segments, info = model.transcribe(str(wav.with_suffix('.m4a')), language='sk',
+                                          vad_filter=False, beam_size=1)
+        result['whisper_segments'] = np.array([len(list(segments))])
 else:
     raise ValueError(mode)
 

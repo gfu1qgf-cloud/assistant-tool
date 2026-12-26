@@ -4,6 +4,7 @@ import logging
 import traceback
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from qt_compat import QMessageBox
 
 
@@ -44,7 +45,7 @@ class TaskReviewListDialog(QtWidgets.QDialog):
         self.setWindowTitle("视频审核清单")
         self.resize(1050, 620)
         layout = QtWidgets.QVBoxLayout(self)
-        tip = QtWidgets.QLabel(
+        tip = WrappedHint(
             "直接在下拉框标记；右键“查看审核细节”打开原来的抽帧审核界面。\n"
             "确认后才开始上传。关闭或取消会保留待处理文件，尚未确认的修改不会写入审核记录。", self,
         )
@@ -205,7 +206,7 @@ class UpdatedFilesDetectionDialog(QtWidgets.QDialog):
             path.suffix.lower() in self.video_suffixes
             for path in self.updated_files
         )
-        summary_label = QtWidgets.QLabel(
+        summary_label = WrappedHint(
             f"本次实际新增/更新 {len(self.updated_files)} 个文件，"
             f"其中视频 {video_count} 个。\n"
             "双击文件可先用系统默认程序打开，确认后再选择本轮处理方式。"

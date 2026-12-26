@@ -60,7 +60,7 @@ def image_fingerprint(path):
     if max(image.width(), image.height()) > 4096:
         image = image.scaled(4096, 4096, QtCore.Qt.AspectRatioMode.KeepAspectRatio,
                              QtCore.Qt.TransformationMode.SmoothTransformation)
-    pixels = image.constBits().asstring(image.sizeInBytes())
+    pixels = bytes(image.constBits())
     result = hashlib.sha256(f'{image.width()}x{image.height()}:'.encode()+pixels).hexdigest()
     with _LOCK:
         _PIXELS[token] = result

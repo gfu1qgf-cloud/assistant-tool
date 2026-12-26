@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from qt_compat import QtCore, QtWidgets
+from qt_test_support import mock_menu_exec
 from app_plugins.builtin.batch_text_video.custom_pools import create_pool, add_pool_paths
 from app_plugins.builtin.batch_text_video.pools import new_copy, apply_pairs, pairing_plan
 from app_plugins.builtin.batch_text_video.pool_ui import PairingDialog
@@ -71,7 +72,7 @@ class CustomVideoBackgroundTests(unittest.TestCase):
         dialog.copy_pool.setCurrentCell(0, 0)
         before = copy.deepcopy(dialog.active_entry()); self.request.reset_mock()
         table = dialog.custom_tables[self.pool['id']]
-        with patch.object(QtWidgets.QMenu, 'exec', return_value=None):
+        with mock_menu_exec():
             dialog.resource_menu('pool:'+self.pool['id'], table.visualItemRect(table.item(1, 0)).center())
         dialog.refresh_pools()
         self.assertEqual(dialog.active_entry(), before); self.request.assert_not_called()

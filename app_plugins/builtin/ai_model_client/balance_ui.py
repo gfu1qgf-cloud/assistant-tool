@@ -2,7 +2,8 @@
 import functools
 from datetime import datetime
 from qt_compat import QtCore, QtGui, QtWidgets
-from model.AIProviderKeys import read_provider_key, selected_credential, provider_key_identity
+from PYUI.wrapped_hint import WrappedHint
+from model.AIProviderKeys import read_provider_key, selected_credential, provider_key_identity, request_provider_config
 from model.OfflineMode import is_offline
 from model.SensitiveData import redact_sensitive_text
 from model.QtThreadLifecycle import connect_thread_finished
@@ -73,7 +74,9 @@ class BalanceDialog(QtWidgets.QDialog):
         self.cancel_button=QtWidgets.QPushButton('取消查询',self);self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self.cancel);footer.addWidget(self.cancel_button)
         footer.addStretch(1)
-        close=QtWidgets.QPushButton('关闭',self);close.clicked.connect(self.close);footer.addWidget(close)
+        self.close_button=QtWidgets.QPushButton('关闭',self)
+        self.close_button.clicked.connect(self.close)
+        footer.addWidget(self.close_button)
         self.apply_style()
 
     def apply_style(self):
@@ -95,7 +98,7 @@ class BalanceDialog(QtWidgets.QDialog):
             if dark!=self._chat_dark:self.apply_style()
 
     def label(self,text):
-        widget=QtWidgets.QLabel(text,self);widget.setWordWrap(True)
+        widget=WrappedHint(text,self);widget.setWordWrap(True)
         widget.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         widget.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         return widget
@@ -123,7 +126,7 @@ class BalanceDialog(QtWidgets.QDialog):
     def refresh_key(self,_checked=False):
         if self.handle:return
         self.clear_key()
-        config=self.context.load_config()
+        config=request_provider_config(self.context, 'openrouter')
         selected=selected_credential(config,'openrouter')
         self.key_name.setText('查询时Key：'+((selected['name']+' · '+selected['hint']) if selected else 'OPENROUTER_API_KEY 环境变量'))
         token=read_provider_key(config,'openrouter')
@@ -159,7 +162,7 @@ class BalanceDialog(QtWidgets.QDialog):
             self.status.setText('查询已取消。');return
         now=datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S %Z')
         if result['kind']=='key':
-            if self._identity!=provider_key_identity(self.context.load_config(),'openrouter'):
+            if self._identity!=provider_key_identity(request_provider_config(self.context,'openrouter'),'openrouter'):
                 self.clear_key();self.status.setText('当前Key已更改，已忽略旧Key结果，请重新刷新。');return
             remaining='未设置Key上限（不代表账户余额无限）' if result['unlimited'] else dollars(result['limit_remaining'])
             self.key_remaining.setText('Key剩余消费上限：'+remaining)

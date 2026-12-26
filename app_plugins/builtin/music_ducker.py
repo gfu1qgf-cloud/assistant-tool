@@ -2,6 +2,7 @@ from model.QtThreadLifecycle import connect_thread_finished, thread_is_active
 import logging
 
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
 from app_plugins.api import (
     MAIN_MENU,
@@ -87,7 +88,7 @@ class MusicDuckerSettingsPage:
         form.addRow("恢复渐变时间：", self.fade_up_spin)
         form.addRow("检测间隔：", self.interval_spin)
         layout.addLayout(form)
-        hint = QtWidgets.QLabel(
+        hint = WrappedHint(
             "检测到触发程序出声后，平滑压低指定音乐程序；停止插件时会恢复原音量。",
             self.widget,
         )

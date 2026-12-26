@@ -4,6 +4,7 @@ from qt_compat import QtCore, QtGui
 from .caption_styles import effects, colors
 from .caption_appearance import group_colors, active_segments, add_highlight_box, add_foreground
 from .caption_display import reveal_events, reveal_start
+from .caption_depth import add_depth
 
 
 def make_primitives(words, layer, width, height, duration):
@@ -56,8 +57,10 @@ def make_primitives(words, layer, width, height, duration):
         options={'motion':style['anim_in_type'] if pop>=30 else 'none',
             'motion_ms':pop,'pop_start':style['pop_start'],'pop_peak':style['pop_peak']}
         if layer['shadow_enabled']:
-            add(path,x+layer['shadow_x']*scale,y+layer['shadow_y']*scale,start,stop,layer['shadow_color'],
-                layer['shadow_opacity']/100,z=-2,blur=layer.get('shadow_blur',0)*scale,**options)
+            sx, sy = layer['shadow_x']*scale, layer['shadow_y']*scale
+            add(path,x+sx,y+sy,start,stop,layer['shadow_color'],
+                layer['shadow_opacity']/100,z=-2,blur=layer.get('shadow_blur',0)*scale,glyph_effect=True,glyph_offset=(sx,sy),**options)
+        add_depth(add,path,x,y,start,stop,1,layer,style,scale,options)
         if not event.get('_character_piece') or event.get('_character_index') == 0:
             add_highlight_box(add,event,style,scale,options)
         base_color=(style['color_text'] if style['text_gradient_enabled'] and not layer.get('caption_group_colors')
@@ -65,9 +68,8 @@ def make_primitives(words, layer, width, height, duration):
         segments=active_segments(start,stop,event,base_color,style)
         for a,b,color in segments:
             if event.get('_keyword_emphasis'): color = style['keyword_color']
-            phase={**options,'motion':options['motion'] if abs(a-start)<.005 else 'none'}
             add_foreground(add,path,x,y,a,b,color,1,layer,scale,
-                {**phase,'gradient_direction':style['high_gradient_direction']
+                {**options,'motion_start':start,'motion_end':stop,'gradient_direction':style['high_gradient_direction']
                  if color==style['color_high'] else style['text_gradient_direction']})
     from .caption_cursor import add_cursors
     add_cursors(add,draw_events,layer,scale,image=cursor_image)

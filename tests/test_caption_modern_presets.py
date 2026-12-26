@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from qt_compat import QtCore, QtGui, QtWidgets, QtTest
+from app_plugins.builtin.batch_text_video.caption_heygen_presets import PRESETS as HEYGEN_PRESETS
 from app_plugins.builtin.batch_text_video.caption_modern_presets import PRESETS
 from app_plugins.builtin.batch_text_video.caption_styles import apply_style, effects, preset_choices, description
 from app_plugins.builtin.batch_text_video.caption_keywords import matches
@@ -29,9 +30,9 @@ class ModernCaptionTests(unittest.TestCase):
         layer.update(values)
         return normalize_layers([layer])[0]
 
-    def test_twenty_distinct_presets_register_and_retain_user_geometry_and_rhythm(self):
-        self.assertEqual(len(PRESETS),20)
-        self.assertEqual(len(preset_choices())+2,88)
+    def test_distinct_presets_register_and_retain_user_geometry_and_rhythm(self):
+        self.assertEqual(len(PRESETS),21)
+        self.assertEqual(len(preset_choices()) + 2, 89 + len(HEYGEN_PRESETS))
         self.assertGreaterEqual(len({v['category'] for v in PRESETS.values()}),10)
         signatures=set()
         source=self.layer('appear',x=35,y=40,width=72,height=60,caption_words=7,caption_per_line=3)
@@ -44,13 +45,13 @@ class ModernCaptionTests(unittest.TestCase):
                 self.assertEqual(layer['outline_position'],'outside')
                 self.assertNotIn('五段缩放',description(layer))
                 signatures.add(repr((effects(layer),layer['caption_display_mode'])))
-        self.assertEqual(len(signatures),20)
+        self.assertEqual(len(signatures),len(PRESETS))
         self.assertEqual(source,before)
 
     def test_all_new_presets_have_native_preview_and_ass_without_media_or_models(self):
         from app_plugins.builtin.batch_text_video.caption_gallery import sample
         qa=os.environ.get('LZX_MODERN_CAPTION_QA')
-        sheet=QtGui.QImage(1600,1100,QtGui.QImage.Format.Format_RGB32)
+        sheet=QtGui.QImage(1600,((len(PRESETS)+4)//5)*275,QtGui.QImage.Format.Format_RGB32)
         sheet.fill(QtGui.QColor('#16212b'))
         painter=QtGui.QPainter(sheet)
         try:
@@ -85,6 +86,122 @@ class ModernCaptionTests(unittest.TestCase):
                        {'keyword_terms':','.join('term'+str(i) for i in range(81))}):
             with self.subTest(values=values),self.assertRaises(ValueError):
                 effects({**self.layer(),'caption_effects':{**style,**values}})
+
+    def test_coral_word_box_moves_without_revealing_or_recoloring_text(self):
+        key = 'modern:talk_coral_focus'
+        layer = self.layer(key)
+        words = [dict(text=text, start=index*.5, end=(index+1)*.5)
+                 for index, text in enumerate(PRESETS[key]['sample'][0].split())]
+        primitives, _ = make_primitives(words, layer, 1080, 1920, 2.)
+        foreground = [item for item in primitives if item['z'] == 0]
+        self.assertEqual(len(foreground), len(words))
+        self.assertTrue(all(item['color'] == ['#fffdf9'] and item['start'] == 0 and item['end'] == 2.
+                            for item in foreground))
+        boxes = [item for item in primitives if item['z'] == -3]
+        self.assertEqual([(item['start'], item['end']) for item in boxes],
+                         [(word['start'], word['end']) for word in words])
+        self.assertTrue(all(item['color'] == ['#f45754'] and item['opacity'] == 1. for item in boxes))
+        self.assertEqual([item['x'] for item in boxes], sorted({item['x'] for item in boxes}))
+        outlines = [item for item in primitives if item['z'] == -1]
+        self.assertTrue(all(item['color'] == ['#68150d'] for item in outlines))
+        self.assertEqual(len(outlines), len(words))
+        sides = [item for item in primitives if item['z'] == -2]
+        self.assertEqual(len(sides), len(words))
+        for face, side in zip(foreground, sides):
+            self.assertEqual(side['color'], ['#42130b'])
+            for field in ('x', 'y', 'start', 'end', 'motion'):
+                self.assertEqual(side[field], face[field])
+            self.assertGreater(side['native'].boundingRect().bottom(), face['height'] + 10)
+
+    def test_gallery_reapplies_current_coral_style_without_resetting_layout(self):
+        from app_plugins.builtin.batch_text_video.caption_ui import CaptionProperties
+
+        key = 'modern:talk_coral_focus'
+        layer = self.layer(key, x=42, width=81, caption_words=7)
+        layer['caption_effects']['text_depth_enabled'] = False
+        panel = CaptionProperties()
+        self.addCleanup(panel.deleteLater)
+        panel.set_layer(layer)
+        changes = QtTest.QSignalSpy(panel.changed)
+        with patch('app_plugins.builtin.batch_text_video.caption_gallery.CaptionGallery') as gallery:
+            gallery.return_value.selected = key
+            gallery.return_value.exec.return_value = QtWidgets.QDialog.DialogCode.Accepted
+            panel.choose_gallery()
+        self.assertEqual(changes.count(), 1)
+        updated = changes.at(0)[0]
+        self.assertTrue(effects(updated)['text_depth_enabled'])
+        self.assertEqual(effects(updated)['text_depth_size'], 9.5)
+        for field in ('x', 'width', 'caption_words'):
+            self.assertEqual(updated[field], layer[field])
+
+    def test_text_depth_controls_live_with_font_and_edit_legacy_captions(self):
+        from app_plugins.builtin.batch_text_video.caption_basic_render import make_primitives as basic_primitives
+        from app_plugins.builtin.batch_text_video.caption_styles import uses_style_renderer
+        layer = self.layer('appear', outline_width=0, shadow_enabled=False)
+        layers = LayerPanel([layer], '.')
+        self.addCleanup(layers.deleteLater)
+        layers.select_layer_id(layer['id'])
+        panel = layers.editor
+        section = panel.sections['text_depth']
+        editor = panel.caption_properties.effects_editor
+        sections = panel.text_properties.style_sections.body
+        self.assertEqual(sections.indexOf(section), sections.indexOf(panel.sections['shadow']) + 1)
+        self.assertEqual(panel.pages.tabs.tabText(panel.pages.page_index(section)), '外观')
+        self.assertFalse(section.enable_control.isChecked())
+        self.assertTrue(section.content.isEnabled())
+        section.enable_control.setChecked(True)
+        self.assertTrue(section.content.isEnabled())
+        editor.controls['text_depth_size'].setValue(18)
+        editor.controls['text_depth_angle'].setValue(180)
+        editor.controls['text_depth_opacity'].setValue(72)
+        updated = panel.caption_properties.layer
+        self.assertFalse(uses_style_renderer(updated))
+        words = [dict(text='O', start=0, end=1)]
+        primitives, _ = basic_primitives(words, updated, 1080, 1920, 2.)
+        side = next(item for item in primitives if item['z'] == -2)
+        face = next(item for item in primitives if item['z'] == 0)
+        self.assertAlmostEqual(side['opacity'], .72)
+        self.assertAlmostEqual(side['native'].boundingRect().left(), face['native'].boundingRect().left() - 18, delta=.5)
+        self.assertEqual((side['x'], side['y']), (face['x'], face['y']))
+        section.enable_control.setChecked(False)
+        self.assertEqual(effects(panel.caption_properties.layer)['text_depth_size'], 18)
+        reverted, _ = basic_primitives(words, panel.caption_properties.layer, 1080, 1920, 2.)
+        self.assertFalse(any(item['z'] == -2 for item in reverted))
+
+    def test_text_depth_has_continuous_side_and_preserves_front_and_hole(self):
+        from app_plugins.builtin.batch_text_video.caption_depth import _sweep
+
+        face = QtGui.QPainterPath()
+        face.addRect(0, 0, 60, 60)
+        face.addRect(12, 12, 36, 36)
+        side = _sweep(face, 0, 12, 8)
+        for point in ((61, 30), (65, 30), (70, 30), (30, 64), (15, 20)):
+            self.assertTrue(side.contains(QtCore.QPointF(*point)), point)
+        for point in ((8, 32), (34, 32), (73, 30)):
+            self.assertFalse(side.contains(QtCore.QPointF(*point)), point)
+
+    def test_complex_depth_paths_are_reused_and_budgeted(self):
+        from collections import OrderedDict
+        from app_plugins.builtin.batch_text_video import caption_depth as depth
+
+        face = QtGui.QPainterPath()
+        for i in range(112):
+            face.addRect(i % 14 * 12, i // 14 * 14, 5, 5)
+        self.assertGreater(face.elementCount(), 512)
+        with patch.object(depth, '_SIDES', OrderedDict()), patch.object(depth, '_SIDES_BYTES', 0), \
+             patch.object(depth, '_sweep', wraps=depth._sweep) as sweep:
+            original = depth._cached_sweep(face, 0., 2., 3.)
+            reused = depth._cached_sweep(QtGui.QPainterPath(face), 0., 2., 3.)
+            self.assertEqual(sweep.call_count, 1)
+            self.assertEqual(reused, original)
+            reused.translate(100., 100.)
+            self.assertEqual(depth._cached_sweep(face, 0., 2., 3.), original)
+            with patch.object(depth, '_CACHE_BYTES_LIMIT', depth._SIDES_BYTES + 32):
+                depth._cached_sweep(face, 0., -2., 3.)
+                self.assertEqual(len(depth._SIDES), 1)
+                self.assertLessEqual(depth._SIDES_BYTES, depth._CACHE_BYTES_LIMIT)
+                self.assertEqual(depth._cached_sweep(face, 0., 2., 3.), original)
+                self.assertEqual(sweep.call_count, 3)
 
     def test_keyword_size_is_laid_out_before_painting_and_color_has_explicit_priority(self):
         words=[dict(text='hope',start=0,end=1),dict(text='ordinary',start=1,end=2)]
@@ -153,6 +270,23 @@ class ModernCaptionTests(unittest.TestCase):
         self.assertTrue(all(point[1]==0 for point in text[0]['follow_track']))
         self.assertEqual([(e['start'],e['spoken_end']) for e in events],[(w['start'],w['end']) for w in words])
 
+    def test_text_depth_uses_the_same_follow_track_and_pop_origin_as_the_face(self):
+        from app_plugins.builtin.batch_text_video.caption_style_render import motion_at
+
+        layer = self.layer('modern:talk_coral_focus', caption_follow_mode='line', caption_per_line=1)
+        layer['caption_effects'].update(anim_in_type='pop', text_depth_color='#0055ee')
+        words = [dict(text=text, start=index*.7, end=index*.7+.55)
+                 for index, text in enumerate(('Božia', 'láska', 'nádej'))]
+        primitives, _ = make_primitives(words, layer, 540, 960, 3.)
+        sides = [item for item in primitives if item['color'] == ['#0055ee']]
+        self.assertEqual(len(sides), len(words))
+        for side in sides:
+            face = next(item for item in primitives if item['z'] == 0 and
+                        (item['x'], item['y'], item['start']) == (side['x'], side['y'], side['start']))
+            self.assertEqual(side['follow_track'], face['follow_track'])
+            self.assertEqual((side['origin_x'], side['origin_y']), (face['width']/2, face['height']/2))
+            self.assertEqual(motion_at(side, face['start']+.02)[:4], motion_at(face, face['start']+.02)[:4])
+
     def test_gallery_filters_new_families_and_loads_only_visible_thumbnails(self):
         from app_plugins.builtin.batch_text_video.caption_gallery import CaptionGallery
         gallery=CaptionGallery();self.addCleanup(gallery.close)
@@ -164,15 +298,19 @@ class ModernCaptionTests(unittest.TestCase):
             self.assertGreater(len(gallery.pending),50)
         gallery.families.setCurrentIndex(gallery.families.findData('new'))
         visible=[gallery.list.item(i) for i in range(gallery.list.count()) if not gallery.list.item(i).isHidden()]
-        self.assertEqual(len(visible),20)
+        self.assertEqual(len(visible),len(PRESETS))
         gallery.families.setCurrentIndex(gallery.families.findData('口播'))
-        self.assertEqual(sum(not gallery.list.item(i).isHidden() for i in range(gallery.list.count())),5)
+        self.assertEqual(sum(not gallery.list.item(i).isHidden() for i in range(gallery.list.count())),6)
+        gallery.search.setText('珊瑚红')
+        shown = [gallery.list.item(i) for i in range(gallery.list.count()) if not gallery.list.item(i).isHidden()]
+        self.assertEqual([item.data(QtCore.Qt.ItemDataRole.UserRole) for item in shown], ['modern:talk_coral_focus'])
         gallery.search.setText('关键词')
         self.assertEqual(sum(not gallery.list.item(i).isHidden() for i in range(gallery.list.count())),1)
 
     @unittest.skipUnless(os.environ.get('NODE_FFMPEG'),'Requires explicit real FFmpeg')
-    def test_all_twenty_presets_really_encode_including_follow_feather_inputs(self):
+    def test_all_presets_really_encode_including_follow_feather_inputs(self):
         from app_plugins.builtin.batch_text_video.caption_clip import append_caption
+        from app_plugins.builtin.batch_text_video.caption_style_render import write_primitives_ass
         words=[dict(text=t,start=i*.6,end=i*.6+.5) for i,t in enumerate(('Božia','láska','dáva','nádej'))]
         qa=os.environ.get('LZX_MODERN_CAPTION_QA')
         with tempfile.TemporaryDirectory() as directory:
@@ -181,7 +319,15 @@ class ModernCaptionTests(unittest.TestCase):
                 with self.subTest(preset=key):
                     layer=self.layer(key)
                     folder=root/str(i);folder.mkdir()
-                    ass=folder/'caption.ass';write_caption_ass(ass,words,layer,360,640,3.)
+                    ass=folder/'caption.ass'
+                    with_depth = key == 'modern:talk_coral_focus'
+                    if with_depth:
+                        layer['caption_effects']['text_depth_color'] = '#00e1f5'
+                        primitives, events = make_primitives(words, layer, 360, 640, 3.)
+                        write_primitives_ass(ass, primitives, events, layer, 360, 640, use_resources=True)
+                        self.assertTrue(list((folder/'caption-glyphs').glob('*.ttf')))
+                    else:
+                        write_caption_ass(ass,words,layer,360,640,3.)
                     args=[os.environ['NODE_FFMPEG'],'-nostdin','-hide_banner','-loglevel','error',
                         '-filter_complex_threads','1','-f','lavfi','-i','color=c=0x263748:s=360x640:r=5:d=3']
                     filters=[];append_caption(args,filters,'0:v','out',ass,layer,360,640,3.,5,1)
@@ -193,6 +339,11 @@ class ModernCaptionTests(unittest.TestCase):
                     bright=sum(image.pixelColor(x,y).red()>170 or image.pixelColor(x,y).green()>170
                                for y in range(image.height()) for x in range(image.width()))
                     self.assertGreater(bright,50)
+                    if with_depth:
+                        cyan = sum(color.red() < 60 and color.green() > 130 and color.blue() > 140
+                                   for y in range(image.height()) for x in range(image.width())
+                                   for color in (image.pixelColor(x,y),))
+                        self.assertGreater(cyan,80)
                     if qa:
                         target=Path(qa)/'native-preset-frames';target.mkdir(exist_ok=True)
                         image.save(str(target/(key.split(':')[-1]+'.png')))

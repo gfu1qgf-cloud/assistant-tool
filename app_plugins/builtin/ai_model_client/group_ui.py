@@ -4,6 +4,7 @@ import functools
 import json
 from uuid import uuid4
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.AIProviderClient import PROVIDERS
 from model.AIProviderKeys import pin_provider_config
 from model.OfflineMode import is_offline
@@ -21,7 +22,7 @@ class GroupSettings(QtWidgets.QDialog):
         self.index = None
         self.loading = False
         layout = QtWidgets.QVBoxLayout(self)
-        note = QtWidgets.QLabel('每轮按列表顺序，每位成员发言一次。服务商密钥沿用连接设置；修改这些设置不会调用模型。',self)
+        note = WrappedHint('每轮按列表顺序，每位成员发言一次。服务商密钥沿用连接设置；修改这些设置不会调用模型。',self)
         note.setWordWrap(True); layout.addWidget(note)
         row = QtWidgets.QHBoxLayout()
         row.addWidget(QtWidgets.QLabel('每次讨论最多',self))
@@ -52,7 +53,7 @@ class GroupSettings(QtWidgets.QDialog):
         form.addRow('模型',self.model); form.addRow('角色要求',self.role)
         bulk = QtWidgets.QPushButton('所有成员使用群聊窗口顶部的服务商与模型',self)
         form.addRow(bulk)
-        self.error = QtWidgets.QLabel(self); self.error.setWordWrap(True)
+        self.error = WrappedHint(self); self.error.setWordWrap(True)
         self.error.setTextFormat(QtCore.Qt.TextFormat.PlainText); layout.addWidget(self.error)
         footer = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Save | QtWidgets.QDialogButtonBox.StandardButton.Cancel,self)
         footer.button(QtWidgets.QDialogButtonBox.StandardButton.Save).setText('保存群聊设置')
@@ -146,19 +147,16 @@ class GroupChatDialog(AIClientDialog):
         self.findChild(QtWidgets.QLabel,'sidebarBrand').setText('无痕AI群聊' if self.is_private else 'AI 群聊')
         self.new_button.setText('＋  新建群聊')
         self.group_button.hide()
-        if self._new_group_config:
-            self.provider.setCurrentIndex(max(0,self.provider.findData(seed_provider)))
-            self.model.setCurrentText(seed_model)
         self.request_mode.setCurrentIndex(0); self.request_mode.setEnabled(False)
         self.request_mode.setToolTip('群聊依次调用成员，后面的成员需要前面的发言，因此使用即时请求。')
         self.rounds.setToolTip('携带此前多少次用户提问及讨论；0不带旧话题，但本次讨论的成员发言仍然共享。')
         self.retry_button.setText('重试本轮讨论')
-        model_note=QtWidgets.QLabel('成员可分别选模型；顶部模型可在“成员 / 轮数”中一键应用给全部成员。',self.header)
+        model_note=WrappedHint('成员可分别选模型；顶部模型可在“成员 / 轮数”中一键应用给全部成员。',self.header)
         model_note.setWordWrap(True);model_note.setObjectName('muted')
         self.header.layout().insertWidget(1,model_note)
         panel=QtWidgets.QWidget(self)
         tools=QtWidgets.QHBoxLayout(panel); tools.setContentsMargins(20,10,20,10)
-        self.group_summary=QtWidgets.QLabel(panel); self.group_summary.setWordWrap(True)
+        self.group_summary=WrappedHint(panel); self.group_summary.setWordWrap(True)
         self.group_summary.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         tools.addWidget(self.group_summary,1)
         self.group_settings_button=QtWidgets.QPushButton('成员 / 轮数',panel)
@@ -175,13 +173,31 @@ class GroupChatDialog(AIClientDialog):
 
     def conversation_options_loaded(self,options):
         raw=options.get('group_chat')
-        self._new_group_config=raw is None
         self.group_config=copy.deepcopy(raw) if isinstance(raw,dict) else default_group(*self._seed)
         if raw is None:options.update(max_tokens=1024,context_chars=24000,history_images=False)
         for row in self.store.messages(self.current_id):
             if row['role']=='user' and row['status']=='interrupted' and row['metadata'].get('group_discussion'):
                 self.store.finish_group(self.current_id,row['id'],'interrupted','上次讨论中断，未自动续跑。')
         self.update_group_summary()
+
+    def new_conversation_selection(self):
+        if self.current_id is None and 'provider' not in self.preferences.values:
+            return self._seed
+        return super().new_conversation_selection()
+
+    def new_conversation_options(self):
+        options = super().new_conversation_options()
+        if self.current_id is not None:
+            options['group_chat'] = copy.deepcopy(self.group_config)
+        else:
+            provider, model = self.new_conversation_selection()
+            options['group_chat'] = default_group(provider, model)
+            saved = self.preferences.values.get('controls')
+            saved = saved if isinstance(saved, dict) else {}
+            for key, value in {'max_tokens': 1024, 'context_chars': 24000, 'history_images': False}.items():
+                if key not in saved:
+                    options[key] = value
+        return options
 
     def options(self):
         return {**super().options(),'group_chat':copy.deepcopy(self.group_config),'request_mode':'instant'}
@@ -250,7 +266,8 @@ class GroupChatDialog(AIClientDialog):
         # Pin every credential before the first member can incur generation cost.
         connections={provider:pin_provider_config(self.connection_snapshot(),provider) for provider in {m['provider'] for m in config['members']}}
         signature=json.dumps(config,ensure_ascii=False,sort_keys=True)
-        if not self.consent or (self._group_consent_signature is not None and self._group_consent_signature!=signature):
+        has_cloud=any(m['provider']!='local' for m in config['members'])
+        if has_cloud and (not self.consent or (self._group_consent_signature is not None and self._group_consent_signature!=signature)):
             box=QtWidgets.QMessageBox(self);box.setWindowTitle('开始AI群聊')
             box.setTextFormat(QtCore.Qt.TextFormat.PlainText)
             box.setText('问题、图片与相关群聊历史会发给以下成员的服务商：\n'+ '\n'.join(m['name']+'：'+PROVIDERS[m['provider']]+' / '+m['model'] for m in config['members'])+
@@ -259,7 +276,8 @@ class GroupChatDialog(AIClientDialog):
             box.setDefaultButton(QtWidgets.QMessageBox.StandardButton.No)
             if box.exec()!=QtWidgets.QMessageBox.StandardButton.Yes:return
             self.consent=True
-        self._group_consent_signature=signature
+        if has_cloud:
+            self._group_consent_signature=signature
         self.store.context_preview(self.current_id,text,images,options,before_prompt_id=source_id)
         if self.current_id is None:self.current_id=self.store.create(self.provider.currentData(),self.model_id(),options)
         self.save_draft()
@@ -285,7 +303,8 @@ class GroupChatDialog(AIClientDialog):
         plan=self._group_plan
         if not plan:return
         total=plan['config']['round_limit']*len(plan['config']['members'])
-        if plan['failed'] or plan['pause'] or plan['step']>=total or not self.isVisible():
+        workbench = self._workbench_host or self
+        if plan['failed'] or plan['pause'] or plan['step']>=total or not workbench.isVisible():
             state=('paused' if plan.get('canceled') else 'failed') if plan['failed'] else ('complete' if plan['step']>=total else 'paused')
             self.finish_discussion(state);return
         member=plan['config']['members'][plan['step']%len(plan['config']['members'])]
@@ -340,7 +359,7 @@ class GroupChatDialog(AIClientDialog):
         self._group_plan=None;self._queued_interjection=None
         self.set_busy(False);self.render_transcript();self.update_group_summary();self.update_request_hint()
         self.status.setText('讨论已达到本次上限。你可以继续发言。' if state=='complete' else ('讨论遇到错误，已停止；未自动重试或继续收费调用。' if state=='failed' else '讨论已暂停。你可以修改问题或继续发言。'))
-        if queued and state!='failed' and self.isVisible():self.send(interjection=queued)
+        if queued and state!='failed' and (self._workbench_host or self).isVisible():self.send(interjection=queued)
 
     def pause_group(self,_checked=False):
         self._queued_interjection=None

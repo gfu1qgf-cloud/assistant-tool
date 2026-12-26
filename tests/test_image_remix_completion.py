@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 from qt_compat import QtCore, QtWidgets
 from model.AppDataStorage import data_directory
 from app_plugins.builtin.image_remix.completion import completion_target, completion_targets
+from app_plugins.builtin.image_remix.instant import InstantService
 from app_plugins.builtin.image_remix.service import Service, new_attempt, run_operation
 from app_plugins.builtin.image_remix.store import Store
 from app_plugins.builtin.image_remix.client import APIError
@@ -86,9 +87,46 @@ class CompletionTests(unittest.TestCase):
             self.assertIsNone(completion_target(changed))
         job['planning'] = {'state': 'failed'}; self.assertIsNone(completion_target(job))
 
-    def test_instant_uses_its_existing_separate_retry_flow(self):
+    def test_mismatched_attempt_mode_is_ineligible(self):
         job = self.partial(); job['spec']['mode'] = 'instant'
         self.assertIsNone(completion_target(job))
+
+    def test_one_confirmation_retries_instant_and_batch_without_resending_successes(self):
+        batch = self.partial(count=2)
+        job = self.store.create(spec(self.root, count=2, mode='instant'), 'original-key')
+        client = FakeClient()
+        client.generate = Mock(return_value={'data': [{'b64_json': base64.b64encode(png()).decode()}]})
+        direct = InstantService(self.store, client, Service(self.store, client))
+        direct.advance(job)
+        job['items'][1].update(status='failed', error='明确失败')
+        direct.finish(job)
+        original = deepcopy(job['items'][0])
+        client.generate.reset_mock()
+        targets = completion_targets([batch, job])
+        self.run_complete(targets, clients=[FakeClient(), client], return_value={})
+        latest = self.store.get(job['id'])
+        client.generate.assert_called_once()
+        self.assertEqual(latest['status'], 'done')
+        self.assertEqual(latest['items'][0], original)
+        self.assertEqual(latest['attempts'][-1]['item_ids'], [job['items'][1]['id']])
+        self.run_complete(targets, clients=[client], return_value={})
+        client.generate.assert_called_once()
+
+    def test_failed_text_retry_excludes_ambiguous_requests(self):
+        job = self.store.create(spec(self.root, rewrite_enabled=True), 'original-key')
+        job.update(status='planning_failed')
+        job['planning']['state'] = 'failed'
+        chunk = job['planning']['chunks'][0]
+        chunk.update(state='failed', token='failed-request')
+        target = completion_target(job)
+        self.assertEqual(target['planning_chunks'], [[chunk['id'], 'failed-request']])
+        chunk['state'] = 'unknown'
+        self.assertIsNone(completion_target(job))
+        chunk['state'] = 'failed'
+        self.store.save(job)
+        _, clients, _ = self.run_complete([target], return_value={})
+        self.assertEqual(clients[0].creates[0][1]['endpoint'], '/v1/responses')
+        self.assertEqual(self.store.get(job['id'])['attempts'], [])
 
     def test_cancelled_and_definitely_failed_batches_can_be_completed(self):
         for status in ('cancelled', 'failed', 'partial'):
@@ -195,7 +233,7 @@ class CompletionUITests(unittest.TestCase):
         self.dialog.refresh([a, running, b, unknown], '', False)
         self.dialog.history.clearSelection(); self.dialog.history.setCurrentCell(-1, -1)
         self.assertIsNone(self.dialog.selected_job())
-        self.assertIn('2 批／12 张', self.dialog.complete_button.text())
+        self.assertIn('2 条／12 张', self.dialog.complete_button.text())
         with patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.StandardButton.Yes) as ask:
             self.dialog.complete_button.click()
         self.assertEqual(ask.call_count, 1)

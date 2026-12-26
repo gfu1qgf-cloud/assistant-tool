@@ -2,6 +2,7 @@
 import copy
 from uuid import uuid4
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from . import caption_rotation as rotation
 
 
@@ -24,9 +25,12 @@ class StyleDialog(QtWidgets.QDialog):
         left.addWidget(self.clock);left.addStretch()
         from .caption_ui import caption_property_panel
         self.editor=caption_property_panel(services,mode='variant')
+        from .inspector_pages import install_pages
+        install_pages(self.editor, 'caption')
+        self.editor.pages.show_widget(self.editor.caption_properties.preset_actions)
         self.editor.edited.connect(self.edit)
-        scroll=QtWidgets.QScrollArea();scroll.setWidgetResizable(True);scroll.setWidget(self.editor);row.addWidget(scroll,1)
-        self.note=QtWidgets.QLabel();self.note.setWordWrap(True);layout.addWidget(self.note)
+        row.addWidget(self.editor, 1)
+        self.note=WrappedHint();self.note.setWordWrap(True);layout.addWidget(self.note)
         buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Save|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Save).setText('保存')
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Cancel).setText('取消')
@@ -115,12 +119,15 @@ class RotationEditor(QtWidgets.QWidget):
         for widget in (self.panel.text_properties,cp.sections,cp.typography_widget,cp.rhythm_section,cp.follow_section,
                        self.panel.caption_appearance,self.panel.caption_background,cp.parameter_button):
             widget.setEnabled(enabled);widget.setVisible(enabled)
+        if hasattr(cp, 'preset_page'):
+            cp.preset_page.setEnabled(enabled)
+            cp.preset_page.setVisible(enabled)
         for key in ('caption_clip_feather','caption_clip_axis'):
             field=cp.controls[key];field.setEnabled(enabled);field.setVisible(enabled)
             label=cp.form_for(field).labelForField(field)
             if label:label.setVisible(enabled)
         if enabled:cp.update_display_controls()
-        cp.parameter_button.setToolTip('请在上方轮换列表中编辑具体样式。' if not enabled else '查看并调整当前字幕参数。')
+        cp.parameter_button.setToolTip('请在样式轮换列表中编辑具体样式。' if not enabled else '查看并调整当前字幕参数。')
 
     def publish(self,entries,cursor=None):
         if not self.layer:return

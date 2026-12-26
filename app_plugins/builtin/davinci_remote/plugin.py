@@ -10,7 +10,7 @@ from .ui import DaVinciRemotePanel
 
 class DaVinciRemotePlugin:
     plugin_id = "davinci_remote"
-    version = "1.0"
+    version = "1.2"
     required_api_version = 1
 
     def __init__(self):
@@ -36,6 +36,8 @@ class DaVinciRemotePlugin:
             factory=self.create_panel,
             order=10,
         ))
+        from .workflow_nodes import register_workflow_nodes
+        register_workflow_nodes(context)
 
     def create_panel(self, parent=None):
         self.panel = DaVinciRemotePanel(self, parent)

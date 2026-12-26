@@ -8,7 +8,7 @@ import unittest
 from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import Mock, patch
-from PyQt6 import sip
+from qt_compat import is_qobject_deleted
 from qt_compat import QtCore, QtWidgets
 from model.QtThreadLifecycle import connect_thread_finished, thread_is_active
 from app_plugins.host import PluginHost
@@ -54,7 +54,7 @@ class ThreadLifecycleTests(unittest.TestCase):
         self.threads = []
     def tearDown(self):
         for thread in self.threads:
-            if not sip.isdeleted(thread):
+            if not is_qobject_deleted(thread):
                 thread.release.set()
                 self.assertTrue(thread.wait(1000))
         self.app.processEvents()
@@ -91,7 +91,7 @@ class ThreadLifecycleTests(unittest.TestCase):
             self.app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
             self.assertIs(owner.worker, new)
             self.assertTrue(thread_is_active(new))
-            self.assertTrue(sip.isdeleted(old))
+            self.assertTrue(is_qobject_deleted(old))
             new.release.set()
             self.assertTrue(new.wait(1000))
             new.deleteLater()
@@ -109,7 +109,7 @@ class ThreadLifecycleTests(unittest.TestCase):
             time.sleep(.002)
         self.assertEqual(observed, [])
         self.assertIs(owner.worker, thread)
-        self.assertFalse(sip.isdeleted(thread))
+        self.assertFalse(is_qobject_deleted(thread))
         thread.release.set()
         self.poll(lambda: bool(observed))
         self.assertEqual(observed, [self.app.thread()])
@@ -137,7 +137,7 @@ class ThreadLifecycleTests(unittest.TestCase):
         MaterialOrganizerDialog._analysis_completed(owner, {'completed': 1, 'skipped': 0, 'failed': 0})
         self.app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
         self.assertIs(owner.worker, thread)
-        self.assertFalse(sip.isdeleted(thread))
+        self.assertFalse(is_qobject_deleted(thread))
         self.assertTrue(thread_is_active(thread))
         connect_thread_finished(thread, owner, 'worker', lambda: MaterialOrganizerDialog._analysis_finished(owner))
         thread.release.set()
@@ -282,12 +282,9 @@ class ThreadLifecycleTests(unittest.TestCase):
             # QVariantAnimation lives under the flashing widget, no worker thread.
             'app_plugins/builtin/batch_text_video/caption_parameter_window.py': {'self.animation.finished.connect'},
             # QDialog.finished only stops its GUI-owned countdown timer.
-            'app_plugins/builtin/flow_assistant/high_credit_ui.py': {'self.finished.connect'},
             # The bound deleteLater receiver is the exact old worker QObject;
             # the QThread wrapper itself uses identity-qualified lifecycle cleanup.
             # box/picker below are GUI-owned nonmodal dialogs, not threads.
-            'app_plugins/builtin/flow_assistant/plugin.py': {'self.thread.finished.connect','box.finished.connect'},
-            'app_plugins/builtin/flow_assistant/queue_ui.py': {'picker.finished.connect'},
             'app_plugins/builtin/script_segmenter/duration_warning.py': {'box.finished.connect'},
             # QDialog completion exits its own local GUI decision loop.
             'app_plugins/builtin/smart_video_editor/postprocess_ui.py': {'dialog.finished.connect'},

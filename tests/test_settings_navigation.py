@@ -64,7 +64,9 @@ class SettingsNavigationTests(unittest.TestCase):
         self.assertTrue(nav.plugin_group.isHidden())
         self.assertTrue(dialog.settingTabWidget.tabBar().isHidden())
         self.assertEqual(dialog.settingTabWidget.indexOf(dialog.tab_2), -1)
-        self.assertGreaterEqual(dialog.settingTabWidget.indexOf(dialog.gemini_keys_editor), 0)
+        self.assertGreaterEqual(dialog.settingTabWidget.indexOf(dialog.ai_service_keys), 0)
+        self.assertEqual(dialog.settingTabWidget.indexOf(dialog.gemini_keys_editor), -1)
+        self.assertIs(dialog.gemini_keys_editor, dialog.ai_service_keys.gemini_editor)
         self.assertGreaterEqual(dialog.settingTabWidget.indexOf(dialog.tab_4), 0)
 
     def test_new_plugin_pages_automatically_group_without_core_edits(self):
@@ -141,7 +143,13 @@ class SettingsNavigationTests(unittest.TestCase):
         dialog = self.dialog(host)
         index = dialog.settingTabWidget.indexOf(dialog.task_result_tab)
         item = dialog.settings_navigation.items[index]
-        self.assertIs(item.parent(), dialog.settings_navigation.plugin_group)
+        self.assertIs(item.parent().parent(), dialog.settings_navigation.plugin_group)
+        self.assertEqual(item.parent().text(0), TaskDeliveryPlugin.display_name)
+        google_item = next(item.parent().child(i) for i in range(item.parent().childCount())
+                           if item.parent().child(i).text(0) == 'Google 账号')
+        dialog.settings_navigation.tree.setCurrentItem(google_item)
+        self.assertEqual(dialog.settingTabWidget.currentWidget().property('settings_page_id'),
+                         'task_delivery._google_accounts')
         self.assertEqual(dialog.task_result_tab.property("settings_plugin_id"), "task_delivery")
 
     def test_cancel_preserves_config(self):

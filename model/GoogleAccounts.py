@@ -17,6 +17,7 @@ from model.AppDataStorage import application_storage
 from model.ConfigTransactions import config_file_lock
 from model.SensitiveData import register_sensitive_values
 from model.GoogleAuthorizationRegistry import GoogleAuthorizationRegistry
+from model.GooglePermissions import IDENTITY_SCOPES
 
 # Pre-registry helper/login compatibility only. New plugin declarations supply
 # their own API/version/scopes through GoogleAuthorizationRegistry.
@@ -29,6 +30,19 @@ SERVICES = {'sheets': ('sheets', 'v4'), 'drive': ('drive', 'v3'), 'docs': ('docs
 TOKEN_URI = 'https://oauth2.googleapis.com/token'
 STORE_NAME = 'GoogleAccounts.json'
 DISABLED = '@disabled'
+
+
+class GoogleAccountRefreshError(RuntimeError):
+    """Sanitized, actionable refresh failure; never expose the OAuth body."""
+
+def account_display_name(item):
+    return (item.get('alias') or item.get('display_name') or item.get('email')
+            or item.get('label') or '未核验账号')
+
+
+def matches_account_type(definition, email):
+    return not definition.personal_gmail_only or email.casefold().endswith(('@gmail.com', '@googlemail.com'))
+
 
 
 def binding_key(feature, profile=None):
@@ -146,13 +160,14 @@ class GoogleAccountManager:
                 selected = self._selection(state, entry.key)
                 if selected is not None: bindings[entry.key] = selected
             return {'clients': [{'id': key, 'name': item['name']} for key, item in state['clients'].items()],
-                    'accounts': [{'id': key, 'email': item['email'], 'label': item.get('label', item['email']),
+                    'accounts': [{'id': key, 'email': item['email'], 'label': account_display_name(item),
+                                  'alias': item.get('alias', ''), 'display_name': item.get('display_name', ''),
                                   'client_id': item['client_id'],
                                   'scopes': sorted(token_scopes(item['credentials'])),
                                   'features': [name for name, scope in SCOPES.items()
                                                if scope in token_scopes(item['credentials'])]}
                                  for key, item in state['accounts'].items()],
-                    'bindings': bindings}
+                    'bindings': bindings, 'inline_defaults': copy.deepcopy(state.get('inline_defaults', {}))}
 
     def required_scopes(self, key, state=None):
         entry = self.registry.resolve(key)
@@ -245,7 +260,7 @@ class GoogleAccountManager:
             if value is None: raise ValueError('授权客户端已移除，请重新选择。')
             return validate_client(value['config'])
 
-    def save_login(self, client_id, identity, credentials):
+    def save_login(self, client_id, identity, credentials, *, expected_account_id=None):
         if (not isinstance(identity, dict) or not identity.get('sub') or not identity.get('email')
                 or identity.get('email_verified') is not True):
             raise ValueError('未取得 Google 验证过的账号身份，不保存猜测的账号。')
@@ -256,21 +271,51 @@ class GoogleAccountManager:
             if (not client or value['client_id'] != client['config']['installed']['client_id']
                     or value['client_secret'] != client['config']['installed']['client_secret']):
                 raise ValueError('授权客户端已改变；本次登录未保存，请重试。')
+            if expected_account_id is not None:
+                selected = state['accounts'].get(expected_account_id)
+                if (not selected or selected['client_id'] != client_id
+                        or selected['subject'] != identity['sub']):
+                    raise ValueError('浏览器登录的不是你所选的账号，或原账号已移除；没有替换或新增授权。')
             key = next((key for key, item in state['accounts'].items()
                         if item['subject'] == identity['sub'] and item['client_id'] == client_id), uuid4().hex)
             if any(account_id == key and not self.required_scopes(feature, state).issubset(token_scopes(value))
                    for feature, account_id in state['bindings'].items()):
                 raise ValueError('本次授权缺少该账号已绑定功能的权限；请勾选这些功能后重新授权，原本地授权未覆盖。')
+            if any(key in choice['roles'].values() and not set(choice['scopes']).issubset(token_scopes(value))
+                   for choice in state.get('inline_defaults', {}).values()):
+                raise ValueError('本次授权缺少此账号已配置的插件权限，原授权未覆盖。')
+            previous = state['accounts'].get(key, {})
+            previous_grants = token_scopes(previous.get('credentials', {})) - IDENTITY_SCOPES
+            if not previous_grants.issubset(token_scopes(value)):
+                raise ValueError('此账号已存在且有其他权限，请用「重新授权」补权限；原授权未覆盖。')
+            name = identity.get('name')
+            display_name = (' '.join(name.split())[:120] if isinstance(name,str) else '') or previous.get('display_name','')
             state['accounts'][key] = {'subject': identity['sub'], 'email': identity['email'],
+                                      'display_name': display_name, 'alias': previous.get('alias',''),
                                       'client_id': client_id, 'credentials': value, 'revision': uuid4().hex}
             self._write(state)
         return key
 
+    def set_account_alias(self, account_id, alias):
+        alias = ' '.join(str(alias).split())
+        if len(alias) > 80:
+            raise ValueError('账号备注名最多 80 个字符。')
+        with self._transaction():
+            state = self._read()
+            if account_id not in state['accounts']:
+                raise ValueError('账号已移除，未保存备注名。')
+            state['accounts'][account_id]['alias'] = alias
+            self._write(state)
+
     def bind(self, feature, account_id):
         self.bind_many({feature: account_id})
 
-    def bind_many(self, bindings):
-        for feature in bindings: self.required_scopes(feature)
+    def bind_many(self, bindings, *, inline_defaults=None):
+        for feature in bindings:
+            entry = self.registry.resolve(feature)
+            if entry and entry.definition.select_in_plugin is True:
+                raise ValueError('此用途直接在插件中选择账号，不保存全局分配。')
+            self.required_scopes(feature)
         with self._transaction():
             state = self._read()
             requirements = state.setdefault('binding_requirements', {})
@@ -292,6 +337,35 @@ class GoogleAccountManager:
                     state['bindings'].pop(feature, None)
                 if account_id: requirements[feature] = sorted(scopes)
                 else: requirements.pop(feature, None)
+            for key, changes in (inline_defaults or {}).items():
+                entry = self.registry.resolve(key)
+                if (entry is None or entry.key != key or not entry.definition.default_roles
+                        or not self.registry.owner_enabled(entry.owner)):
+                    raise ValueError('此插件用途不支持保存默认账号。')
+                definition = entry.definition
+                choices = state.setdefault('inline_defaults', {})
+                roles = dict(choices.get(key, {}).get('roles', {}))
+                if not set(changes).issubset(dict(definition.default_roles)):
+                    raise ValueError('插件默认账号角色不存在。')
+                for role, account_id in changes.items():
+                    if not account_id:
+                        roles.pop(role, None)
+                        continue
+                    account = state['accounts'].get(account_id)
+                    if not account or not account.get('email') or not set(definition.scopes).issubset(
+                            token_scopes(account['credentials'])):
+                        raise ValueError('此默认账号还没有所需权限，请先补充授权。')
+                    if not matches_account_type(definition, account['email']):
+                        raise ValueError('此插件只支持个人 Gmail 账号。')
+                    roles[role] = account_id
+                emails = [state['accounts'][account_id]['email'].casefold() for account_id in roles.values()
+                          if account_id in state['accounts']]
+                if len(emails) != len(set(emails)):
+                    raise ValueError('不同角色必须选择不同的 Google 账号。')
+                if roles:
+                    choices[key] = {'roles': roles, 'scopes': list(definition.scopes)}
+                else:
+                    choices.pop(key, None)
             self._write(state)
 
     def remove(self, account_id):
@@ -301,6 +375,8 @@ class GoogleAccountManager:
             del state['accounts'][account_id]
             state['bindings'] = {key: DISABLED if value == account_id else value
                                  for key, value in state['bindings'].items()}
+            for choice in state.get('inline_defaults', {}).values():
+                choice['roles'] = {role: key for role, key in choice['roles'].items() if key != account_id}
             self._write(state)
 
     def bound_account(self, feature):
@@ -309,7 +385,7 @@ class GoogleAccountManager:
             key = self._selection(state, feature)
             if not key: return None
             if key == DISABLED:
-                raise ValueError('此 Google 功能已停用；请在“程序设置 → Google 账号”分配账号。不会回退旧授权。')
+                raise ValueError('此 Google 功能已停用；请在“插件设置 → 对应插件 → Google 账号”重新选择。不会回退旧授权。')
             if key not in state['accounts']: raise ValueError('已绑定的 Google 账号不存在，请在程序设置中重新选择。')
             return key, copy.deepcopy(state['accounts'][key])
 
@@ -346,10 +422,7 @@ def load_drive_account_service(account_id, *, manager=None):
     if not refresh_lock.acquire(timeout=35): raise RuntimeError('Google账号正在续期，请稍后再试。')
     try: credentials = _credentials(manager, account_id, required_scopes=(scope,))
     finally: refresh_lock.release()
-    from google_auth_httplib2 import AuthorizedHttp
-    from googleapiclient.discovery import build
-    import httplib2
-    return build('drive', 'v3', http=AuthorizedHttp(credentials, http=httplib2.Http(timeout=30)), cache_discovery=False)
+    return _build_google_service('drive', 'v3', credentials)
 
 
 def load_managed_service(feature, *, profile=None, manager=None, expected_account_id=None):
@@ -368,27 +441,70 @@ def load_authorization_service(authorization_id, *, manager=None, expected_accou
     if entry is None: raise ValueError('Google 授权用途尚未注册，请检查插件是否启用。')
     if not manager.registry.owner_enabled(entry.owner): raise ValueError('此 Google 授权用途所属插件已禁用。')
     definition = entry.definition
+    if definition.select_in_plugin is True:
+        raise ValueError('请先在插件中明确选择 Google 账号。')
     return _load_service(entry.key, (definition.api, definition.version), manager=manager,
                          required_scopes=definition.scopes, expected_account_id=expected_account_id)
 
 
-def prepare_google_account(owner, purpose_id, *, manager=None):
-    manager = manager or GoogleAccountManager()
+def _plugin_authorization(manager, owner, purpose_id):
     key = owner + '.' + purpose_id
     entry = manager.registry.resolve(key)
     if entry is None or entry.key != key or entry.owner != owner:
         raise ValueError('本插件尚未注册此 Google 授权用途。')
     if not manager.registry.owner_enabled(owner): raise ValueError('此 Google 授权用途所属插件已禁用。')
-    bound = manager.bound_account(key)
-    if bound is None: raise ValueError('请在 Google 账号设置中为“' + entry.definition.title + '”分配账号。')
+    return entry
+
+
+def google_account_choices(owner, purpose_id, *, manager=None, include_unready=False):
+    """Only public identity fields for a plugin-declared per-operation picker."""
+    manager = manager or GoogleAccountManager()
+    entry = _plugin_authorization(manager, owner, purpose_id)
+    if entry.definition.select_in_plugin is not True:
+        raise ValueError('此 Google 授权用途不支持在插件中选账号。')
+    scopes = set(entry.definition.scopes)
+    snapshot = manager.snapshot()
+    clients = {row['id']: row['name'] for row in snapshot['clients']}
+    choices = []
+    for row in snapshot['accounts']:
+        if not row['email'] or not matches_account_type(entry.definition, row['email']):
+            continue  # An unverified legacy token is not a selectable login identity.
+        ready = scopes.issubset(row['scopes'])
+        if not ready and not include_unready:
+            continue
+        choice = {'id': row['id'], 'email': row['email'], 'client': clients.get(row['client_id'], '')}
+        if include_unready:
+            choice.update(label=row['label'], ready=ready)
+        choices.append(choice)
+    return choices
+
+
+def prepare_google_account(owner, purpose_id, *, manager=None, account_id=None):
+    manager = manager or GoogleAccountManager()
+    entry = _plugin_authorization(manager, owner, purpose_id)
+    if entry.definition.select_in_plugin is True:
+        if not isinstance(account_id, str) or not account_id or account_id == DISABLED:
+            raise ValueError('请在插件中选择已登录的 Google 账号。')
+        account = manager.account(account_id)
+        if not account.get('email'):
+            raise ValueError('此账号身份尚未核验，请先登录。')
+        bound = (account_id, account)
+    else:
+        if account_id is not None:
+            raise ValueError('此 Google 授权用途使用已保存的账号分配。')
+        bound = manager.bound_account(entry.key)
+    if bound is None: raise ValueError('请在对应的插件设置中为“' + entry.definition.title + '”选择 Google 账号。')
     if not set(entry.definition.scopes).issubset(token_scopes(bound[1]['credentials'])):
         raise ValueError('此用途所需权限已改变，请在 Google 账号设置补充授权。')
-    return {'authorization_id': key, 'account_id': bound[0], 'authorization_revision': _authorization_revision(entry)}
+    return {'authorization_id': entry.key, 'account_id': bound[0], 'authorization_revision': _authorization_revision(entry)}
 
 
 def _authorization_revision(entry):
     definition = entry.definition
-    return hashlib.sha256(json.dumps([definition.api, definition.version, sorted(definition.scopes)]).encode()).hexdigest()
+    values = [definition.api, definition.version, sorted(definition.scopes)]
+    if definition.select_in_plugin is True:
+        values.append('select-in-plugin')
+    return hashlib.sha256(json.dumps(values).encode()).hexdigest()
 
 
 def load_google_service(request, *, manager=None):
@@ -403,31 +519,52 @@ def load_google_service(request, *, manager=None):
         raise ValueError('Google 授权用途尚未注册，请检查插件是否启用。')
     if request.get('authorization_revision') != _authorization_revision(entry):
         raise ValueError('Google 授权用途的服务／权限在提交后改变，请重新确认后提交。')
+    if entry.definition.select_in_plugin is True:
+        if not manager.registry.owner_enabled(entry.owner):
+            raise ValueError('此 Google 授权用途所属插件已禁用。')
+        account = manager.account(request['account_id'])
+        if not account.get('email'):
+            raise ValueError('此账号身份尚未核验，请先登录。')
+        return _load_account_service(request['account_id'], (entry.definition.api, entry.definition.version),
+                                     manager=manager, required_scopes=entry.definition.scopes)
     return load_authorization_service(request['authorization_id'], manager=manager,
                                       expected_account_id=request['account_id'])
 
 
 def _load_service(binding, api_version, *, manager, expected_account_id=None, feature=None, required_scopes=None):
-    from model.OfflineMode import require_online
     bound = manager.bound_account(binding)
     if expected_account_id is not None and (bound is None or bound[0] != expected_account_id):
         raise ValueError('Google 功能账号在提交后发生变化，请确认账号后重新操作；未自动换号。')
     if bound is None: return None
+    return _load_account_service(bound[0], api_version, manager=manager, feature=feature, required_scopes=required_scopes)
+
+
+def _load_account_service(key, api_version, *, manager, feature=None, required_scopes=None):
+    from model.OfflineMode import require_online
     require_online('Google 账号服务')
-    from google_auth_httplib2 import AuthorizedHttp
-    from googleapiclient.discovery import build
-    import httplib2
-    key, _account = bound
     refresh_lock = config_file_lock(str(manager.file.path) + '.' + key + '.refresh')
     if not refresh_lock.acquire(timeout=35):
         raise RuntimeError('Google 账号正在续期，请稍后重试；其他账号不会被阻塞。')
     try: credentials = _credentials(manager, key, feature, required_scopes=required_scopes)
     finally: refresh_lock.release()
     api, version = api_version
-    return build(api, version, http=AuthorizedHttp(credentials, http=httplib2.Http(timeout=30)), cache_discovery=False)
+    return _build_google_service(api, version, credentials)
+
+
+def _build_google_service(api, version, credentials):
+    from google_auth_httplib2 import AuthorizedHttp
+    from googleapiclient.discovery import build
+    from googleapiclient.http import build_http
+
+    # Let the SDK own redirect and upload protocol defaults; override only
+    # the network timeout, before any connection is opened.
+    transport = build_http()
+    transport.timeout = 30
+    return build(api, version, http=AuthorizedHttp(credentials, http=transport), cache_discovery=False)
 
 
 def _credentials(manager, key, feature=None, *, required_scopes=None):
+    from google.auth.exceptions import RefreshError, TransportError
     from google.oauth2.credentials import Credentials
     from google.auth.transport.requests import Request
     account = manager.account(key)
@@ -442,7 +579,23 @@ def _credentials(manager, key, feature=None, *, required_scopes=None):
                 kwargs['timeout'] = 30
                 return Request()(*args, **kwargs)
             credentials.refresh(request)
+        except TransportError:
+            raise GoogleAccountRefreshError('无法连接 Google 授权服务，请检查网络后重试。') from None
+        except RefreshError as error:
+            response = next((arg for arg in error.args if isinstance(arg, dict)), {})
+            code = response.get('error')
+            if code == 'invalid_grant':
+                message = 'Google 授权已失效，请重新登录该账号。'
+            elif code in ('invalid_client', 'unauthorized_client'):
+                message = 'Google 拒绝当前 OAuth 客户端，请检查桌面客户端配置后重新登录。'
+            elif code == 'invalid_scope':
+                message = 'Google 拒绝当前授权范围，请为此用途补充授权。'
+            elif code in ('temporarily_unavailable', 'server_error') or error.retryable:
+                message = 'Google 授权服务暂不可用，请稍后重试。'
+            else:
+                message = 'Google 账号续期失败，请重新登录该账号。'
+            raise GoogleAccountRefreshError(message) from None
         except Exception:
-            raise RuntimeError('Google 账号续期失败；请检查网络或到程序设置重新登录。未切换其他账号。') from None
+            raise GoogleAccountRefreshError('Google 账号续期失败，请检查网络或重新登录该账号。') from None
         manager.save_refreshed(key, account['revision'], json.loads(credentials.to_json()))
     return credentials

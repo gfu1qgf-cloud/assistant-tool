@@ -18,6 +18,7 @@ class InventoryMaterialTools:
         self.context = None
         self.organizer = MaterialOrganizerPlugin()
         self.classifier = ImageClassifierPlugin()
+        self.images = None
 
     def bind_context(self, context):
         self.context = context
@@ -42,6 +43,9 @@ class InventoryMaterialTools:
         action.setObjectName("inventory_open_image_classifier")
         action.setToolTip("使用 CLIP 分类；人工核对后才复制或移动")
         action.triggered.connect(self.open_classifier)
+        action = menu.addAction("图片转换与黑字审核…")
+        action.setObjectName("inventory_open_image_batch")
+        action.triggered.connect(self.open_images)
         dialog.layout().setMenuBar(bar)
         return bar
 
@@ -57,6 +61,17 @@ class InventoryMaterialTools:
 
     def open_classifier(self, *_args):
         return self._open(self.classifier.open_dialog)
+
+    def open_images(self, *_args):
+        def open_dialog():
+            if self.images is None:
+                from .image_batch_ui import ImageBatchDialog
+                self.images = ImageBatchDialog(self.context, self.context.parent_widget)
+            self.images.showNormal()
+            self.images.raise_()
+            self.images.activateWindow()
+            return self.images
+        return self._open(open_dialog)
 
     def apply_settings(self, config):
         self.organizer.apply_settings(config)
@@ -74,6 +89,8 @@ class InventoryMaterialTools:
         return True, ""
 
     def stop(self):
+        if self.images is not None:
+            self.images.hide()
         # Request both workers to stop, even when the first is still active.
         results = [tool.stop() for tool in (self.organizer, self.classifier)]
         if any(result is False for result in results):

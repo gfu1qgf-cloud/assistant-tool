@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from qt_compat import QtCore, QtWidgets
+from qt_test_support import mock_menu_exec
 from app_plugins.builtin.batch_text_video.captions import caption_subtitle_path, new_caption
 from app_plugins.builtin.batch_text_video.pools import apply_pairs, merge_copies, pairing_plan
 from app_plugins.builtin.batch_text_video.store import Store, fresh_state
@@ -160,7 +161,7 @@ class TaskImportUxTests(unittest.TestCase):
             try:
                 imported = []
                 with patch.object(dialog, "import_sheet_text", lambda *_: imported.append(True)), \
-                        patch.object(QtWidgets.QMenu, "exec", lambda menu, pos: menus.append(menu)):
+                        mock_menu_exec(lambda menu, pos: menus.append(menu)):
                     dialog.resource_menu("copy_pool", QtCore.QPoint())
                     action = next(a for a in menus[-1].actions() if "从当前任务导入" in a.text())
                     action.trigger()
@@ -168,7 +169,7 @@ class TaskImportUxTests(unittest.TestCase):
                 dialog.state["backgrounds"] = [str(video)]
                 dialog.refresh_pools()
                 dialog.video_pool.selectRow(0)
-                with patch.object(QtWidgets.QMenu, "exec", lambda menu, pos: menus.append(menu)), \
+                with mock_menu_exec(lambda menu, pos: menus.append(menu)), \
                         patch.object(QtCore.QProcess, "startDetached", return_value=(True, 1)) as opened:
                     dialog.resource_menu("backgrounds", QtCore.QPoint())
                     next(a for a in menus[-1].actions() if a.text() == "打开文件位置").trigger()

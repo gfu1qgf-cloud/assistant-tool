@@ -4,6 +4,7 @@ from uuid import uuid4
 from model.AIProviderClient import PROVIDERS, validate_model
 from model.AIChatCapabilities import capabilities
 from model.AIChatSources import text_with_sources
+from .request_context import context_rounds
 
 ROLES = (
     ('策划', '提出有趣、具体的方案，说明理由，回应用户的新要求。'),
@@ -87,26 +88,30 @@ def group_messages(store, conversation, root_id, leaf_id, member, round_number, 
     root = path[root_index]
     system=group_system(member,options)
     before = path[:root_index]
-    rounds = max(0,min(50,int(options.get('rounds',20))))
+    rounds = context_rounds(options.get('rounds', 20))
     human_positions = [i for i,row in enumerate(before) if row['role']=='user']
     before = before[human_positions[-min(rounds,len(human_positions))]:] if rounds and human_positions else []
     history = [row for row in [*before,*path[root_index+1:]] if row['status']=='done']
     question = member_question(root['text'],member,round_number)
-    def body(rows):
-        pieces = []
-        for row in rows:
-            who = '用户' if row['role']=='user' else (row['metadata'].get('group_member') or '助手')
-            pieces.append(who + '：\n' + text_with_sources(row['text'],row['metadata']))
-        return ('此前群聊记录（参考）：\n' + '\n\n'.join(pieces) + '\n\n' if pieces else '') + question
     limit = max(0,int(options.get('context_chars',0)))
-    if limit and len(system)+len(question)>limit:
+    current_chars = len(system) + len(question)
+    if limit and current_chars > limit:
         raise ValueError('当前问题和成员角色已超过请求文字上限，请缩短内容或提高上限；未截断当前问题。')
-    while history and limit and len(system)+len(body(history))>limit:
-        history.pop(0)
+    pieces = []
+    for row in history:
+        who = '用户' if row['role']=='user' else (row['metadata'].get('group_member') or '助手')
+        pieces.append(who + '：\n' + text_with_sources(row['text'], row['metadata']))
+    prefix = '此前群聊记录（参考）：\n'
+    total = current_chars + len(prefix) + sum(len(piece) + 2 for piece in pieces)
+    start = 0
+    while start < len(pieces) and limit and total > limit:
+        total -= len(pieces[start]) + 2
+        start += 1
+    text = (prefix + '\n\n'.join(pieces[start:]) + '\n\n' if start < len(pieces) else '') + question
     images = list(root['images'])
     if options.get('history_images',True):
-        images = [image for row in history for image in row['images']] + images
-    return [dict(role='user',text=body(history),images=[store.encoded_image(image) for image in images])], system
+        images = [image for row in history[start:] for image in row['images']] + images
+    return [dict(role='user', text=text, images=[store.encoded_image(image) for image in images])], system
 
 
 def run_member(payload, job, *, store, client, stream=None):

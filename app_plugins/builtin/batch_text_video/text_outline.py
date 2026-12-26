@@ -49,7 +49,7 @@ def paint_path_outline(painter, path, width, brush):
         local.drawPath(path)
     finally:local.end()
     alpha = mask.convertToFormat(QtGui.QImage.Format.Format_Alpha8)
-    ink = np.frombuffer(alpha.constBits().asstring(alpha.sizeInBytes()),np.uint8).reshape(
+    ink = np.frombuffer(bytes(alpha.constBits()),np.uint8).reshape(
         alpha.height(),alpha.bytesPerLine())[:,:alpha.width()]
     if not np.any(ink):return
     distance = cv2.distanceTransform(np.where(ink>=128,0,255).astype(np.uint8),cv2.DIST_L2,5)
@@ -151,7 +151,7 @@ def layout_path(layout, *, simplify=True):
     return result.simplified() if simplify else result
 
 
-def draw_outside(painter, groups, layer, x, y, scale):
+def draw_outside(painter, groups, layer, x, y, scale, *, brush=None):
     import numpy as np
     import cv2
     from .shadow_render import paint_blurred, layout_bounds
@@ -179,7 +179,7 @@ def draw_outside(painter, groups, layer, x, y, scale):
             layout.draw(local, QtCore.QPointF(x,y+offset))
     finally: local.end()
     alpha = surface.convertToFormat(QtGui.QImage.Format.Format_Alpha8)
-    ink = np.frombuffer(alpha.constBits().asstring(alpha.sizeInBytes()), np.uint8).reshape(
+    ink = np.frombuffer(bytes(alpha.constBits()), np.uint8).reshape(
         alpha.height(),alpha.bytesPerLine())[:,:alpha.width()]
     if not np.any(ink): return
     distance = cv2.distanceTransform(np.where(ink >= 128,0,255).astype(np.uint8),cv2.DIST_L2,5)
@@ -187,9 +187,23 @@ def draw_outside(painter, groups, layer, x, y, scale):
     ring = cv2.subtract(np.maximum(expanded,ink),ink)
     rgba = np.empty((alpha.height(),alpha.width(),4),np.uint8)
     rgba[:,:,:3] = [color.red(),color.green(),color.blue()]
-    rgba[:,:,3] = np.rint(ring.astype(np.float32)*color.alpha()/255).astype(np.uint8)
+    rgba[:,:,3] = ring if brush is not None else np.rint(ring.astype(np.float32)*color.alpha()/255).astype(np.uint8)
     pixels = rgba.tobytes()
     surface = QtGui.QImage(pixels,alpha.width(),alpha.height(),alpha.width()*4,QtGui.QImage.Format.Format_RGBA8888)
+    if brush is not None:
+        colored = QtGui.QImage(bounds.size(), QtGui.QImage.Format.Format_ARGB32_Premultiplied)
+        if colored.isNull():
+            raise ValueError('渐变描边所需内存不足，请减小字号。')
+        colored.fill(QtCore.Qt.GlobalColor.transparent)
+        local = QtGui.QPainter(colored)
+        try:
+            local.translate(-bounds.left(), -bounds.top())
+            local.fillRect(bounds, brush)
+            local.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_DestinationIn)
+            local.drawImage(bounds.topLeft(), surface)
+        finally:
+            local.end()
+        surface = colored
     def draw(target):
         target.drawImage(bounds.topLeft(), surface)
     paint_blurred(painter, bounds, layer.get('outline_blur', 0) * scale, draw)

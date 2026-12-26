@@ -10,37 +10,55 @@ import time
 from uuid import uuid4
 
 from model.AppDataStorage import data_directory, data_file
-from model.AIImages import normalize_image
 from .prompts import validate_spec, variant_prompt
+from .reference_inputs import snapshot_reference
+
+
+_INIT_LOCK = threading.RLock()
+_INITIALIZED_DBS = set()
 
 
 class Store:
     def __init__(self, root):
         self.root = Path(root).resolve()
-        data_directory(self.root).ensure()
         self.database = data_file(self.root / 'jobs.sqlite3')
         self.lock = threading.RLock()
-        with self.connection() as db:
-            version = db.execute('PRAGMA user_version').fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5):
-                raise ValueError('图片翻版记录来自更新版本，不能覆盖。')
-            db.executescript('''CREATE TABLE IF NOT EXISTS jobs (
-                id TEXT PRIMARY KEY, value TEXT NOT NULL, created REAL NOT NULL);
-                CREATE TABLE IF NOT EXISTS drafts (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);''')
-            if version == 0: db.execute('PRAGMA user_version=1')
+        db_key = str(self.database.path)
+        with _INIT_LOCK:
+            if db_key not in _INITIALIZED_DBS or not self.database.path.exists():
+                data_directory(self.root).ensure()
+                with self.connection() as db:
+                    version = db.execute('PRAGMA user_version').fetchone()[0]
+                    if version not in (0, 1, 2, 3, 4, 5):
+                        raise ValueError('图片翻版记录来自更新版本，不能覆盖。')
+                    db.executescript('''CREATE TABLE IF NOT EXISTS jobs (
+                        id TEXT PRIMARY KEY, value TEXT NOT NULL, created REAL NOT NULL);
+                        CREATE TABLE IF NOT EXISTS drafts (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);''')
+                    if version == 0:
+                        db.execute('PRAGMA user_version=1')
+                    try:
+                        db.execute('PRAGMA journal_mode=WAL')
+                        db.execute('PRAGMA synchronous=NORMAL')
+                    except sqlite3.Error:
+                        pass
+                _INITIALIZED_DBS.add(db_key)
 
     @contextmanager
-    def connection(self):
+    def connection(self, *, read_only=False):
         with self.lock:
-            db = self.database.connect(timeout=5)
+            db = self.database.connect(timeout=5, read_only=read_only)
             try:
-                with db:
+                db.execute('PRAGMA busy_timeout=5000')
+                if read_only:
                     yield db
+                else:
+                    with db:
+                        yield db
             finally:
                 db.close()
 
     def all(self):
-        with self.connection() as db:
+        with self.connection(read_only=True) as db:
             return [json.loads(row[0]) for row in db.execute('SELECT value FROM jobs ORDER BY created DESC')]
 
     @contextmanager
@@ -70,7 +88,7 @@ class Store:
                     fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
     def get(self, identifier):
-        with self.connection() as db:
+        with self.connection(read_only=True) as db:
             row = db.execute('SELECT value FROM jobs WHERE id=?', (identifier,)).fetchone()
         if row is None:
             raise ValueError('该生成记录已不存在。')
@@ -78,21 +96,36 @@ class Store:
 
     def save(self, job):
         with self.connection() as db:
-            target_version = 5 if job.get('safety_repair') or job['spec'].get('auto_safety_repair') else 4 if job.get('skill') else 3 if job.get('planning') else 2 if job['spec'].get('mode', 'batch') == 'instant' else 1
-            if target_version > db.execute('PRAGMA user_version').fetchone()[0]:
-                # Old 0.1 clients reject version 2 rather than interpreting a
-                # queued instant intent as a new Batch on downgrade.
-                db.execute('PRAGMA user_version=' + str(target_version))
-            db.execute('INSERT INTO jobs(id,value,created) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value',
-                       (job['id'], json.dumps(job, ensure_ascii=False), job['created']))
+            self._save_job(db, job)
+
+    @staticmethod
+    def _save_job(db, job):
+        db.execute('INSERT INTO jobs(id,value,created) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value',
+                   (job['id'], json.dumps(job, ensure_ascii=False), job['created']))
+        target_version = 5 if job.get('safety_repair') or job['spec'].get('auto_safety_repair') else 4 if job.get('skill') else 3 if job.get('planning') else 2 if job['spec'].get('mode', 'batch') == 'instant' else 1
+        if target_version > db.execute('PRAGMA user_version').fetchone()[0]:
+            # Older clients must reject records they cannot safely interpret.
+            db.execute('PRAGMA user_version=' + str(target_version))
 
     def draft(self, value=None):
+        if value is None:
+            with self.connection(read_only=True) as db:
+                row = db.execute('SELECT value FROM drafts WHERE id=1').fetchone()
+            return json.loads(row[0]) if row else {}
         with self.connection() as db:
-            if value is not None:
-                db.execute('INSERT INTO drafts VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value',
-                           (json.dumps(value, ensure_ascii=False),))
+            self._save_draft(db, value)
             row = db.execute('SELECT value FROM drafts WHERE id=1').fetchone()
         return json.loads(row[0]) if row else {}
+
+    @staticmethod
+    def _save_draft(db, value):
+        db.execute('INSERT INTO drafts VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value',
+                   (json.dumps(value, ensure_ascii=False),))
+
+    def latest_spec(self):
+        with self.connection(read_only=True) as db:
+            row = db.execute('SELECT value FROM jobs ORDER BY created DESC LIMIT 1').fetchone()
+        return json.loads(row[0])['spec'] if row else {}
 
     def create(self, spec, credential, *, identifier=None, defer_snapshot=False):
         spec = validate_spec(spec)
@@ -109,18 +142,49 @@ class Store:
             return self.get(identifier)
         except ValueError:
             pass
+        job = self._build_job(spec, credential, output, identifier, defer_snapshot)
+        data_directory(job['output']).ensure(exist_ok=False)
+        self.save(job)
+        return job
+
+    def create_many(self, specs, credential, *, draft_after=None):
+        if not credential:
+            raise ValueError('请先在程序设置的OpenAI密钥列表选择一个Key。')
+        jobs = []
+        for spec in specs:
+            spec = validate_spec(spec)
+            output = Path(str(spec.get('output', '')))
+            if not output.is_absolute() or not output.is_dir():
+                raise ValueError('请选择存在的绝对输出目录。')
+            jobs.append(self._build_job(spec, credential, output, uuid4().hex, True))
+
+        directories = []
+        try:
+            for job in jobs:
+                directory = data_directory(job['output'])
+                directory.ensure(exist_ok=False)
+                directories.append(directory)
+            with self.connection() as db:
+                for job in jobs:
+                    self._save_job(db, job)
+                # A close/crash after committing the jobs must not restore the
+                # submitted rows as a fresh draft and risk double submission.
+                if draft_after is not None:
+                    self._save_draft(db, draft_after)
+        except Exception:
+            for directory in directories:
+                try:
+                    directory.remove()
+                except (OSError, ValueError, RuntimeError):
+                    pass
+            raise
+        return jobs
+
+    def _build_job(self, spec, credential, output, identifier, defer_snapshot):
         from .skill_rules import load_snapshot
         skill=load_snapshot(spec.get('prompt_skill','none'))
         destination = output.resolve() / ('图片翻版_' + time.strftime('%Y%m%d_%H%M%S') + '_' + identifier[:8])
-        data_directory(destination).ensure(exist_ok=False)
-        refs = []
-        assets = data_directory(self.root / identifier / 'references')
-        assets.ensure()
-        for source in ([] if defer_snapshot else spec['references']):
-            raw, suffix, mime, width, height = normalize_image(source)
-            filename = hashlib.sha256(raw).hexdigest() + '.' + suffix
-            assets.file(filename).write_bytes(raw)
-            refs.append({'file': filename, 'mime': mime, 'width': width, 'height': height})
+        refs = [] if defer_snapshot else self._snapshot_references(identifier, spec['references'])
         job = {'schema': 1, 'id': identifier, 'created': time.time(), 'credential': credential,
                'spec': deepcopy(spec), 'references': refs, 'output': str(destination),
                'snapshot_pending': defer_snapshot,
@@ -135,25 +199,27 @@ class Store:
             job['planning'] = initial_plan(spec['count'], spec['rewrite_model'])
             job['status'] = 'planning'
             for item in job['items']: item['prompt'] = ''
-        self.save(job)  # The complete input snapshot exists before any API call.
         return job
 
     def prepare_snapshot(self, job):
         if not job.get('snapshot_pending'):
             return
-        refs = []
-        assets = data_directory(self.root / job['id'] / 'references')
-        assets.ensure()
-        for source in job['spec']['references']:
-            raw, suffix, mime, width, height = normalize_image(source)
-            filename = hashlib.sha256(raw).hexdigest() + '.' + suffix
-            assets.file(filename).write_bytes(raw)
-            refs.append({'file': filename, 'mime': mime, 'width': width, 'height': height})
+        refs = self._snapshot_references(job['id'], job['spec']['references'])
         if not job.get('planning'):
             for item in job['items']:
                 item['prompt'] = variant_prompt(job['spec'], item['index'])
         job.update(references=refs, snapshot_pending=False)
         self.save(job)
+
+    def _snapshot_references(self, identifier, sources):
+        refs = []
+        assets = data_directory(self.root / identifier / 'references')
+        assets.ensure()
+        for source in sources:
+            raw, ref = snapshot_reference(self.root, source)
+            assets.file(ref['file']).write_bytes(raw)
+            refs.append(ref)
+        return refs
 
     def asset(self, job, ref):
         filename = ref['file']

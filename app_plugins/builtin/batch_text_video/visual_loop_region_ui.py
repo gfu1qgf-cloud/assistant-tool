@@ -3,6 +3,7 @@ import copy
 from collections import deque
 from pathlib import Path
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.QtThreadLifecycle import connect_thread_finished
 from .visual_loop_region import KEY, identity, sources, stamp, normalize, validate
 from .matting_video import MattingVideoWorker, describe, frame_position
@@ -76,7 +77,7 @@ class LoopRegionDialog(QtWidgets.QDialog):
             box.setDecimals(6); box.setRange(0, 86400); box.setSuffix(' 秒'); box.setKeyboardTracking(False)
             box.installEventFilter(self)
         form.addRow('起点 A（包含）' if trim_mode else '循环起点 A（包含）', self.start); form.addRow('终点 B（不包含）' if trim_mode else '循环终点 B（不包含）', self.end)
-        self.summary = QtWidgets.QLabel('正在读取素材…'); self.summary.setWordWrap(True); root.addWidget(self.summary)
+        self.summary = WrappedHint('正在读取素材…'); self.summary.setWordWrap(True); root.addWidget(self.summary)
         cards = QtWidgets.QHBoxLayout(); root.addLayout(cards)
         self.start_view, self.end_view = FrameView(), FrameView()
         for title, view, box in (('A · 后续每次从这里开始', self.start_view, self.start),
@@ -105,11 +106,11 @@ class LoopRegionDialog(QtWidgets.QDialog):
         for button in (self.play, self.join, self.pause): button.setAutoDefault(False); row.addWidget(button)
         self.play.clicked.connect(lambda: self.play_segment(False)); self.join.clicked.connect(lambda: self.play_segment(True))
         self.pause.clicked.connect(self.stop)
-        note = QtWidgets.QLabel('首遍：从0秒播放到B；之后：只重复A–B。未设置区间的素材仍循环整段。\n'
+        note = WrappedHint('首遍：从0秒播放到B；之后：只重复A–B。未设置区间的素材仍循环整段。\n'
             '这里无声试看原片动作；抠像、叠化和合成效果使用主窗口的播放预览。取消不会保存任何调整。')
         note.setWordWrap(True); root.addWidget(note)
         if trim_mode: note.hide()
-        self.status = QtWidgets.QLabel(); self.status.setWordWrap(True); root.addWidget(self.status)
+        self.status = WrappedHint(); self.status.setWordWrap(True); root.addWidget(self.status)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         self.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setText('保存区间')
         self.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Cancel).setText('取消')

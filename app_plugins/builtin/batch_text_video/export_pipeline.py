@@ -1,10 +1,8 @@
 """Bounded encode pipeline with fixed native assignments and independent saves.
 
-Qt/font/model preparation uses one stable thread; music uses bounded read-ahead
-workers. The coordinator can publish finished encodes during model waits.
-Native sources/music reserve once before encoding, then publish in completion
-order. Failed tasks retain their assignment. Node-owned rotations keep the
-legacy ordered reservation/replay contract until they provide frozen inputs.
+Native jobs reserve sources/music in order, then prepare and encode independently.
+The coordinator alone saves and publishes. Node and paid alignment paths retain
+their ordered preparation and reservation/replay contract.
 """
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, TimeoutError, wait
@@ -34,7 +32,7 @@ def pipeline_workers(settings, effects=None):
         # Failed reservation replay must not repeat paid AI calls or arbitrary code.
         kinds = {node['kind'] for graphs in effects.bundle['jobs'].values() for payload in graphs.values()
                  for node in payload['graph']['nodes']}
-        if kinds & {'ai_model_client.request', 'core.python_code'}:
+        if kinds & {'ai_model_client.request', 'core.python_code', 'core.lex'}:
             return 1
     return workers
 
@@ -63,13 +61,32 @@ def execute_parallel_batch(store, state, ids, cancel, progress, message, done, p
     from .preparation_budget import BUFFER,MAX_AHEAD,release as release_buffer
     # Paid alignment and node workflows retain their existing work boundary.
     read_ahead=node_effects is None and elevenlabs_binding is None
+    prepare_workers = workers if read_ahead and getattr(preparer, 'supports_early_assignment', False) is True else 1
     pending_limit=workers+(MAX_AHEAD if read_ahead else 0)
     memory_waiting=False
     buffer_notified=False
     unclaimed_ticket=None
     memory_retries={}
     message(f'本批导出：本项目最多{workers}路最终编码；原生任务编码前固定分配、完成即保存，失败重试沿用原分配；节点轮换保留原安全顺序。')
-    if read_ahead:message('原生任务启用独立预准备缓冲；编码满额后仍可提前准备，跨项目共用内存及缓存盘预算。')
+    if read_ahead:
+        message(f'本批最多{prepare_workers}路准备；素材按队列分配后并行处理，受可用内存及缓存盘预算限制。')
+
+    def reserve_output(job_id, prepared):
+        nonlocal state, speculative
+        from .store import file_identity
+        identity = file_identity(prepared.output)
+        if identity in outputs and outputs[identity] != job_id:
+            if getattr(prepared, 'overwrite', state['settings']['overwrite']):
+                raise ValueError('本批次多个任务指向同一成品文件，已阻止覆盖；请检查任务文件名。')
+            base = getattr(prepared, 'requested_output', None) or prepared.output
+            prepared.output = output_names.choose(base, getattr(prepared, 'source_paths', ()))
+            identity = file_identity(prepared.output)
+        from .render_assignment import reserve
+        state, reserved = reserve(store, state, job_id, prepared)
+        output_names.claimed.add(identity)
+        speculative = copy.deepcopy(state) if reserved else store.completion_state(speculative, job_id, prepared.output,
+            prepared.music, prepared.sequence_plan)
+        outputs[identity] = job_id
 
     def encode(entry):
         # A queued future starts only when an existing encoder thread is free.
@@ -114,15 +131,17 @@ def execute_parallel_batch(store, state, ids, cancel, progress, message, done, p
         from .music_preparation import MusicPreparationSession
         with MusicPreparationSession(cancel, workers) as music, \
                 ThreadPoolExecutor(max_workers=workers, thread_name_prefix='TextVideoEncode') as executor, \
-                PreparationWorker(preparer, store.directory, progress, message, node_effects, elevenlabs_binding, music) as preparation:
+                PreparationWorker(preparer, store.directory, progress, message, node_effects, elevenlabs_binding,
+                                  music, lanes=prepare_workers, encoding_workers=workers) as preparation:
             try:
-                while remaining or pending or preparation.pending:
+                while (remaining or pending or preparation.count) and not cancel.is_set():
                     buffer_waiting=False
-                    if remaining and preparation.pending is None and len(pending) < pending_limit and not cancel.is_set():
+                    in_flight = len(pending) + preparation.count
+                    if remaining and preparation.can_start() and in_flight < pending_limit:
                         ahead_ticket=None
-                        if len(pending)>=workers:
+                        if in_flight>=workers:
                             held_memory=max(prepare_memory,max((getattr(v['prepared'],'caption_memory_bytes',0) for v in pending),default=0))
-                            anchor=getattr(pending[-1]['prepared'],'target',store.directory)
+                            anchor=getattr(pending[-1]['prepared'],'target',store.directory) if pending else store.directory
                             ahead_ticket,detail=BUFFER.request(held_memory,Path(anchor).parent)
                             unclaimed_ticket=ahead_ticket
                             buffer_waiting=ahead_ticket is None
@@ -157,31 +176,28 @@ def execute_parallel_batch(store, state, ids, cancel, progress, message, done, p
                                 waiting_id=remaining[0][1]
                                 progress(waiting_id,0);stage(bind(progress,waiting_id),'等待内存释放')
                                 message(detail)
-                    if preparation.ready():
-                        preparing = preparation.pending
+                    if preparation.awaiting_assignment() and not cancel.is_set():
+                        assigning = preparation.pending
+                        reservation = assigning['checkpoint'].result()
+                        try:
+                            stage(bind(progress, assigning['job_id']), '固定素材分配')
+                            reserve_output(assigning['job_id'], reservation)
+                        except Exception as exc:
+                            assigning['reply'].set_exception(exc)
+                        else:
+                            preparation.confirm_assignment(reservation)
+                    preparing = preparation.ready()
+                    if preparing is not None:
                         job_id, index, token = preparing['job_id'], preparing['index'], preparing['token']
                         entry = None
                         try:
-                            entry = preparation.result()
+                            entry = preparation.result(preparing)
                             prepared = entry['prepared']
-                            from .store import file_identity
-                            identity = file_identity(prepared.output)
-                            if identity in outputs and outputs[identity] != job_id:
-                                if getattr(prepared, 'overwrite', state['settings']['overwrite']):
-                                    raise ValueError('本批次多个任务指向同一成品文件，已阻止覆盖；请检查任务文件名。')
-                                base = getattr(prepared, 'requested_output', None) or prepared.output
-                                prepared.output = output_names.choose(base, getattr(prepared, 'source_paths', ()))
-                                identity = file_identity(prepared.output)
-                            from .render_assignment import reserve
-                            state, reserved = reserve(store, state, job_id, prepared)
-                            output_names.claimed.add(identity)
-                            reservation = copy.deepcopy(state) if reserved else store.completion_state(speculative, job_id, prepared.output,
-                                prepared.music, prepared.sequence_plan)
-                            outputs[identity] = job_id
+                            if not entry.get('reserved'):
+                                reserve_output(job_id, prepared)
                             stage(bind(progress,job_id),'已准备待渲染')
                             entry['future'] = executor.submit(encode,entry)
                             pending.append(entry)
-                            speculative = reservation
                         except Cancelled:
                             release_buffer(preparing)
                             if entry is not None: preparation.cleanup(entry)
@@ -213,12 +229,12 @@ def execute_parallel_batch(store, state, ids, cancel, progress, message, done, p
                                 speculative = copy.deepcopy(state)
                     if cancel.is_set():
                         break
-                    if (remaining and preparation.pending is None and len(pending) < pending_limit
+                    if (remaining and preparation.can_start() and len(pending) + preparation.count < pending_limit
                             and not memory_waiting and not buffer_waiting
                             and not any(item['future'].done() for item in pending)):
                         continue  # Fill the next preparation slot before waiting for an encode.
                     if not pending:
-                        if preparation.pending is None and memory_waiting:time.sleep(.2)
+                        if not preparation.count and memory_waiting:time.sleep(.2)
                         else:preparation.wait_for()
                         continue
                     # Independent outputs can commit immediately. Resource-based

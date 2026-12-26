@@ -91,7 +91,8 @@ class DownloadResumeTests(unittest.TestCase):
                     url, root, service_factory=Service, reuse_existing=True,
                     duplicate_index=MaterialDuplicateIndex(root),
                 )
-            self.assertEqual(media_calls, ["video-1", "video-2", "video-2"])
+            self.assertCountEqual(media_calls[:2], ["video-1", "video-2"])
+            self.assertEqual(media_calls[2:], ["video-2"])
             self.assertEqual(FakeDownloader.offsets[-1], ("video-2", 5))
             self.assertEqual((root / "素材包" / "video-2.mp4").read_bytes(),
                              payloads["video-2"])

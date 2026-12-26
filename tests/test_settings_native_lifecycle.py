@@ -68,7 +68,8 @@ class SettingsNativeLifecycleTests(unittest.TestCase):
                         def close_settings():
                             dialog = app.activeModalWidget()
                             assert isinstance(dialog, MainSettingDialog)
-                            assert dialog.settingTabWidget.indexOf(dialog.gemini_keys_editor) >= 0
+                            assert dialog.settingTabWidget.indexOf(dialog.ai_service_keys) >= 0
+                            assert dialog.gemini_keys_editor is dialog.ai_service_keys.gemini_editor
                             assert not hasattr(dialog, 'task_result_gemini_keys_edit')
                             assert '生活助手' in [dialog.settingTabWidget.tabText(i) for i in range(dialog.settingTabWidget.count())]
                             dialog.done(QtWidgets.QDialog.DialogCode.Accepted)

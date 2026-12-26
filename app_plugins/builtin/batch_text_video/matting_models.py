@@ -6,7 +6,9 @@ from pathlib import Path
 import threading
 import urllib.request
 
-from model.AppDataStorage import data_file, data_directory, data_io
+from model.AppDataStorage import application_storage
+from model.ExternalResources import application_resources, external_resource_directory
+from model.OfflineMode import require_online
 
 MODELS = {
     'isnet': dict(filename='isnet-general-use.onnx', size=178648008,
@@ -19,6 +21,7 @@ MODELS = {
 _SESSIONS = OrderedDict()
 _VERIFIED = set()
 _LOCK = threading.RLock()
+_INSTALL_LOCKS = {name: threading.Lock() for name in MODELS}
 
 
 class MattingCancelled(RuntimeError): pass
@@ -29,51 +32,89 @@ def check_cancel(cancel):
 
 
 def model_directory():
-    from app_paths import DATA_ROOT
-    return data_directory(DATA_ROOT/'BatchTextVideo/Matting/models').path
+    return _model_storage().path
+
+
+def _model_storage():
+    return application_resources().for_plugin("batch_text_video").directory("matting-models")
+
+
+def _install_verified(source, target, spec, cancel, progress):
+    digest, count = hashlib.sha256(), 0
+    with target.atomic_writer(binary=True) as output:
+        while True:
+            check_cancel(cancel)
+            chunk = source.read(1024 * 1024)
+            if not chunk:
+                break
+            count += len(chunk)
+            if count > spec["size"]:
+                raise ValueError("模型大小异常；未启用卷外副本。")
+            output.write(chunk)
+            digest.update(chunk)
+            progress(count / spec["size"])
+        if count != spec["size"] or digest.hexdigest() != spec["sha256"]:
+            raise ValueError("模型校验失败；原文件未改动，未启用卷外副本。")
+        check_cancel(cancel)
+
+
+def _reuse_known_model(target, spec, cancel, report):
+    private = application_storage()
+    legacy = private.file_at(private.root / "BatchTextVideo" / "Matting" / "models" / spec["filename"])
+    # Changing the resource directory can also reuse a verified copy from the
+    # platform default, rather than downloading it again.
+    def copy(source):
+        report("复制已有公开抠像模型到卷外：" + spec["filename"])
+        _install_verified(source, target, spec, cancel, lambda progress: report(f"复制模型 {progress:.0%}"))
+        return True
+
+    default_copy = None
+    from model.ExternalResources import ExternalResources
+    try:
+        default_copy = ExternalResources(private=private).for_plugin("batch_text_video").directory(
+            "matting-models").file(spec["filename"])
+    except (OSError, ValueError):
+        pass  # The destination was already validated; this optional source may be absent.
+    if default_copy is not None and default_copy.path != target.path and default_copy.exists():
+        with default_copy.open("rb") as stream:
+            return copy(stream)
+    if legacy.exists():
+        with legacy.open("rb") as stream:
+            return copy(stream)
+    return False
 
 
 def ensure_model(name, root=None, cancel=None, report=None):
     if name not in MODELS: raise ValueError('未知AI抠像模型。')
     report = report or (lambda _message: None)
-    spec = MODELS[name]; root = Path(root) if root else model_directory()
-    target = root/spec['filename']
+    spec = MODELS[name]
+    directory = external_resource_directory(Path(root)) if root is not None else _model_storage()
+    target = directory.file(spec["filename"])
     check_cancel(cancel)
-    if not target.is_file():
-        data_directory(root).ensure()
-        report('首次下载本地模型：'+spec['filename']+f"（约{spec['size']/1024**2:.0f}MB，不上传素材）")
-        handle, temporary = data_io.mkstemp(prefix='model-', suffix='.download', dir=root)
-        os.close(handle)
-        try:
-            digest, count = hashlib.sha256(), 0
-            request = urllib.request.Request(spec['url'], headers={'User-Agent': 'BatchTextVideo-Matting/1.0'})
-            with urllib.request.urlopen(request, timeout=30) as response, data_file(temporary).open('wb') as stream:
-                while True:
-                    check_cancel(cancel)
-                    chunk = response.read(1024*1024)
-                    if not chunk: break
-                    count += len(chunk)
-                    if count > spec['size']: raise ValueError('模型下载大小异常。')
-                    stream.write(chunk); digest.update(chunk)
-                    report(f"下载模型 {count/spec['size']:.0%}")
-            if count != spec['size'] or digest.hexdigest() != spec['sha256']:
-                raise ValueError('模型校验失败，未启用。请重试下载。')
-            data_io.replace(temporary, target)
-        finally:
-            if Path(temporary).exists(): data_file(temporary).remove()
-    info = target.stat(); token = (str(target.resolve()), info.st_size, info.st_mtime_ns)
+    with _INSTALL_LOCKS[name]:
+        check_cancel(cancel)
+        if not target.exists():
+            directory.require_space(spec["size"])
+            if not _reuse_known_model(target, spec, cancel, report):
+                require_online("下载公开抠像模型")
+                report('首次下载本地模型：'+spec['filename']+f"（约{spec['size']/1024**2:.0f}MiB，不上传素材）")
+                request = urllib.request.Request(spec["url"], headers={"User-Agent": "BatchTextVideo-Matting/1.0"})
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    _install_verified(response, target, spec, cancel, lambda progress: report(f"下载模型 {progress:.0%}"))
+    info = target.path.stat()
+    token = str(target.path), info.st_size, info.st_mtime_ns
     with _LOCK:
         if token not in _VERIFIED:
             digest = hashlib.sha256()
-            with data_file(target).open('rb') as stream:
+            with target.open('rb') as stream:
                 while True:
                     check_cancel(cancel); chunk = stream.read(1024*1024)
                     if not chunk: break
                     digest.update(chunk)
             if info.st_size != spec['size'] or digest.hexdigest() != spec['sha256']:
-                raise ValueError('本地AI模型损坏，请移走该模型后重新下载：'+str(target))
+                raise ValueError('本地AI模型损坏，请移走卷外副本后重试：'+str(target.path))
             _VERIFIED.add(token)
-    return target
+    return target.path
 
 
 def session(name, device='auto', root=None, cancel=None, report=None):

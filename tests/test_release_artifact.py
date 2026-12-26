@@ -1,8 +1,9 @@
 import tempfile
 import unittest
+import stat
 from pathlib import Path
 from runpy import run_path
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 release_guard = run_path(
     str(Path(__file__).resolve().parents[1] / "packaging" / "check_release_artifact.py")
@@ -19,13 +20,17 @@ REQUIRED = (
     "app_icon.ico",
     "_internal/任务登记表格.ods",
     "config.example.json",
-    "_internal/PyQt6/Qt6/bin/Qt6Multimedia.dll",
-    "_internal/PyQt6/Qt6/plugins/multimedia/ffmpegmediaplugin.dll",
+    "_internal/PySide6/Qt6Core.dll",
+    "_internal/PySide6/Qt6Multimedia.dll",
+    "_internal/PySide6/plugins/multimedia/ffmpegmediaplugin.dll",
+    "_internal/shiboken6/Shiboken.pyd",
     "_internal/runtime/ffmpeg/ffmpeg.exe",
     "_internal/runtime/ffmpeg/ffprobe.exe",
+    "_internal/runtime/ffmpeg/ffplay.exe",
     "_internal/runtime/ffmpeg/LICENSE",
-) + tuple("browser_extensions/flow_bridge/" + name
-          for name in sorted(release_guard["REQUIRED_FLOW_BRIDGE_FILES"]))
+    "_internal/runtime/ffmpeg/README.txt",
+    "_internal/runtime/ffmpeg/BUILD_INFO.txt",
+)
 
 
 class ReleaseArtifactTests(unittest.TestCase):
@@ -42,6 +47,26 @@ class ReleaseArtifactTests(unittest.TestCase):
         archive = self.make_archive(REQUIRED)
         self.assertEqual(validate_release_archive(archive), len(REQUIRED))
 
+    def test_retired_flow_extension_cannot_leak_into_release(self):
+        archive = self.make_archive((*REQUIRED, "browser_extensions/flow_bridge/manifest.json"))
+        with self.assertRaisesRegex(ValueError, "flow_bridge"):
+            validate_release_archive(archive)
+
+    def test_pyqt_cannot_leak_into_pyside_bundle(self):
+        archive = self.make_archive((*REQUIRED, '_internal/PyQt6/QtCore.pyd'))
+        with self.assertRaisesRegex(ValueError, 'PyQt6/QtCore'):
+            validate_release_archive(archive)
+
+    def test_known_license_gaps_block_public_release_not_local_validation(self):
+        archive = self.make_archive((*REQUIRED,
+            '_internal/av.libs/libx264-165-abcdef.dll',
+            '_internal/PySide6/Qt6GraphsWidgets.dll'))
+        self.assertEqual(validate_release_archive(archive), len(REQUIRED) + 2)
+        with self.assertRaises(ValueError) as error:
+            validate_release_archive(archive, public=True)
+        for text in ('此包仅供本机测试', 'x264/x265', 'qt6graphswidgets.dll', '对应源码'):
+            self.assertIn(text, str(error.exception))
+
     def test_private_runtime_config_fails(self):
         archive = self.make_archive((*REQUIRED, "config.json"))
         with self.assertRaisesRegex(ValueError, "config.json"):
@@ -56,6 +81,24 @@ class ReleaseArtifactTests(unittest.TestCase):
         archive = self.make_archive((*REQUIRED, "../private.txt"))
         with self.assertRaisesRegex(ValueError, "private.txt"):
             validate_release_archive(archive)
+
+    def test_windows_path_aliases_and_file_directory_collisions_fail(self):
+        for names in (("README.MD",), ("_internal/data:file",), ("_internal/config.json.",),
+                      ("extra", "extra/child"), ("extra/child", "EXTRA")):
+            with self.subTest(names=names), self.assertRaisesRegex(ValueError, "不安全路径"):
+                validate_release_archive(self.make_archive((*REQUIRED, *names)))
+
+    def test_symlink_fails_and_directory_cannot_stand_in_for_required_file(self):
+        linked = self.make_archive(REQUIRED)
+        info = ZipInfo("link.txt")
+        info.create_system = 3
+        info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        with ZipFile(linked, "a") as archive:
+            archive.writestr(info, "other.txt")
+        with self.assertRaisesRegex(ValueError, "link.txt"):
+            validate_release_archive(linked)
+        with self.assertRaisesRegex(ValueError, "assistanttool.exe"):
+            validate_release_archive(self.make_archive(("AssistantTool.exe/", *REQUIRED[1:])))
 
     def test_missing_executable_fails(self):
         archive = self.make_archive(REQUIRED[1:])
@@ -74,7 +117,9 @@ class ReleaseArtifactTests(unittest.TestCase):
                      'SmartMusicSearch/index.sqlite3', 'config/waste_reminder/state.json',
                      'BatchTextVideo/state.json', 'config2.json', 'config12.json',
                      'DailyQuantityCategories.json', '.~lock.任务登记表格.ods#',
-                     'DeliveryTodos.sqlite3-wal', '.venv/pyvenv.cfg'):
+                     'DeliveryTodos.sqlite3-wal', 'DailyQuantityStats.sqlite3',
+                     '_internal/DailyQuantityStats.sqlite3-wal', 'DailyQuantityStats.sqlite3-shm',
+                     'DailyQuantityStats.sqlite3-journal', '.venv/pyvenv.cfg'):
             with self.subTest(name=name):
                 with self.assertRaises(ValueError):
                     validate_release_archive(self.make_archive((*REQUIRED, name)))

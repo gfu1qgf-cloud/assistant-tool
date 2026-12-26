@@ -15,7 +15,7 @@ from qt_compat import QtCore, QtGui, QtWidgets
 from model import MediaThumbnail
 from model.MediaPlayback import QtMediaReviewSurface
 from model.QtProcessLifecycle import retire_process
-from PyQt6 import sip
+from qt_compat import is_qobject_deleted
 from app_plugins.builtin.batch_text_video.component_ui import TextBoxProperties, FontCombo
 from app_plugins.builtin.batch_text_video.pool_ui import ResourceTable
 from app_plugins.builtin.batch_text_video.layers import normalize_layers
@@ -130,7 +130,7 @@ class ResponsivenessTests(unittest.TestCase):
             self.assertLess(time.monotonic()-started, .1)
             window.deleteLater()
             self.app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
-            self.wait(lambda: sip.isdeleted(process))
+            self.wait(lambda: is_qobject_deleted(process))
 
     def test_real_ffmpeg_thumbnail_preserves_aspect_ratio(self):
         executable = os.environ.get('BATCH_TEST_FFMPEG')

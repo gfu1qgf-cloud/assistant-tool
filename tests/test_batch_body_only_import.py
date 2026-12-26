@@ -38,6 +38,41 @@ class BodyOnlyImportTests(unittest.TestCase):
             with self.assertRaises(ValueError):split_title_body(value)
         self.assertEqual(split_title_body('Title\nBody'),('Title','Body'))
 
+    def test_auto_title_keeps_full_body_and_respects_sentence_boundaries(self):
+        for text, heading, body in (
+            ('第一句话。第二句话。', '第一句话。', '第一句话。第二句话。'),
+            ('Dr. Novak hovorí. Ďalšia veta.', 'Dr. Novak hovorí.', 'Dr. Novak hovorí. Ďalšia veta.'),
+            ('«¿Estás listo?» Sigue leyendo.', '«¿Estás listo?»', '«¿Estás listo?» Sigue leyendo.'),
+            ('> “Are you ready?” Try it.', '> “Are you ready?”', '> “Are you ready?” Try it.'),
+            ('Rozmer je 1.5 cm. Pokračuj.', 'Rozmer je 1.5 cm.', 'Rozmer je 1.5 cm. Pokračuj.'),
+            ('Dnes prichádza\nnová nádej. Ďalšia veta.', 'Dnes prichádza nová nádej.',
+             'Dnes prichádza\nnová nádej. Ďalšia veta.'),
+            ('标题：今天的祷告\n正文一。\n\n正文二。', '今天的祷告', '正文一。\n\n正文二。'),
+            ('Modlitba za rodinu\n\nPrvá veta. Druhá veta.', 'Modlitba za rodinu', 'Prvá veta. Druhá veta.'),
+            ('一行没有标点', '一行没有标点', '一行没有标点'),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(split_title_body(text, automatic=True), (heading, body))
+
+    def test_auto_title_preview_and_import_use_the_same_split(self):
+        with tempfile.TemporaryDirectory() as root:
+            item = record(root)
+            item['task_audio_text'] = 'Prvá veta. Druhá veta.'
+            item['task_name'] = '第一句。第二句。'
+            dialog = TaskTextImportDialog(records=[item])
+            try:
+                dialog.title_mode.setCurrentIndex(dialog.title_mode.findData('auto'))
+                self.assertEqual(dialog.list.item(0, 2).text(), 'Prvá veta.')
+                dialog.source.setCurrentIndex(dialog.source.findData('task_name'))
+                self.assertEqual(dialog.list.item(0, 2).text(), '第一句。')
+                self.assertEqual(dialog.preview.toPlainText(), '第一句。第二句。')
+                dialog.accept_selection()
+                self.assertEqual(dialog.entries[0]['title'], '第一句。')
+                self.assertEqual(dialog.entries[0]['body'], '第一句。第二句。')
+            finally:
+                dialog.close()
+                dialog.deleteLater()
+
     def test_dialog_accepts_single_line_in_both_language_sources(self):
         with tempfile.TemporaryDirectory() as root:
             item=record(root);item.update(task_audio_text='Single paragraph.',task_name='只有一段正文。')
@@ -47,7 +82,7 @@ class BodyOnlyImportTests(unittest.TestCase):
                 try:
                     dialog.source.setCurrentIndex(dialog.source.findData(source))
                     self.assertNotEqual(dialog.list.item(0,3).text(),'可导入')
-                    dialog.no_title.setChecked(True)
+                    dialog.title_mode.setCurrentIndex(dialog.title_mode.findData("body_only"))
                     self.assertEqual(dialog.list.horizontalHeaderItem(2).text(),'正文预览')
                     self.assertEqual(dialog.list.item(0,3).text(),'可导入')
                     self.assertEqual(dialog.preview.toPlainText(),expected)
@@ -65,12 +100,12 @@ class BodyOnlyImportTests(unittest.TestCase):
             dialog=TaskTextImportDialog(records=records)
             try:
                 dialog.list.item(0,0).setCheckState(QtCore.Qt.CheckState.Unchecked)
-                dialog.list.setCurrentCell(1,0);dialog.no_title.setChecked(True)
+                dialog.list.setCurrentCell(1,0);dialog.title_mode.setCurrentIndex(dialog.title_mode.findData("body_only"))
                 self.assertEqual(dialog.list.currentRow(),1)
                 self.assertEqual(dialog.list.item(0,0).checkState(),QtCore.Qt.CheckState.Unchecked)
                 self.assertEqual(dialog.list.item(1,0).checkState(),QtCore.Qt.CheckState.Checked)
                 self.assertEqual(dialog.list.item(2,0).checkState(),QtCore.Qt.CheckState.Unchecked)
-                dialog.no_title.setChecked(False)
+                dialog.title_mode.setCurrentIndex(dialog.title_mode.findData("first_line"))
                 self.assertNotEqual(dialog.list.item(1,3).text(),'可导入')
                 self.assertEqual(dialog.list.item(0,0).checkState(),QtCore.Qt.CheckState.Unchecked)
             finally:dialog.close();dialog.deleteLater()
@@ -78,7 +113,7 @@ class BodyOnlyImportTests(unittest.TestCase):
     def test_empty_body_still_blocked_in_explicit_body_only_mode(self):
         with tempfile.TemporaryDirectory() as root:
             item=record(root);item['task_audio_text']='\ufeff\n '
-            dialog=TaskTextImportDialog(records=[item]);dialog.no_title.setChecked(True);dialog.check_all(True)
+            dialog=TaskTextImportDialog(records=[item]);dialog.title_mode.setCurrentIndex(dialog.title_mode.findData("body_only"));dialog.check_all(True)
             try:
                 with patch.object(QtWidgets.QMessageBox,'warning') as warning:dialog.accept_selection()
                 self.assertTrue(warning.called);self.assertFalse(dialog.entries)
@@ -142,7 +177,7 @@ class BodyOnlyImportTests(unittest.TestCase):
             editor=BatchTextVideoDialog(store=Store(Path(root)/'store'))
             before=editor.layer_panel.values()
             def accept(dialog):
-                dialog.no_title.setChecked(True);dialog.accept_selection()
+                dialog.title_mode.setCurrentIndex(dialog.title_mode.findData("body_only"));dialog.accept_selection()
                 return QtWidgets.QDialog.DialogCode.Accepted
             try:
                 source=record(root);source['task_audio_text']='No title, only body.'
@@ -152,7 +187,7 @@ class BodyOnlyImportTests(unittest.TestCase):
                 self.assertEqual((saved['title'],saved['body']),('',source['task_audio_text']))
                 screenshot=os.environ.get('LZX_BODY_ONLY_SCREENSHOT')
                 if screenshot:
-                    dialog=TaskTextImportDialog(records=[source]);dialog.no_title.setChecked(True);dialog.show()
+                    dialog=TaskTextImportDialog(records=[source]);dialog.title_mode.setCurrentIndex(dialog.title_mode.findData("body_only"));dialog.show()
                     self.app.processEvents();dialog.grab().save(screenshot);dialog.close();dialog.deleteLater()
             finally:editor.close();editor.deleteLater();self.app.sendPostedEvents(None,QtCore.QEvent.Type.DeferredDelete)
 

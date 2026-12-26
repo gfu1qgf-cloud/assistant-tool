@@ -20,9 +20,16 @@ class Window(QtWidgets.QWidget):
                        'video_sorting_station_path': str(Path(root)/'videos'), 'video_match_ratio_threshold': .07}
         Path(self.config['video_sorting_station_path']).mkdir()
         self.logs = []; self.notifications = []
+        self.config_patches = []
     def load_config(self): return dict(self.config)
     def appendLog(self, message, **_kwargs): self.logs.append(message)
-    def saveCurrentConfig(self, **_kwargs): self.plugin_host.update_runtime_config(self.config); return True
+    def saveCurrentConfig(self, **kwargs):
+        updates = kwargs.get('config_updates')
+        if updates is not None:
+            self.config_patches.append(dict(updates))
+            self.config.update(updates)
+        self.plugin_host.update_runtime_config(self.config)
+        return True
     def showDesktopNotification(self, *args, **kwargs): self.notifications.append((args, kwargs))
 
 
@@ -103,6 +110,8 @@ class ExtractedPluginTests(unittest.TestCase):
         self.sorter.assign_video_thread = worker
         dialog.close(); self.assertIs(self.sorter.assign_video_thread, worker)
         self.assertFalse(self.sorter.can_close()[0]); worker.requestInterruption.assert_called_once()
+        self.assertFalse(self.sorter.can_close()[0]); worker.requestInterruption.assert_called_once()
+        worker.wait.assert_not_called()
         self.sorter.assign_video_thread = None
 
     def test_failed_settings_restart_preserves_previous_monitor_settings(self):
@@ -113,11 +122,74 @@ class ExtractedPluginTests(unittest.TestCase):
 
     def test_sorter_storage_error_is_contained_in_window(self):
         dialog = self.sorter.open_dialog()
+        candidate = Path(self.temp.name) / 'new-source'
+        candidate.mkdir()
         with patch.object(self.sorter.context, 'load_config', side_effect=OSError('fixture volume unavailable')), \
              patch.object(QtWidgets.QMessageBox, 'warning') as warning:
-            dialog.run(); dialog.save_defaults()
-        self.assertEqual(warning.call_count, 2)
+            dialog.source.choose(str(candidate))
+            self.assertIn('本次仍可使用', dialog.log.toPlainText())
+            dialog.run()
+        self.assertEqual(warning.call_count, 1)
+        self.assertFalse(self.window.config_patches)
         self.assertTrue(dialog.run_button.isEnabled()); self.assertIsNone(self.sorter.assign_video_thread)
+
+    def test_choose_video_directory_remembers_only_source_without_save_button(self):
+        dialog = self.sorter.open_dialog()
+        self.assertFalse(hasattr(dialog, 'save_button'))
+        inbox = Path(self.temp.name) / '固定分拣目录'
+        inbox.mkdir()
+        dialog.threshold.setValue(.09)
+        with patch.object(QtWidgets.QFileDialog, 'getExistingDirectory', return_value=str(inbox)):
+            dialog.choose(dialog.source)
+        self.assertEqual(self.window.config_patches, [{'video_sorting_station_path': str(inbox)}])
+        self.assertEqual(self.window.config['video_match_ratio_threshold'], .07)
+        dialog.close()
+        self.assertEqual(self.sorter.open_dialog().source.text(), str(inbox))
+        self.assertEqual(dialog.threshold.value(), .09)
+        self.assertEqual(len(self.window.config_patches), 1)
+
+    def test_edited_source_saves_only_after_finishing_and_invalid_path_preserves_default(self):
+        dialog = self.sorter.open_dialog()
+        new = Path(self.temp.name) / 'second-source'
+        new.mkdir()
+        dialog.source.setText(str(new))
+        dialog.source.textEdited.emit(str(new))
+        self.assertFalse(self.window.config_patches)
+        dialog.source.editingFinished.emit()
+        self.assertEqual(self.window.config_patches, [{'video_sorting_station_path': str(new)}])
+        for value in (str(new/'missing'), ''):
+            dialog.source.setText(value)
+            dialog.source.textEdited.emit(value)
+            dialog.source.editingFinished.emit()
+        self.assertEqual(self.window.config['video_sorting_station_path'], str(new))
+        self.assertEqual(dialog.source.text(), str(new))
+        self.assertEqual(len(self.window.config_patches), 1)
+
+    def test_default_source_and_threshold_are_in_registered_settings_page(self):
+        tabs = QtWidgets.QTabWidget(self.window)
+        controllers = self.host.create_settings_pages(self.window, tabs)
+        page = next(controller for owner, _id, controller in controllers if owner == 'video_sorter')
+        self.assertEqual(tabs.tabText(tabs.indexOf(page.widget)), '分拣视频')
+        missing = str(Path(self.temp.name) / 'temporarily-unmounted')
+        config = {**self.window.config, 'video_sorting_station_path': missing}
+        self.host.load_settings_pages(config)
+        page.validate()
+        self.assertEqual(page.update_config(dict(config))['video_sorting_station_path'], missing)
+        dialog = self.sorter.open_dialog()
+        new = Path(self.temp.name) / 'new-default'
+        new.mkdir()
+        page.source.setText(str(new))
+        page.threshold.setValue(4)
+        page.validate()
+        self.window.config = page.update_config(dict(config))
+        self.assertEqual(self.window.config['video_match_ratio_threshold'], .04)
+        self.assertEqual(self.sorter.open_dialog().source.text(), str(new))
+        self.assertEqual(dialog.threshold.value(), .04)
+        self.host.load_settings_pages(self.window.config)
+        page.source.clear()
+        page.validate()
+        self.window.config = page.update_config(dict(self.window.config))
+        self.assertEqual(self.sorter.open_dialog().source.text(), '')
 
     def test_sort_worker_preserves_both_original_and_existing_match_copy(self):
         from app_plugins.builtin.video_sorter.worker import VideoAssignmentThread
@@ -134,6 +206,76 @@ class ExtractedPluginTests(unittest.TestCase):
         self.assertEqual((target/'a.mp4').read_bytes(), b'old-video')
         self.assertEqual((target/'a_match.mp4').read_bytes(), b'old-match')
         self.assertEqual((target/'a_match2.mp4').read_bytes(), b'new-video')
+
+    def test_cancel_after_duplicate_lookup_does_not_start_a_new_move(self):
+        from app_plugins.builtin.video_sorter import worker as module
+        source = Path(self.window.config['video_sorting_station_path'])/'a.mp4'
+        source.write_bytes(b'original')
+        target = self.window.loaded_project_dir
+        sorter = module.VideoAssignmentThread(target, source.parent)
+        matcher = Mock()
+        matcher.get_features.return_value = None, object()
+        matcher.match.return_value = 1.0
+
+        def cancel(_source, _target):
+            sorter.requestInterruption()
+            return None
+
+        with (patch.object(module, 'FeatureMatcher', return_value=matcher) as factory,
+              patch.object(module.VideoDuplicates, 'target_copy', side_effect=cancel),
+              patch('model.AppDataStorage.shutil.move') as move):
+            factory.scan_images_recursively.return_value = [{'desc': object(), 'folder': str(target), 'name': 'picture.png'}]
+            factory.get_video_frame_clean.return_value = object()
+            sorter.run()
+        move.assert_not_called()
+        self.assertEqual(source.read_bytes(), b'original')
+        self.assertFalse((target/source.name).exists())
+
+    def test_whole_directory_sorter_skips_already_sorted_and_second_download(self):
+        from app_plugins.builtin.video_sorter import worker as module
+        source = Path(self.window.config['video_sorting_station_path'])
+        target = self.window.loaded_project_dir
+        child = target/'已有的素材'
+        child.mkdir()
+        (child/'other-name.mov').write_bytes(b'original video')
+        (source/'a.mp4').write_bytes(b'original video')
+        (source/'b.mp4').write_bytes(b'new video data')
+        (source/'c (2).mp4').write_bytes(b'new video data')
+        matcher = Mock()
+        matcher.get_features.return_value = None, object()
+        matcher.match.return_value = 1.0
+        lines = []
+        counts = []
+        with patch.object(module, 'FeatureMatcher', return_value=matcher) as factory:
+            factory.scan_images_recursively.return_value = [{'desc': object(), 'folder': str(target), 'name': 'picture.png'}]
+            factory.get_video_frame_clean.return_value = object()
+            sorter = module.VideoAssignmentThread(target, source)
+            sorter.log.connect(lines.append)
+            sorter.completed.connect(lambda moved, total: counts.append((moved, total)))
+            sorter.run()
+        self.assertEqual(counts, [(1, 3)])
+        self.assertTrue((source/'a.mp4').is_file() and (source/'c (2).mp4').is_file())
+        self.assertEqual((target/'b.mp4').read_bytes(), b'new video data')
+        self.assertFalse((target/'a.mp4').exists())
+        self.assertIn('跳过重复 2 个', lines[-1])
+
+        trash = Path(self.temp.name)/'模拟回收站'
+        trash.mkdir()
+        with (patch.object(module, 'FeatureMatcher', return_value=matcher) as factory,
+              patch('app_plugins.builtin.video_sorter.duplicates._send_to_trash',
+                    side_effect=lambda path: path.rename(trash/path.name))):
+            factory.scan_images_recursively.return_value = [{'desc': object(), 'folder': str(target), 'name': 'picture.png'}]
+            factory.get_video_frame_clean.return_value = object()
+            sorter = module.VideoAssignmentThread(target, source, recycle_duplicates=True)
+            sorter.log.connect(lines.append)
+            sorter.completed.connect(lambda moved, total: counts.append((moved, total)))
+            sorter.run()
+        self.assertEqual(counts[-1], (0, 2))
+        self.assertEqual((trash/'a.mp4').read_bytes(), b'original video')
+        self.assertEqual((trash/'c (2).mp4').read_bytes(), b'new video data')
+        self.assertEqual((child/'other-name.mov').read_bytes(), b'original video')
+        self.assertEqual((target/'b.mp4').read_bytes(), b'new video data')
+        self.assertIn('移入回收站 2 个', lines[-1])
 
 
 if __name__ == '__main__': unittest.main()

@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.QtThreadLifecycle import connect_thread_finished, thread_is_active
 
 from .launcher import (
@@ -80,13 +81,13 @@ class AccountSwitcherDialog(QtWidgets.QDialog):
         title = QtWidgets.QLabel("Codex 多账号切换", self)
         title.setStyleSheet("font-size: 20px; font-weight: 600;")
         layout.addWidget(title)
-        subtitle = QtWidgets.QLabel(
+        subtitle = WrappedHint(
             "每个账号只登录一次；切换登录缓存时同步本地项目记录，兼容新版 Codex 的账号项目归属。",
             self,
         )
         subtitle.setWordWrap(True)
         layout.addWidget(subtitle)
-        warning = QtWidgets.QLabel(
+        warning = WrappedHint(
             "切换前会请求 Codex 正常退出，绝不强制结束进程。请先等当前任务结束并保存输入框草稿。",
             self,
         )

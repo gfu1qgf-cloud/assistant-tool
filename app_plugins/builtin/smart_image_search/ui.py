@@ -1,4 +1,4 @@
-"""Non-modal Chinese image search for existing inventory material files."""
+"""Non-modal image search for explicitly configured local image libraries."""
 from model.AppDataStorage import data_directory, data_file, data_io
 
 from model.QtThreadLifecycle import connect_thread_finished, thread_is_active
@@ -8,8 +8,8 @@ import time
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 
-from model.InventoryManager import InventoryStore
 
 from model.image_retrieval.encoder import ChineseImageEncoder, MODEL_SPECS, combine_search_vectors
 from model.image_retrieval.index import ImageSearchIndex, discover_external_groups, DELETED_IMAGES_FOLDER
@@ -184,7 +184,6 @@ class SmartImageSearchDialog(QtWidgets.QDialog):
         self.setWindowTitle("智能搜图")
         self.resize(1060, 760)
         self.settings = normalize_settings(settings)
-        self.store = store or InventoryStore()
         self.encoder = encoder or ChineseImageEncoder(self.settings["model"])
         self.index = index or ImageSearchIndex.for_encoder(self.encoder)
         self.worker = None
@@ -203,8 +202,8 @@ class SmartImageSearchDialog(QtWidgets.QDialog):
         self._model_notice_acknowledged = False
         layout = QtWidgets.QVBoxLayout(self)
 
-        intro = QtWidgets.QLabel(
-            "搜索素材库、人物素材及设置中的额外图片库。首次建索引较慢；以后只处理新增或变化的图片。"
+        intro = WrappedHint(
+            "只搜索设置中手动添加的图片库；请手动点击更新索引。首次建库较慢，以后只处理新增或变化的图片。"
         )
         intro.setWordWrap(True)
         layout.addWidget(intro)
@@ -306,7 +305,7 @@ class SmartImageSearchDialog(QtWidgets.QDialog):
         layout.addWidget(self.load_more_button)
 
         action_row = QtWidgets.QHBoxLayout()
-        self.status = QtWidgets.QLabel(
+        self.status = WrappedHint(
             "可直接拖到资源管理器：默认移动，Ctrl 复制；索引仅存储在本机。"
         )
         self.status.setWordWrap(True)
@@ -840,6 +839,9 @@ class SmartImageSearchDialog(QtWidgets.QDialog):
         if not target:
             return
         if operation == "move":
+            if any(kind != "folder" for _path, kind in selected):
+                QtWidgets.QMessageBox.warning(self, "图片范围", "所选结果不属于手动添加的图片库，请重新搜索。")
+                return
             destination = Path(target).resolve()
             for raw_root in self.settings["library_roots"]:
                 root = Path(raw_root).expanduser().resolve()
@@ -855,19 +857,8 @@ class SmartImageSearchDialog(QtWidgets.QDialog):
             if answer != QtWidgets.QMessageBox.StandardButton.Yes:
                 return
             def task(progress, _cancelled):
-                progress(0, 0, "正在移动原图并更新素材库…")
-                external = [path for path, kind in selected if kind == "folder"]
-                managed = [path for path, kind in selected if kind != "folder"]
-                moved = _move_external(external, target) if external else []
-                try:
-                    if managed:
-                        result = self.store.move_material_images(
-                            [{"path": path, "target_dir": target} for path in managed]
-                        )
-                        moved.extend(result["moved"])
-                except Exception:
-                    _restore_external(moved)
-                    raise
+                progress(0, 0, "正在移动选中的原图…")
+                moved = _move_external(paths, target)
                 return {"kind": "move", "moved": moved}
         else:
             def task(progress, cancelled):
@@ -886,10 +877,8 @@ class SmartImageSearchDialog(QtWidgets.QDialog):
         if not selected:
             self.status.setText("请先选择一张或多张结果图片。")
             return
-        # The search page owns only explicitly configured loose libraries.
-        # Managed inventory records require their own store transaction.
         if any(kind != "folder" for _path, kind in selected):
-            QtWidgets.QMessageBox.warning(self, "删除图片", "请在库存管理中删除程序库存或人物素材。")
+            QtWidgets.QMessageBox.warning(self, "删除图片", "所选结果不属于手动添加的图片库，请重新搜索。")
             return
         paths = list(dict.fromkeys(path for path, _kind in selected))
         roots = self._selected_roots()

@@ -101,6 +101,67 @@ class CaptionClipFeatherTests(unittest.TestCase):
             self.assertEqual(soft.read_bytes(),hard.read_bytes())
             self.assertLess(soft.stat().st_size,64*1024*1024)
 
+    def test_feather_band_is_aligned_and_full_or_odd_canvases_keep_the_original_path(self):
+        from app_plugins.builtin.batch_text_video.caption_clip import _feather_band
+
+        clip = (0, 429.2, 1080, 980.8)
+        self.assertEqual(_feather_band(clip, 1080, 1920), (424, 562))
+        self.assertIsNone(_feather_band(clip, 1081, 1920))
+        self.assertIsNone(_feather_band(clip, 1080, 1921))
+        self.assertIsNone(_feather_band((0, 2, 1080, 1918), 1080, 1920))
+
+    @unittest.skipUnless(os.environ.get('NODE_FFMPEG'),'Requires explicit real FFmpeg')
+    def test_local_feather_matches_full_canvas_frame_by_frame(self):
+        from app_plugins.builtin.batch_text_video import caption_clip
+        from app_plugins.builtin.batch_text_video.captions import new_caption
+
+        width, height, duration, fps = 384, 640, 3, 12
+        words = [dict(text=text, start=index*.4, end=index*.4+.35) for index, text in enumerate(
+            ('Žena,', 'Boh', 'chce,', 'aby', 'si', 'videla', 'svetlo.'))]
+        cases = [
+            ('vertical', 74.21, 'yuv420p', 'rgba'),
+            ('all', 17.34, 'nv12', 'rgba'),
+            ('all', 61.71, 'rgba', 'rgba,colorchannelmixer=aa=0.65'),
+        ]
+        ffmpeg = os.environ['NODE_FFMPEG']
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            for index, (axis, y, pixel_format, background_filters) in enumerate(cases):
+                with self.subTest(axis=axis, y=y, pixel_format=pixel_format):
+                    layer = apply_style(new_caption(), 'modern:talk_coral_focus', reset_layout=True)
+                    layer.update(y=y, height=46.9, x=65.2, width=83.3, opacity=64,
+                                 caption_follow_mode='line', caption_per_line=2,
+                                 caption_clip_axis=axis, caption_clip_feather=14,
+                                 shadow_enabled=True, shadow_blur=3., shadow_opacity=65, shadow_x=4, shadow_y=6)
+                    layer['caption_effects']['anim_in_type'] = 'pop'
+                    layer = normalize_layers([layer])[0]
+                    ass = directory/f'caption-{index}.ass'
+                    write_caption_ass(ass, words, layer, width, height, duration)
+
+                    def frame_hashes(cropped):
+                        filters = [f'[0:v]format={background_filters}[base]']
+                        args = [ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error',
+                                '-filter_complex_threads', '1', '-f', 'lavfi', '-i',
+                                f'testsrc2=s={width}x{height}:r={fps}:d={duration}']
+                        used = append_caption(args, filters, 'base', 'captioned', ass, layer,
+                                              width, height, duration, fps, 1)
+                        self.assertEqual(used, 1)
+                        self.assertEqual(sum(',crop=' in part for part in filters), 2 if cropped else 0)
+                        filters.append(f'[captioned]format={pixel_format}[out]')
+                        result = subprocess.run([*args, '-filter_complex', ';'.join(filters), '-map', '[out]',
+                                                 '-f', 'framemd5', '-'], cwd=directory, capture_output=True,
+                                                check=True, timeout=30)
+                        hashes = [line for line in result.stdout.splitlines() if not line.startswith(b'#')]
+                        self.assertEqual(len(hashes), duration*fps)
+                        return hashes
+
+                    optimized = frame_hashes(True)
+                    band = QtGui.QImage(str(ass.with_suffix('.clip.png')))
+                    self.assertLess(band.height(), height)
+                    with patch.object(caption_clip, '_feather_band', return_value=None):
+                        reference = frame_hashes(False)
+                    self.assertEqual(optimized, reference)
+
     @unittest.skipUnless(os.environ.get('NODE_FFMPEG'),'Requires explicit real FFmpeg')
     def test_real_libass_mask_matches_qt_and_preserves_layer_alpha_and_background(self):
         from qt_compat import QtCore
@@ -127,6 +188,15 @@ class CaptionClipFeatherTests(unittest.TestCase):
                         subprocess.run(args+['-filter_complex',';'.join(filters),'-map','[out]',
                             '-ss','1','-frames:v','1',str(target)],check=True,capture_output=True,timeout=30)
                         native=QtGui.QImage(str(target))
+                        if soft:
+                            reference_graph = ';'.join(filters).replace(
+                                'lut2=c0=255-x+y', "blend=all_expr='255-A+B'")
+                            self.assertNotEqual(reference_graph, ';'.join(filters))
+                            reference_path = target.with_name(target.stem + '-reference.png')
+                            subprocess.run(args+['-filter_complex', reference_graph, '-map', '[out]',
+                                '-ss', '1', '-frames:v', '1', str(reference_path)],
+                                check=True, capture_output=True, timeout=30)
+                            self.assertEqual(native, QtGui.QImage(str(reference_path)))
                         for x,y in ((0,0),(59,100),(260,100),(160,100),(60,100),(65,75),(160,70),(160,75),(259,100),(160,169)):
                             expected=round(qt.pixelColor(x,y).alpha()*opacity/100)
                             self.assertAlmostEqual(native.pixelColor(x,y).red(),expected,delta=5,msg=(soft,opacity,x,y))

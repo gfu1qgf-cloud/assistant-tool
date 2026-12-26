@@ -1,10 +1,11 @@
 from qt_compat import QtCore, QtGui, QtWidgets
+from .timeline_model import source_location_for_output
 
 
 _STATUS_COLORS = {
-    "green": QtGui.QColor("#3F8F5A"),
-    "orange": QtGui.QColor("#D88920"),
-    "pink": QtGui.QColor("#C94B73"),
+    "green": QtGui.QColor("#286d56"),
+    "orange": QtGui.QColor("#9b5d15"),
+    "pink": QtGui.QColor("#9b375e"),
 }
 _ISSUE_COLORS = {
     "green": QtGui.QColor("#55B979"),
@@ -26,6 +27,7 @@ class SmartTimelineWidget(QtWidgets.QWidget):
     clipReorderRequested = QtCore.pyqtSignal(int, int)
     clipInclusionRequested = QtCore.pyqtSignal(int, bool)
     clipApprovalRequested = QtCore.pyqtSignal(int)
+    clipReplacementRequested = QtCore.pyqtSignal(int)
     clipLocationRequested = QtCore.pyqtSignal(int)
     removedSegmentRestoreRequested = QtCore.pyqtSignal(object)
     segmentDeletionRequested = QtCore.pyqtSignal(object)
@@ -34,6 +36,9 @@ class SmartTimelineWidget(QtWidgets.QWidget):
     subtitleActivated = QtCore.pyqtSignal(object)
 
     LABEL_WIDTH = 112
+    END_PADDING = 28
+    MIN_ZOOM = 1.0
+    MAX_ZOOM = 12.0
     VIDEO_TOP = 36
     VIDEO_HEIGHT = 35
     WAVE_TOP = 77
@@ -52,10 +57,11 @@ class SmartTimelineWidget(QtWidgets.QWidget):
         self.waveforms = {}
         self.duration = 0.0
         self.playhead = 0.0
-        self.zoom = 1.0
+        self.zoom = self.MIN_ZOOM
         self.viewport_width = 900
         self._segment_rects = []
         self._subtitle_rects = []
+        self._selected_subtitle = None
         self._marker_points = []
         self._drag_clip_index = None
         self._drag_target_index = None
@@ -89,6 +95,16 @@ class SmartTimelineWidget(QtWidgets.QWidget):
         self.waveforms = {}
         self.update()
 
+    @staticmethod
+    def _subtitle_key(block):
+        return tuple(block.get(key) for key in ("kind", "clip_index", "source_start", "source_end"))
+
+    def set_selected_subtitle(self, block):
+        key = self._subtitle_key(block) if block is not None else None
+        if self._selected_subtitle != key:
+            self._selected_subtitle = key
+            self.update()
+
     def set_waveform(self, clip_index, points):
         self.waveforms[int(clip_index)] = list(points or [])
         self.update()
@@ -98,7 +114,7 @@ class SmartTimelineWidget(QtWidgets.QWidget):
         self._update_width()
 
     def set_zoom(self, zoom, anchor_time=None):
-        self.zoom = max(1.0, min(12.0, float(zoom or 1.0)))
+        self.zoom = max(self.MIN_ZOOM, min(self.MAX_ZOOM, float(zoom or self.MIN_ZOOM)))
         self._update_width()
         self.update()
 
@@ -116,12 +132,12 @@ class SmartTimelineWidget(QtWidgets.QWidget):
         self.update(dirty_left, 23, dirty_width, 226)
 
     def _pixels_per_second(self):
-        usable = max(260, self.viewport_width - self.LABEL_WIDTH - 10)
-        return max(3.0, usable / max(0.01, self.duration)) * self.zoom
+        usable = max(1, self.viewport_width - self.LABEL_WIDTH - self.END_PADDING)
+        return usable * self.zoom / max(0.01, self.duration)
 
     def _update_width(self):
-        width = int(
-            self.LABEL_WIDTH + self.duration * self._pixels_per_second() + 28
+        width = round(
+            self.LABEL_WIDTH + self.duration * self._pixels_per_second() + self.END_PADDING
         )
         self.setMinimumWidth(max(self.viewport_width, width))
         self.resize(max(self.viewport_width, width), self.height())
@@ -145,8 +161,8 @@ class SmartTimelineWidget(QtWidgets.QWidget):
             max(1.0, self._x_for_time(self.duration) - self.LABEL_WIDTH),
             height,
         )
-        painter.fillRect(rect, QtGui.QColor("#1B1F29"))
-        painter.setPen(QtGui.QColor("#AAB2C3"))
+        painter.fillRect(rect, QtGui.QColor("#192a3b"))
+        painter.setPen(QtGui.QColor("#b9ccdb"))
         painter.drawText(
             QtCore.QRectF(5, top, self.LABEL_WIDTH - 10, height),
             QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter,
@@ -158,7 +174,9 @@ class SmartTimelineWidget(QtWidgets.QWidget):
         dirty = event.rect()
         visible_left = float(dirty.left() - 4)
         visible_right = float(dirty.right() + 4)
-        painter.fillRect(dirty, QtGui.QColor("#151820"))
+        painter.fillRect(dirty, QtGui.QColor("#111d2a"))
+        painter.fillRect(QtCore.QRect(0, 0, self.width(), 29), QtGui.QColor("#24394b"))
+        painter.fillRect(QtCore.QRect(0, 29, self.LABEL_WIDTH, self.height() - 29), QtGui.QColor("#152434"))
 
         for top, height, label in (
             (self.VIDEO_TOP, self.VIDEO_HEIGHT, "视频 / 删除区"),
@@ -167,7 +185,7 @@ class SmartTimelineWidget(QtWidgets.QWidget):
             (self.ALIGNED_TOP, self.SUBTITLE_HEIGHT, "任务字幕预览"),
         ):
             self._draw_track_background(painter, top, height, label)
-        painter.setPen(QtGui.QColor("#AAB2C3"))
+        painter.setPen(QtGui.QColor("#b9ccdb"))
         painter.drawText(
             QtCore.QRectF(5, self.ISSUE_Y - 14, self.LABEL_WIDTH - 10, 28),
             QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter,
@@ -179,14 +197,15 @@ class SmartTimelineWidget(QtWidgets.QWidget):
         while major_step * pixels < 70:
             major_step *= 2 if major_step < 10 else 3
         tick = 0.0
-        painter.setPen(QtGui.QPen(QtGui.QColor("#343A49"), 1))
+        grid_pen = QtGui.QPen(QtGui.QColor("#2e475a"), 1)
+        painter.setPen(grid_pen)
         while tick <= self.duration + 0.001:
             x = self._x_for_time(tick)
             if visible_left <= x <= visible_right:
                 painter.drawLine(QtCore.QPointF(x, 27), QtCore.QPointF(x, 242))
-                painter.setPen(QtGui.QColor("#8B93A7"))
+                painter.setPen(QtGui.QColor("#bdd0df"))
                 painter.drawText(QtCore.QRectF(x + 3, 7, 72, 17), format_time(tick))
-                painter.setPen(QtGui.QPen(QtGui.QColor("#343A49"), 1))
+                painter.setPen(grid_pen)
             tick += major_step
 
         self._segment_rects = []
@@ -203,13 +222,13 @@ class SmartTimelineWidget(QtWidgets.QWidget):
             if rect.right() < visible_left or rect.left() > visible_right:
                 continue
             if segment.get("is_removed"):
-                color = QtGui.QColor("#555B66")
+                color = QtGui.QColor("#526274")
             else:
                 color = _STATUS_COLORS.get(
                     segment.get("status"), _STATUS_COLORS["green"]
                 )
                 if segment.get("review_acknowledged"):
-                    color = QtGui.QColor("#357A4C")
+                    color = QtGui.QColor("#24644c")
             painter.setPen(QtGui.QPen(color.lighter(140), 1))
             painter.setBrush(color)
             painter.drawRoundedRect(rect, 3, 3)
@@ -265,7 +284,7 @@ class SmartTimelineWidget(QtWidgets.QWidget):
             painter.setPen(QtGui.QPen(
                 QtGui.QColor("#707783")
                 if segment.get("is_removed")
-                else QtGui.QColor("#59B6D9"),
+                else QtGui.QColor("#67c8d7"),
                 1,
             ))
             # Keep at most one (largest) line per screen pixel.  Long source
@@ -298,8 +317,8 @@ class SmartTimelineWidget(QtWidgets.QWidget):
 
         self._subtitle_rects = []
         for kind, top, default_color in (
-            ("recognized", self.RECOGNIZED_TOP, QtGui.QColor("#326C8C")),
-            ("aligned", self.ALIGNED_TOP, QtGui.QColor("#66539A")),
+            ("recognized", self.RECOGNIZED_TOP, QtGui.QColor("#275e7e")),
+            ("aligned", self.ALIGNED_TOP, QtGui.QColor("#594c8d")),
         ):
             for block in self.subtitle_tracks.get(kind, []):
                 left = self._x_for_time(block["timeline_start"])
@@ -340,9 +359,10 @@ class SmartTimelineWidget(QtWidgets.QWidget):
                         if severity in {"orange", "pink"}
                         else default_color
                     )
-                painter.setPen(QtGui.QPen(
-                    color.lighter(165), 2 if block.get("is_missing") else 1
-                ))
+                if self._selected_subtitle == self._subtitle_key(block):
+                    painter.setPen(QtGui.QPen(QtGui.QColor("#FFFFFF"), 2))
+                else:
+                    painter.setPen(QtGui.QPen(color.lighter(165), 2 if block.get("is_missing") else 1))
                 painter.setBrush(color)
                 painter.drawRoundedRect(rect, 3, 3)
                 painter.setPen(QtGui.QColor("#FFFFFF"))
@@ -356,7 +376,7 @@ class SmartTimelineWidget(QtWidgets.QWidget):
                     ),
                 )
 
-        painter.setPen(QtGui.QPen(QtGui.QColor("#343A49"), 2))
+        painter.setPen(QtGui.QPen(QtGui.QColor("#2e475a"), 2))
         painter.drawLine(
             QtCore.QPointF(self.LABEL_WIDTH, self.ISSUE_Y),
             QtCore.QPointF(self._x_for_time(self.duration), self.ISSUE_Y),
@@ -383,9 +403,10 @@ class SmartTimelineWidget(QtWidgets.QWidget):
                 painter.drawEllipse(QtCore.QPointF(x, self.ISSUE_Y), 5, 5)
 
         playhead_x = self._x_for_time(self.playhead)
-        painter.setPen(QtGui.QPen(QtGui.QColor("#5EC8FF"), 2))
+        playhead_color = QtGui.QColor("#73e4df")
+        painter.setPen(QtGui.QPen(playhead_color, 2))
         painter.drawLine(QtCore.QPointF(playhead_x, 27), QtCore.QPointF(playhead_x, 245))
-        painter.setBrush(QtGui.QColor("#5EC8FF"))
+        painter.setBrush(playhead_color)
         painter.drawPolygon(QtGui.QPolygonF([
             QtCore.QPointF(playhead_x - 6, 27),
             QtCore.QPointF(playhead_x + 6, 27),
@@ -531,11 +552,13 @@ class SmartTimelineWidget(QtWidgets.QWidget):
         included = bool(segment.get("included", True))
         menu = QtWidgets.QMenu(self)
         removed = bool(segment.get("is_removed"))
-        approve = None
+        approve = replacement = None
         if self.clip_approval_enabled:
             approve = menu.addAction("确认保留（解除多余判定）")
             approve.setEnabled(included and not removed)
             approve.setToolTip("人工确认当前保留内容应参与生成，解除该原始片段的多余阻拦；不恢复已删除的小段。")
+            replacement = menu.addAction("用另一片段替换整个视频…")
+            replacement.setEnabled(included)
             menu.addSeparator()
         action = menu.addAction("恢复当前小段" if removed else "删除当前小段（保留原文件）")
         action.setToolTip("只处理点中的连续时间区间，不影响同一原始视频的其他小段。")
@@ -547,14 +570,19 @@ class SmartTimelineWidget(QtWidgets.QWidget):
         source_time = float(segment["source_start"]) + max(0.0, min(
             float(segment["source_end"]) - float(segment["source_start"]),
             self._time_for_x(point.x()) - float(segment["timeline_start"])))
-        split = menu.addAction("在此处切开小段")
-        split.setEnabled(float(segment["source_start"]) + 0.08 < source_time < float(segment["source_end"]) - 0.08)
+        playhead_location = source_location_for_output(self.segments, self.playhead)
+        split_at_playhead = menu.addAction(f"在播放头切开小段（{format_time(self.playhead)}）")
+        split_at_playhead.setEnabled(bool(playhead_location and self._can_split(*playhead_location)))
+        split_at_mouse = menu.addAction("在鼠标位置切开小段")
+        split_at_mouse.setEnabled(self._can_split(segment, source_time))
         menu.addSeparator()
         location = menu.addAction("打开文件位置")
         location.setToolTip("打开该片段的文件夹，并选中源视频；不改变当前播放位置。")
         selected = menu.exec(event.globalPos())
         if approve is not None and selected is approve:
             self.clipApprovalRequested.emit(clip_index)
+        elif replacement is not None and selected is replacement:
+            self.clipReplacementRequested.emit(clip_index)
         elif selected is action:
             if removed:
                 self.removedSegmentRestoreRequested.emit(dict(segment))
@@ -562,11 +590,18 @@ class SmartTimelineWidget(QtWidgets.QWidget):
                 self.segmentDeletionRequested.emit(dict(segment))
         elif selected is whole:
             self.clipInclusionRequested.emit(clip_index, not included)
-        elif selected is split:
+        elif selected is split_at_playhead and playhead_location and split_at_playhead.isEnabled():
+            cut_segment, cut_time = playhead_location
+            self.segmentSplitRequested.emit(dict(cut_segment), cut_time)
+        elif selected is split_at_mouse and split_at_mouse.isEnabled():
             self.segmentSplitRequested.emit(dict(segment), source_time)
         elif selected is location:
             self.clipLocationRequested.emit(clip_index)
         event.accept()
+
+    @staticmethod
+    def _can_split(segment, source_time):
+        return float(segment["source_start"]) + 0.08 < source_time < float(segment["source_end"]) - 0.08
 
     def mouseReleaseEvent(self, event):
         source = self._drag_clip_index

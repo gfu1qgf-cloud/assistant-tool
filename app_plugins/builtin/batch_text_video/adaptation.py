@@ -6,7 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
-import tempfile
+import time
 
 
 def source_fps(media):
@@ -86,9 +86,8 @@ def base_filter(width, height, settings, plan, fps):
 
 
 def prepare_cycle(source, directory, ffmpeg, ffprobe, width, height, settings, plan, fps, cancel, report, *, leases=None):
-    from .engine import _run, filter_file_option, probe
     info = Path(source).stat()
-    values = ["cycle-v4-sdr709", str(Path(source).resolve()), info.st_size, info.st_mtime_ns,
+    values = ["cycle-v5-sdr709", str(Path(source).resolve()), info.st_size, info.st_mtime_ns,
               width, height, settings["fit"], settings["slow_interpolation"],
               settings.get("_background_crop"), settings.get('_source_color_filter', ''),
               {key: plan[key] for key in ("speed", "clip_duration", "fade")}, str(fps)]
@@ -118,26 +117,42 @@ def _prepare_cycle_cached(source, cache, target, ffmpeg, ffprobe, width, height,
         try:
             duration = probe(target, ffprobe)["duration"]
             if abs(duration - (plan["clip_duration"] - plan["fade"])) < 2/float(fps):
-                os.utime(target, None)
+                # Retain cache eviction order without invalidating the shared
+                # input metadata on every use of a just-read cycle.
+                if time.time() - target.stat().st_mtime > 60:
+                    os.utime(target, None)
                 return target, duration
         except (ValueError, OSError):
             pass
     report("准备可复用的叠化循环；不会为每次重复创建一个大型视频。")
     fade, end = plan["fade"], plan["clip_duration"]
     from model.MediaColor import sdr_output_filter, sdr_output_args
-    graph = [f"[0:v]{base_filter(width,height,settings,plan,fps)},split=3[head][tail][middle]",
-             f"[head]trim=start=0:end={fade:.9f},setpts=PTS-STARTPTS[h]",
-             f"[tail]trim=start={end-fade:.9f}:end={end:.9f},setpts=PTS-STARTPTS[t]",
+    from model.MediaEncoding import filter_thread_args
+    from .export_preparation import current_encoding_workers
+    base = base_filter(width, height, settings, plan, fps)
+    # The first concat segment needs the tail before it can output any frames.
+    # Splitting one decoder queues the whole middle while waiting for that tail.
+    graph = [f"[0:v]{base},trim=start=0:end={fade:.9f},setpts=PTS-STARTPTS[h]",
+             f"[1:v]{base},trim=start={end-fade:.9f}:end={end:.9f},setpts=PTS-STARTPTS[t]",
              f"[t][h]xfade=transition=fade:duration={fade:.9f}:offset=0,trim=duration={fade:.9f}[join]",
-             f"[middle]trim=start={fade:.9f}:end={end-fade:.9f},setpts=PTS-STARTPTS[m]",
+             f"[2:v]{base},trim=start={fade:.9f}:end={end-fade:.9f},setpts=PTS-STARTPTS[m]",
              f"[join][m]concat=n=2:v=1:a=0,{sdr_output_filter()}[out]"]
     with data_io.TemporaryDirectory(dir=cache, prefix="cycle-") as folder:
         script, output = Path(folder)/"cycle.filter", Path(folder)/"cycle.mp4"
         data_file(script).write_text(";\n".join(graph), "utf-8")
-        _run([ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", source,
-              filter_file_option(ffmpeg), str(script), "-map", "[out]", "-an", "-c:v", "libx264",
-              "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", *sdr_output_args(), str(output)], cancel,
-             timeout=max(600, end*60))
+        from model.MediaEncoding import run_nvenc_encode, video_encoding_args, video_pixel_format
+        use_hw = settings.get("video_encoder") in {"nvenc", "auto", "hybrid"}
+
+        def _encode_cycle(use_nvenc):
+            enc = "nvenc" if use_nvenc else "cpu"
+            _run([ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+                  *filter_thread_args(current_encoding_workers()), "-i", source, "-i", source, "-i", source,
+                  filter_file_option(ffmpeg), str(script), "-map", "[out]", "-an",
+                  *video_encoding_args(enc, cache=True), "-pix_fmt", video_pixel_format(enc),
+                  *sdr_output_args(), str(output)], cancel,
+                 timeout=max(600, end*60))
+
+        run_nvenc_encode(ffmpeg, _encode_cycle, codec="h264" if use_hw else None, cancel=cancel, report=report)
         duration = probe(output, ffprobe)["duration"]
         if abs(duration - (end-fade)) > 2/float(fps):
             raise RuntimeError("叠化循环时长异常，未继续导出。")

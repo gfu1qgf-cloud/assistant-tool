@@ -1,6 +1,7 @@
 """Read-only, source-ordered one-day grids with spreadsheet-safe TSV copy."""
 import csv,io
 from qt_compat import QtCore,QtGui,QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from model.ClipboardHelper import set_internal_clipboard_text
 from model.GoogleSheetsHelper import column_to_letter
 
@@ -49,7 +50,7 @@ class DailyQuantityCopyPanel(QtWidgets.QWidget):
         bar.addWidget(QtWidgets.QLabel('统计分页'));bar.addWidget(self.sheet,1)
         copy=QtWidgets.QPushButton('复制本分页数量');copy.clicked.connect(lambda:self.table.copy_selection(numbers=True));bar.addWidget(copy)
         layout.addLayout(bar)
-        self.note=QtWidgets.QLabel('暂无缓存，请点击上方“保存并刷新数量”生成所选日期填写表。');self.note.setWordWrap(True);layout.addWidget(self.note)
+        self.note=WrappedHint('暂无缓存，请点击上方“保存并刷新数量”生成所选日期填写表。');self.note.setWordWrap(True);layout.addWidget(self.note)
         self.table=CopyGrid(0,6);self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectItems)
@@ -86,7 +87,10 @@ class DailyQuantityCopyPanel(QtWidgets.QWidget):
         if not preview:
             self.note.setText(f'{self.day} 尚无填写表缓存。点击“保存并刷新数量”统计一次；切换日期不会自动联网或重新统计。');return
         if not 0<=index<len(tables):
-            self.note.setText(f'{self.day} 暂无匹配的本人模板区块，请核对制作人及目标表格；原统计结果保留在概览。');return
+            if preview.get('offline'):
+                self.note.setText(f'{self.day} 本地数量已更新，但没有已保存的表格模板；可在“数量概览”复制。')
+            else:self.note.setText(f'{self.day} 暂无匹配的本人模板区块，请核对制作人及目标表格；原统计结果保留在概览。')
+            return
         data=tables[index]
         letters=[column_to_letter(c) for c in data['source_columns']]
         self.table.setHorizontalHeaderLabels([*data.get('label_headers',['分组','制作人','统计类别']),*[f'{h}（{c}列）' for h,c in zip(data['headers'],letters)]])
@@ -102,5 +106,9 @@ class DailyQuantityCopyPanel(QtWidgets.QWidget):
                 self.table.setItem(r,c,item)
         self.table.setColumnWidth(0,85);self.table.setColumnWidth(1,100);self.table.setColumnWidth(2,300)
         warning='；有待核对提示，请查看设置与记录' if preview.get('warnings') else ''
-        template='；所选日期已不在云端表头，列顺序采用'+data['template_day']+'模板' if data['template_day']!=self.day else ''
-        self.note.setText(f'{self.day} · 缓存：{preview.get("cached_at","")} · 原表分类顺序，左侧行号对应云端行。默认只复制数量，不含表头{warning}{template}。原表结构变动后请刷新。')
+        template = ""
+        if data['template_day'] != self.day:
+            template = ('；版式沿用 ' + data['template_day'] + ' 的缓存，行列位置仅供参考' if preview.get("offline")
+                        else '；所选日期已不在云端表头，列顺序采用' + data['template_day'] + '模板')
+        offline='；数量已离线更新，未核对云端位置' if preview.get('offline') else ''
+        self.note.setText(f'{self.day} · 缓存：{preview.get("cached_at","")} · 原表分类顺序，左侧行号对应云端行。默认只复制数量，不含表头{warning}{template}{offline}。原表结构变动后请刷新。')

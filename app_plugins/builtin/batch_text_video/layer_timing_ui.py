@@ -1,6 +1,7 @@
 """Compact always-available times, independent from transition animation switches."""
 import copy
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .component_ui import Spin
 from .layer_timing import normalize
 
@@ -24,7 +25,7 @@ class LayerTimingEditor(QtWidgets.QWidget):
             control.valueChanged.connect(self.edit)
             self.controls[key] = control
             form.addRow(label, control)
-        self.error = QtWidgets.QLabel()
+        self.error = WrappedHint()
         self.error.setWordWrap(True); self.error.setStyleSheet('color:#c33442'); self.error.hide()
         form.addRow(self.error)
 

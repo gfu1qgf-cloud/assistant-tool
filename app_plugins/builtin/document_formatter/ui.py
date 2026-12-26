@@ -4,7 +4,8 @@ from functools import wraps
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets
-from PyQt6 import sip
+from PYUI.wrapped_hint import WrappedHint
+from qt_compat import is_qobject_deleted
 from model.FileLocations import open_file_location
 from .rules import DEFAULT_RULES, ROLES, normalize_rules, paragraph_roles, summary
 from .background import run_document_job
@@ -15,7 +16,7 @@ from .google_docs import document_target
 def guarded(method):
     @wraps(method)
     def action(self, *args, **kwargs):
-        if sip.isdeleted(self) or self.stopping: return
+        if is_qobject_deleted(self) or self.stopping: return
         try: return method(self, *args, **kwargs)
         except Exception as error:
             if not self.stopping:
@@ -57,7 +58,7 @@ class DocumentFormatterDialog(QtWidgets.QDialog):
         navigation.addWidget(QtWidgets.QLabel('当前文档'))
         self.source_combo = QtWidgets.QComboBox(); self.source_combo.currentIndexChanged.connect(self.source_changed); navigation.addWidget(self.source_combo, 1)
         self.tab_combo = QtWidgets.QComboBox(); self.tab_combo.setToolTip('只格式化所选Google文档分页，不修改其他分页。'); self.tab_combo.activated.connect(self.select_google_tab); navigation.addWidget(self.tab_combo)
-        self.summary_label = QtWidgets.QLabel(); self.summary_label.setWordWrap(True); root.addWidget(self.summary_label)
+        self.summary_label = WrappedHint(); self.summary_label.setWordWrap(True); root.addWidget(self.summary_label)
         splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal); root.addWidget(splitter, 1)
         self.table = QtWidgets.QTableWidget(0, 3); self.table.setHorizontalHeaderLabels(['段落', '类型（可修改）', '原文'])
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
@@ -76,7 +77,7 @@ class DocumentFormatterDialog(QtWidgets.QDialog):
         self.first_title = QtWidgets.QCheckBox('无标题样式时，首个非空段落视为标题'); self.first_title.setChecked(True); self.first_title.toggled.connect(self.reclassify)
         self.reset_spacing = QtWidgets.QCheckBox('段前 / 段后间距归零（默认保留原设置）'); self.reset_spacing.toggled.connect(self.rules_changed)
         layout.addWidget(self.first_title); layout.addWidget(self.reset_spacing)
-        note = QtWidgets.QLabel('保留字体名称、对齐、原文字词、图片和链接。\n表格、列表、目录、批注默认“保留”，可逐段改成标题或正文。\n段落清单是修改预览，不模拟实际分页。')
+        note = WrappedHint('保留字体名称、对齐、原文字词、图片和链接。\n表格、列表、目录、批注默认“保留”，可逐段改成标题或正文。\n段落清单是修改预览，不模拟实际分页。')
         note.setWordWrap(True); layout.addWidget(note); layout.addStretch(1)
         scroll = QtWidgets.QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(panel); scroll.setMinimumWidth(320); splitter.addWidget(scroll); splitter.setSizes([750, 350])
         footer = QtWidgets.QHBoxLayout(); root.addLayout(footer)
@@ -85,7 +86,7 @@ class DocumentFormatterDialog(QtWidgets.QDialog):
         self.cancel_button = QtWidgets.QPushButton('取消后台操作'); self.cancel_button.clicked.connect(self.cancel_job); self.cancel_button.setEnabled(False); footer.addWidget(self.cancel_button)
         self.location_button = QtWidgets.QPushButton('打开成品文件位置'); self.location_button.clicked.connect(self.open_output_location); self.location_button.setEnabled(False); footer.addWidget(self.location_button)
         self.progress = QtWidgets.QProgressBar(); root.addWidget(self.progress)
-        self.status = QtWidgets.QLabel('添加ODT或输入Google Docs链接后读取；原文件不覆盖。'); self.status.setWordWrap(True); root.addWidget(self.status)
+        self.status = WrappedHint('添加ODT或输入Google Docs链接后读取；原文件不覆盖。'); self.status.setWordWrap(True); root.addWidget(self.status)
         self.context.background_tasks.changed.connect(self.record_changed)
         self.mode_changed(); self.load_rules()
 

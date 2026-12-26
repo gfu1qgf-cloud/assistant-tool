@@ -1,6 +1,7 @@
 """Compact per-component motion/timing controls, no model work on GUI thread."""
 import copy
 from qt_compat import QtCore, QtWidgets
+from PYUI.wrapped_hint import WrappedHint
 from .component_ui import Combo
 from .caption_styles import preset_choices, apply_style, description, effects
 from .color_ui import EffectColorEditor
@@ -24,12 +25,13 @@ DURATION_NOTES = {
 class CaptionProperties(QtWidgets.QWidget):
     changed = QtCore.pyqtSignal(object)
 
-    def __init__(self, parent=None, *, allow_manual_file=True):
+    def __init__(self, parent=None, *, allow_manual_file=True, allow_cloud_styles=False):
         super().__init__(parent)
         self.layer, self.loading = None, False
         self.parameter_window = None
         self.parameter_panel = None
         self.allow_manual_file = allow_manual_file
+        self.allow_cloud_styles = allow_cloud_styles
         draft = QtWidgets.QWidget(self)
         form = QtWidgets.QFormLayout(draft)
         form.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop)
@@ -48,7 +50,8 @@ class CaptionProperties(QtWidgets.QWidget):
             ("caption_source", "无 SRT 时的文案", (("任务正文", "body"),
                 ("标题＋正文", "full"), ("从人声识别（仅模型模式）", "asr"))),
             ("caption_language", "人声语言", (("斯洛伐克语 · sk", "sk"), ("英语 · en", "en"),
-                ("意大利语 · it", "it"), ("捷克语 · cs", "cs"), ("波兰语 · pl", "pl"), ("中文 · zh", "zh")))):
+                ("意大利语 · it", "it"), ("捷克语 · cs", "cs"), ("波兰语 · pl", "pl"),
+                ("中文 · zh", "zh"), ("越南语 · vi", "vi")))):
             control = Combo()
             for title, value in choices:
                 control.addItem(title, value)
@@ -129,7 +132,9 @@ class CaptionProperties(QtWidgets.QWidget):
         contrast.valueChanged.connect(self.edit)
         self.controls['caption_size_contrast'] = contrast
         form.addRow('随机字号对比度', contrast)
-        action_row = QtWidgets.QHBoxLayout()
+        self.preset_actions = QtWidgets.QWidget()
+        action_row = QtWidgets.QHBoxLayout(self.preset_actions)
+        action_row.setContentsMargins(0, 0, 0, 0)
         self.gallery_button = QtWidgets.QPushButton("样式图库…")
         self.gallery_button.clicked.connect(self.choose_gallery)
         action_row.addWidget(self.gallery_button)
@@ -144,8 +149,8 @@ class CaptionProperties(QtWidgets.QWidget):
         reset.setToolTip('明确重置当前预设的外观、位置尺寸和分组节奏；保留任务文字、人声语言、时间戳与来源。普通切换预设不重置位置和分组。')
         reset.clicked.connect(self.reset_style)
         action_row.addWidget(reset)
-        form.addRow(action_row)
-        self.style_note = QtWidgets.QLabel()
+        form.addRow(self.preset_actions)
+        self.style_note = WrappedHint()
         self.style_note.setWordWrap(True)
         self.style_note.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Preferred)
         form.addRow(self.style_note)
@@ -162,7 +167,7 @@ class CaptionProperties(QtWidgets.QWidget):
         self.file_button.clicked.connect(self.choose_subtitle)
         file_layout.addWidget(self.file_button)
         form.addRow('SRT 文件',self.file_row)
-        self.source_note = QtWidgets.QLabel('字幕池或固定文件在上方“来源”选择。')
+        self.source_note = WrappedHint('字幕池或固定文件在上方“来源”选择。')
         self.source_note.setWordWrap(True)
         form.addRow(self.source_note)
         self.source_note.hide()
@@ -275,7 +280,7 @@ class CaptionProperties(QtWidgets.QWidget):
             'caption_pop_ms','caption_cursor','caption_cursor_mode','caption_cursor_continuous','caption_cursor_move_ms','caption_cursor_color','caption_cursor_source')]+[self.cursor_pool_editor]+[self.controls[key] for key in ('caption_cursor_image',
             'caption_cursor_width','caption_cursor_height','caption_cursor_scale','caption_cursor_opacity',
             'caption_cursor_offset_x','caption_cursor_offset_y')])
-        self.display_note = QtWidgets.QLabel()
+        self.display_note = WrappedHint()
         self.display_note.setWordWrap(True)
         self.display_note.setStyleSheet('color: palette(mid);')
         base.insertRow(base.getWidgetPosition(self.controls['caption_display_mode'])[0]+1, self.display_note)
@@ -379,8 +384,11 @@ class CaptionProperties(QtWidgets.QWidget):
         self.update_timing_controls()
         self.style_note.setText('播放预览可查看逐词动画。')
         self.style_note.hide()
-        self.style_note.setToolTip(description(layer))
-        self.controls['caption_preset'].setToolTip(description(layer))
+        cloud_style = layer.get('caption_cloud_style', '')
+        note = f'字幕云 {cloud_style} · 原生参数' if cloud_style else description(layer)
+        self.gallery_button.setText(f'样式图库… · {cloud_style}' if cloud_style else '样式图库…')
+        self.style_note.setToolTip(note)
+        self.controls['caption_preset'].setToolTip(note)
 
     def update_display_controls(self):
         if not self.layer: return
@@ -455,11 +463,22 @@ class CaptionProperties(QtWidgets.QWidget):
     def choose_gallery(self):
         if not self.layer: return
         from .caption_gallery import CaptionGallery
-        dialog = CaptionGallery(self.layer["caption_preset"], self)
+        cloud = self.layer.get('caption_cloud_style', '') if self.allow_cloud_styles else None
+        dialog = CaptionGallery(self.layer['caption_preset'], self, cloud_style=cloud)
         try:
             if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+                if dialog.selected_cloud:
+                    from .cloud_subtitles import apply_template, catalog
+                    updated = apply_template(self.layer, catalog()[dialog.selected_cloud])
+                    self.set_layer(updated)
+                    self.changed.emit({**copy.deepcopy(updated), '_caption_style_apply': True})
+                    return
                 combo = self.controls["caption_preset"]
-                combo.setCurrentIndex(combo.findData(dialog.selected))
+                index = combo.findData(dialog.selected)
+                if index == combo.currentIndex() and index >= 0:
+                    self.choose_preset()
+                else:
+                    combo.setCurrentIndex(index)
         finally:
             dialog.deleteLater()
 
@@ -478,7 +497,8 @@ class CaptionProperties(QtWidgets.QWidget):
 
     def apply_effects(self, values):
         if self.loading or not self.layer: return
-        candidate={**self.layer,'caption_effects':copy.deepcopy(values['caption_effects'])}
+        candidate={**self.layer,'caption_effects':copy.deepcopy(values['caption_effects']),
+                   'color_rules':copy.deepcopy(values.get('color_rules', self.layer.get('color_rules', {})))}
         self.set_layer(candidate)
         self.changed.emit(copy.deepcopy(candidate))
 
@@ -570,12 +590,24 @@ def caption_property_panel(services=None, *, mode='batch'):
         panel.add_source()
     panel.add_geometry()
     add_text_properties(panel)
-    panel.caption_properties = panel.add_bound('caption', '', CaptionProperties(allow_manual_file=mode not in {'node_caption','variant'}), patch=patch, section=False)
+    panel.caption_properties = panel.add_bound('caption', '', CaptionProperties(
+        allow_manual_file=mode not in {'node_caption','variant'}, allow_cloud_styles=mode in {'batch', 'variant'}),
+        patch=patch, section=False)
     panel.sections.update(panel.caption_properties.sections.sections)
     typography=panel.caption_properties.typography_widget
     panel.caption_properties.layout().removeWidget(typography)
     font_form=panel.text_properties.font_size_form
     font_form.insertRow(font_form.getWidgetPosition(panel.text_properties.font_size_pair)[0]+1,typography)
+    effects_editor = panel.caption_properties.effects_editor
+    depth_section = effects_editor.groups['text_depth']
+    decorations = effects_editor.pages[1]
+    decorations.body.removeWidget(depth_section)
+    decorations.sections.pop('text_depth')
+    text_sections = panel.text_properties.style_sections.sections
+    shadow = text_sections['shadow']
+    font_form.insertRow(font_form.getWidgetPosition(shadow)[0]+1, depth_section)
+    text_sections['text_depth'] = depth_section
+    panel.sections['text_depth'] = depth_section
     from .caption_appearance_ui import CaptionAppearanceEditor
     panel.caption_appearance=panel.add_bound('caption_appearance','',CaptionAppearanceEditor(),section=False)
     panel.body.removeWidget(panel.caption_appearance)

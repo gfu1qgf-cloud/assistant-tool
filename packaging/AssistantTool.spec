@@ -2,13 +2,6 @@
 import sys
 import os
 from pathlib import Path
-from runpy import run_path
-
-# PyInstaller otherwise searches the developer desktop's PATH for DLLs. A
-# Poppler ICU with the same filename lacks the Windows ICU exports Qt needs.
-# Scope this change to this build process; never modify the user's system PATH.
-if os.name == 'nt':
-    run_path(str(Path(SPECPATH) / 'build_environment.py'))['isolate_windows_build_environment']()
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
@@ -20,7 +13,9 @@ sys.setrecursionlimit(max(sys.getrecursionlimit(), 5000))
 project_root = Path(SPECPATH).parent
 datas = []
 binaries = []
-hiddenimports = ["PyQt6.QtMultimedia", "PyQt6.QtMultimediaWidgets"]
+hiddenimports = ["PySide6.QtMultimedia", "PySide6.QtMultimediaWidgets", "PySide6.QtWebSockets"]
+local_media_probe = os.environ.get("ASSISTANTTOOL_LOCAL_MEDIA_SMOKE") == "1"
+runtime_hooks = [str(project_root / "packaging/local_media_smoke.py")] if local_media_probe else []
 
 # Offline first-frame face positioning uses the classifiers already in OpenCV.
 from importlib.util import find_spec
@@ -45,11 +40,23 @@ task_table_template = project_root / "任务登记表格.ods"
 if task_table_template.is_file():
     datas.append((str(task_table_template), "."))
 
+def collect_reviewed_data(directory, names):
+    """Package only reviewed paths, never local additions or redirected files."""
+    for name in names:
+        resource = directory / name
+        if not resource.is_file() or resource.resolve() != resource.absolute():
+            raise SystemExit("Missing or redirected release resource: " + name)
+        destination = resource.parent.relative_to(project_root).as_posix()
+        datas.append((str(resource), destination))
+
+
 waste_data = project_root / "app_plugins" / "builtin" / "waste_reminder" / "data"
-for data_file in waste_data.rglob("*"):
-    if data_file.is_file():
-        destination = data_file.parent.relative_to(project_root).as_posix()
-        datas.append((str(data_file), destination))
+collect_reviewed_data(waste_data, (
+    "category_details.json", "extraction_report_2026.json", "guidance_2026.json",
+    "schedule_2026.json", "weekday_templates.json",
+    "sources/comune_calendar_2026.jpg", "sources/comune_instructions_2026.jpg",
+    "sources/notice_black_bags_2026.pdf", "sources/valle_lomellina_2026.pdf",
+))
 
 # Prompt SKILL is runtime data, not developer documentation. Bundle only its
 # reviewed text resources; never collect private jobs/reference snapshots.
@@ -84,6 +91,16 @@ for resource in ("OpenSans[wdth,wght].ttf", "OpenSans-Italic[wdth,wght].ttf", "O
         raise SystemExit("Missing bundled Open Sans resource: " + resource)
     datas.append((str(data_file), data_file.parent.relative_to(project_root).as_posix()))
 
+# Title preset faces, with unchanged upstream font files and OFL notices.
+for family, filename in (("playball", "Playball-Regular.ttf"), ("cinzel", "Cinzel[wght].ttf"),
+                         ("lobster", "Lobster-Regular.ttf")):
+    font_dir = project_root / "app_plugins" / "builtin" / "batch_text_video" / "fonts" / family
+    for resource in (filename, "OFL.txt", "METADATA.pb", "SOURCE.txt"):
+        data_file = font_dir / resource
+        if not data_file.is_file():
+            raise SystemExit("Missing bundled title font resource: " + str(data_file))
+        datas.append((str(data_file), data_file.parent.relative_to(project_root).as_posix()))
+
 # Bundle the standard, pinned FFmpeg processes and their original notices.
 ffmpeg_runtime = project_root / "runtime" / "ffmpeg"
 required_ffmpeg_files = ("ffmpeg.exe", "ffprobe.exe", "ffplay.exe", "LICENSE", "README.txt", "BUILD_INFO.txt")
@@ -96,12 +113,11 @@ for runtime_name in required_ffmpeg_files:
 
 # Native DNxHR alpha decoder and complete source/licence provenance.
 dnx_runtime = project_root / "app_plugins" / "builtin" / "batch_text_video" / "native"
-for resource in ("dnx-alpha.exe", "LICENSE-APACHE.txt", "THIRD_PARTY_NOTICES.txt", "RUST-THIRD-PARTY.html", "BUILD_INFO.json"):
-    if not (dnx_runtime / resource).is_file():
-        raise SystemExit("Missing DNxHR alpha resource: " + resource)
-for resource in dnx_runtime.rglob("*"):
-    if resource.is_file() and resource.suffix in {".exe", ".txt", ".html", ".json", ".toml", ".lock", ".rs"}:
-        datas.append((str(resource), resource.parent.relative_to(project_root).as_posix()))
+collect_reviewed_data(dnx_runtime, (
+    "dnx-alpha.exe", "LICENSE-APACHE.txt", "THIRD_PARTY_NOTICES.txt",
+    "RUST-THIRD-PARTY.html", "BUILD_INFO.json", "Cargo.toml", "Cargo.lock",
+    "src/main.rs",
+))
 
 # Generate and collect the Windows UI Automation wrapper used by the external
 # Flow parameter guard. This avoids trying to create comtypes.gen files beside
@@ -140,12 +156,13 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
+    runtime_hooks=runtime_hooks,
     excludes=[
         "IPython",
         "PyQt5",
         "PyQt5_sip",
-        "PySide6",
+        "PyQt6",
+        "PyQt6_sip",
         "jupyter",
         "jupyter_client",
         "jupyter_core",
@@ -159,6 +176,15 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+
+# Qt's GUI hook discovers all platform input contexts. This app uses the
+# native Windows input context and does not use GPL-only Qt Virtual Keyboard.
+def is_virtual_keyboard(entry):
+    return "virtualkeyboard" in Path(entry[0]).name.casefold()
+
+
+a.binaries = [entry for entry in a.binaries if not is_virtual_keyboard(entry)]
+a.datas = [entry for entry in a.datas if not is_virtual_keyboard(entry)]
 
 pyz = PYZ(a.pure)
 
@@ -191,9 +217,6 @@ coll = COLLECT(
     name="AssistantTool",
 )
 
-# Chrome must load this editable/unpacked resource beside the EXE, not from
-# PyInstaller's internal Python directory. Build from pinned upstream inputs;
-# do not copy the developer's currently active extension or private settings.
-from runpy import run_path
-stage_flow_bridge = run_path(str(project_root / 'packaging/flow_bridge_resources.py'))['stage_flow_bridge']
-stage_flow_bridge(project_root, Path(DISTPATH) / 'AssistantTool')
+if local_media_probe:
+    (Path(DISTPATH) / 'AssistantTool' / 'LOCAL-TEST-ONLY.txt').write_text(
+        'Internal PySide6 migration verification build. Do not distribute.\n', encoding='utf-8')

@@ -2,6 +2,7 @@
 import logging
 import traceback
 from qt_compat import QtWidgets, QtCore, QtGui, pyqtSignal, QMessageBox, QHeaderView
+from PYUI.wrapped_hint import WrappedHint
 from model.QtThreadLifecycle import connect_thread_finished, thread_is_active
 from model.TaskSubmissionAudit import repair_submission_items, scan_task_submission_sheet
 
@@ -53,7 +54,7 @@ class TaskSubmissionAuditDialog(QtWidgets.QDialog):
         self.resize(1120, 680)
 
         layout = QtWidgets.QVBoxLayout(self)
-        self.summary_label = QtWidgets.QLabel(self)
+        self.summary_label = WrappedHint(self)
         self.summary_label.setWordWrap(True)
         layout.addWidget(self.summary_label)
 
@@ -87,7 +88,7 @@ class TaskSubmissionAuditDialog(QtWidgets.QDialog):
         self.tabs.addTab(self.wrong_date_tree, '历史补填日期有误（0）')
         layout.addWidget(self.tabs, 1)
 
-        hint = QtWidgets.QLabel(
+        hint = WrappedHint(
             '“一键补填/修正”处理当前任务类型下的未填写视频，并修正旧版自查功能'
             '曾错误写成同一天的完成日期；视频类型为空和重复登记不会自动修改。'
             '双击条目可打开对应网盘文件。',

@@ -85,7 +85,8 @@ def restart_layers(layers, key):
             layer['corners'] = dict(zip(layer['corners'], restart_layers(list(layer['corners'].values()), key)))
         elif layer.get('source') == 'pool':
             pool_id = layer.get('pool_id', '')
-            bound_key = 'pool:'+pool_id if pool_id else ('image_pool' if layer['kind'] in {'image', 'caption'} else 'copy_pool')
+            defaults = {'image': 'image_pool', 'caption': 'image_pool', 'audio_visualizer': 'music'}
+            bound_key = 'pool:'+pool_id if pool_id else defaults.get(layer['kind'], 'copy_pool')
             if bound_key == key:
                 layer['sequence_items'], layer['sequence_cursor'] = [], 0
     return result

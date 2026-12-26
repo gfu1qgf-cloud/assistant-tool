@@ -124,7 +124,7 @@ def definitions():
     return (NodeDefinition(INPUT_KIND, '文案视频输入',
         outputs=tuple(NodePort(key, title, dtype, capabilities=('seek', 'replay') if dtype == 'video' else ())
                       for key, title, dtype in INPUT_PORTS),
-        build=build_input, prepare=entry_prepare, category='批量文案视频/节点效果',
+        build=build_input, prepare=entry_prepare, category='批量文案视频/节点效果', lex_preview_safe=True,
         description='当前队列实际分配的背景、实际选用的人声／字幕、当前标题正文、最终画布与时长。字幕优先使用已验证的ELE动态逐词记录，否则对应SRT。不是空白视频或另一任务字幕。没有已有字幕时端口为空；不自动调用识别模型。'),
         NodeDefinition(OUTPUT_KIND, '返回视频操作',
             inputs=(NodePort('operations', '视频操作 · 按连线顺序', 'operations', multiple=True, required=False),),

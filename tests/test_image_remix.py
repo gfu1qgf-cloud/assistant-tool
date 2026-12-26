@@ -65,6 +65,50 @@ class RemixTests(unittest.TestCase):
     def tearDown(self): self.temp.cleanup()
     def create(self, **values): return self.store.create(spec(self.root, **values), 'fingerprint')
 
+    def test_create_many_rolls_back_all_rows_if_save_fails(self):
+        specs = [spec(self.root, prompt='山间小屋'), spec(self.root, prompt='海边日落')]
+        save = self.store._save_job
+
+        def fail_second(db, job):
+            if job['spec']['prompt'] == '海边日落':
+                raise OSError('disk full')
+            save(db, job)
+
+        with patch.object(self.store, '_save_job', side_effect=fail_second):
+            with self.assertRaisesRegex(OSError, 'disk full'):
+                self.store.create_many(specs, 'fingerprint')
+        self.assertEqual(self.store.all(), [])
+        self.assertEqual(list(self.root.glob('图片翻版_*')), [])
+
+    def test_create_many_worker_continues_when_one_row_fails(self):
+        specs = [spec(self.root, prompt='山间小屋'), spec(self.root, prompt='海边日落')]
+        jobs = self.store.create_many(specs, 'fingerprint')
+        client = FakeClient()
+        payload = {'action': 'create_many', 'root': str(self.store.root), 'ids': [job['id'] for job in jobs]}
+        with patch('app_plugins.builtin.image_remix.service.credential_config', return_value={}), \
+             patch('app_plugins.builtin.image_remix.service.read_provider_key', return_value='test-key'), \
+             patch('app_plugins.builtin.image_remix.service.BatchClient', side_effect=[OSError('offline'), client]):
+            result = run_operation(payload, Mock())
+        self.assertEqual(len(result['messages']), 1)
+        self.assertEqual(self.store.get(jobs[0]['id'])['network_failures'], 1)
+        self.assertEqual(self.store.get(jobs[1]['id'])['status'], 'running')
+        self.assertEqual(client.creates[0][1]['remix_job'], jobs[1]['id'])
+
+    def test_batch_draft_is_cleared_in_same_transaction_as_jobs(self):
+        original = {'prompt': '单条独立', 'batch_rows': [{'prompt': '测试批量'}]}
+        self.store.draft(original)
+        cleared = {**original, 'batch_rows': []}
+        specs = [spec(self.root, prompt='测试批量')]
+        with patch.object(self.store, '_save_draft', side_effect=OSError('disk full')):
+            with self.assertRaisesRegex(OSError, 'disk full'):
+                self.store.create_many(specs, 'fingerprint', draft_after=cleared)
+        self.assertEqual(self.store.draft(), original)
+        self.assertEqual(self.store.all(), [])
+        self.assertFalse(list(self.root.glob('图片翻版_*')))
+        self.store.create_many(specs, 'fingerprint', draft_after=cleared)
+        self.assertEqual(self.store.draft(), cleared)
+        self.assertEqual(len(self.store.all()), 1)
+
     def submitted(self, **values):
         job = self.create(**values); self.service.advance(job); return job
 
@@ -102,7 +146,7 @@ class RemixTests(unittest.TestCase):
         self.assertEqual(a, b); self.assertEqual(len(self.store.all()), 1)
 
     def test_enqueue_is_durable_without_decoding_on_gui_thread(self):
-        with patch('app_plugins.builtin.image_remix.store.normalize_image', side_effect=AssertionError('GUI decode')):
+        with patch('app_plugins.builtin.image_remix.reference_inputs.normalize_image', side_effect=AssertionError('GUI decode')):
             job = self.store.create(spec(self.root, references=['not-yet-read.png']), 'identity', defer_snapshot=True)
         self.assertTrue(self.store.get(job['id'])['snapshot_pending'])
         self.assertEqual(job['items'][0]['prompt'], '')
@@ -408,23 +452,295 @@ class UIPluginTests(unittest.TestCase):
         jobs = Store(self.root / 'private').all()
         self.assertEqual(len(jobs), 1); self.assertEqual(jobs[0]['status'], 'planning')
 
-    def test_settings_share_host_key_pool_and_preserve_other_providers(self):
-        from app_plugins.builtin.image_remix.settings import RemixSettingsPage
-        config = {KEYS_CONFIG_KEY: {'openai': 'dpapi:old', 'groq': 'dpapi:other'}}
-        context = SimpleNamespace(load_config=lambda: deepcopy(config))
-        page = RemixSettingsPage(context, self.parent)
-        page.editor.dirty = True
-        page.editor.value = lambda: 'dpapi:new'
-        page.update_config(config)
-        self.assertEqual(config[KEYS_CONFIG_KEY], {'openai': 'dpapi:new', 'groq': 'dpapi:other'})
+    def test_prompt_table_validates_all_rows_before_one_paid_confirmation(self):
+        from qt_compat import QtWidgets
+        from app_plugins.builtin.image_remix.ui import RemixDialog
+        dialog = RemixDialog(self.plugin, self.parent)
+        self.plugin.dialog = dialog
+        dialog.inputs.setCurrentIndex(1)
+        dialog.output.setText(str(self.root))
+        dialog.count.setValue(2)
+        dialog.prompt.setPlainText('保留的单条提示词')
+        clipboard = QtWidgets.QApplication.clipboard()
+        clipboard.setText('"山间小屋\n清晨"\t3\r\n海边日落\t\r\n')
+        dialog.paste_prompt_rows()
+        self.assertEqual(dialog.selected_prompt_rows(), [0, 1])
+        dialog.prompt_table.setItem(2, 1, QtWidgets.QTableWidgetItem('1'))
+        with patch.object(QtWidgets.QMessageBox, 'question') as question:
+            dialog.generate_clicked()
+            question.assert_not_called()
+        self.assertIn('第 3 行', dialog.status.text())
+        dialog.prompt_table.takeItem(2, 1)
 
-    def test_settings_conflict_does_not_overwrite_other_window(self):
+        self.context.submit_background_task.side_effect = RuntimeError('queue stopped')
+        with patch('app_plugins.builtin.image_remix.plugin.credential_identity', return_value='identity'), \
+             patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.StandardButton.Yes) as question:
+            dialog.generate_clicked()
+            question.assert_called_once()
+            self.assertIn('提交 2 条提示词，共生成 5 张', question.call_args.args[2])
+
+        jobs = sorted(Store(self.root / 'private').all(), key=lambda job: job['created'])
+        self.assertEqual([(job['spec']['prompt'], len(job['items'])) for job in jobs], [('山间小屋\n清晨', 3), ('海边日落', 2)])
+        payload = self.context.submit_background_task.call_args.kwargs['payload']
+        self.context.submit_background_task.assert_called_once()
+        self.assertEqual(payload['ids'], [job['id'] for job in jobs])
+        self.assertEqual(payload['action'], 'create_many')
+        self.assertIn('已保存 2 条待处理任务', dialog.status.text())
+        self.assertEqual(dialog.prompt_row(0), ('', ''))
+        self.assertEqual(dialog.prompt.toPlainText(), '保留的单条提示词')
+        draft = Store(self.root / 'private').draft()
+        self.assertEqual(draft['batch_rows'], [])
+        self.assertEqual(draft['prompt'], '保留的单条提示词')
+
+    def test_batch_draft_restores_rows_references_and_tab_after_close(self):
+        from qt_compat import QtWidgets, QtTest
+        from app_plugins.builtin.image_remix.ui import RemixDialog
+        dialog = RemixDialog(self.plugin, self.parent)
+        dialog.inputs.setCurrentIndex(1)
+        dialog.prompt.setPlainText('独立的单条提示词')
+        dialog.prompt_table.setItem(0, 0, QtWidgets.QTableWidgetItem('  行一\n保留原样  '))
+        dialog.prompt_table.setItem(1, 1, QtWidgets.QTableWidgetItem('未写完的数量'))
+        dialog.prompt_table.setItem(2, 0, QtWidgets.QTableWidgetItem('只用文字'))
+        # A moved reference remains explicit. It must not silently switch
+        # to the shared image or to generating without a reference.
+        reference = str(self.root / 'moved.png')
+        dialog.add_reference(reference)
+        dialog.set_row_references(dialog.prompt_table.item(1, 2), dialog.prompt_table.cellWidget(1, 2), [reference])
+        dialog.set_row_references(dialog.prompt_table.item(2, 2), dialog.prompt_table.cellWidget(2, 2), [])
+        QtTest.QTest.qWait(450)
+        original_rows = dialog.batch_draft_rows()
+        stored = Store(self.root / 'private').draft()
+        self.assertEqual(stored['batch_rows'], original_rows)
+        dialog.close()
+        reopened = RemixDialog(self.plugin, self.parent)
+        self.assertEqual(reopened.inputs.currentIndex(), 1)
+        self.assertEqual(reopened.batch_draft_rows(), original_rows)
+        self.assertEqual([reopened.row_references(i) for i in range(3)], [None, [reference], []])
+        self.assertEqual(reopened.spec()['references'], [reference])
+        self.assertEqual(reopened.prompt.toPlainText(), '独立的单条提示词')
+
+    def test_close_commits_current_inline_batch_edit(self):
+        from qt_compat import QtWidgets
+        from app_plugins.builtin.image_remix.ui import RemixDialog
+        dialog = RemixDialog(self.plugin, self.parent)
+        dialog.inputs.setCurrentIndex(1)
+        item = QtWidgets.QTableWidgetItem('旧文案')
+        dialog.prompt_table.setItem(0, 0, item)
+        dialog.show()
+        self.app.processEvents()
+        dialog.prompt_table.setCurrentItem(item)
+        dialog.prompt_table.editItem(item)
+        self.app.processEvents()
+        editor = self.app.focusWidget()
+        self.assertIsInstance(editor, QtWidgets.QLineEdit)
+        editor.setText('正在编辑，还没按回车')
+        dialog.close()
+        self.assertEqual(Store(self.root / 'private').draft()['batch_rows'][0]['prompt'],
+                         '正在编辑，还没按回车')
+
+    def test_missing_key_does_not_offer_confirmation_and_preserves_batch_draft(self):
+        from qt_compat import QtWidgets
+        from app_plugins.builtin.image_remix.ui import RemixDialog
+        dialog = RemixDialog(self.plugin, self.parent)
+        dialog.inputs.setCurrentIndex(1)
+        dialog.output.setText(str(self.root))
+        dialog.prompt_table.setItem(0, 0, QtWidgets.QTableWidgetItem('缺少 Key，保留输入'))
+        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}), patch.object(QtWidgets.QMessageBox, 'question') as question:
+            dialog.generate_clicked()
+        question.assert_not_called()
+        self.context.submit_background_task.assert_not_called()
+        store = Store(self.root / 'private')
+        self.assertEqual(store.all(), [])
+        self.assertEqual(store.draft()['batch_rows'][0]['prompt'], '缺少 Key，保留输入')
+        self.assertIn('未提交', dialog.status.text())
+
+    def test_confirmed_batch_queues_while_busy_and_starts_after_current_worker(self):
+        from qt_compat import QtWidgets
+        from app_plugins.builtin.image_remix.ui import RemixDialog
+        dialog = RemixDialog(self.plugin, self.parent)
+        self.plugin.dialog = dialog
+        handle = object()
+        self.plugin.handle = handle
+        dialog.refresh([], '', True)
+        self.assertTrue(dialog.generate.isEnabled())
+        dialog.inputs.setCurrentIndex(1)
+        dialog.output.setText(str(self.root))
+        dialog.prompt_table.setItem(0, 0, QtWidgets.QTableWidgetItem('下一批'))
+        with (patch.object(self.plugin, 'submission_credential', return_value='synthetic'),
+              patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.StandardButton.Yes)):
+            dialog.generate_clicked()
+        self.context.submit_background_task.assert_not_called()
+        self.assertIn('自动提交', dialog.status.text())
+        store = Store(self.root / 'private')
+        job = store.all()[0]
+        self.assertEqual(job['spec']['prompt'], '下一批')
+        self.assertEqual(store.draft()['batch_rows'], [])
+        self.plugin.completed({'jobs': []})  # A snapshot collected before the new job was saved.
+        self.assertEqual(self.plugin.jobs[0]['id'], job['id'])
+        from qt_compat import QtCore
+        with patch.object(QtCore.QTimer, 'singleShot', side_effect=lambda _ms, callback: callback()), \
+             patch.object(self.plugin, 'launch', return_value=True) as launch:
+            self.plugin.finished(handle)
+        launch.assert_called_once_with('create_many', ids=[job['id']])
+        self.assertEqual(self.plugin.queued_ids, [])
+
+    def test_prompt_table_submits_independent_reference_choices(self):
+        from qt_compat import QtWidgets
+        from app_plugins.builtin.image_remix.ui import RemixDialog
+        dialog = RemixDialog(self.plugin, self.parent)
+        self.plugin.dialog = dialog
+        dialog.inputs.setCurrentIndex(1)
+        dialog.output.setText(str(self.root))
+
+        images = []
+        for color in ('red', 'green', 'blue'):
+            path = self.root / (color + '.png')
+            Image.new('RGB', (32, 48), color).save(path)
+            images.append(str(path))
+        dialog.add_reference(images[0])
+        for row, prompt in enumerate(('共用参考图', '专属参考图', '纯文字')):
+            dialog.prompt_table.setItem(row, 0, QtWidgets.QTableWidgetItem(prompt))
+
+        actions = [Mock() for _ in range(4)]
+        menu = Mock()
+        menu.addAction.side_effect = actions
+        menu.exec.return_value = actions[0]
+        button = dialog.prompt_table.cellWidget(1, 2)
+        with patch.object(QtWidgets, 'QMenu', return_value=menu), \
+             patch.object(QtWidgets.QFileDialog, 'getOpenFileNames', return_value=(images[1:], '')):
+            button.click()
+        self.assertIn('本行 2 张', button.text())
+        menu.addAction.side_effect = actions
+        menu.exec.return_value = actions[3]
+        with patch.object(QtWidgets, 'QMenu', return_value=menu):
+            dialog.prompt_table.cellWidget(2, 2).click()
+        self.assertEqual(dialog.row_references(2), [])
+
+        item = dialog.prompt_table.item(1, 2)
+        dialog.set_row_references(item, button, [str(self.root / 'missing.png')])
+        with self.assertRaisesRegex(ValueError, '第 2 行.*missing.png'):
+            dialog.batch_specs()
+        dialog.set_row_references(item, button, images[1:])
+
+        self.context.submit_background_task.side_effect = RuntimeError('queue stopped')
+        with patch('app_plugins.builtin.image_remix.plugin.credential_identity', return_value='identity'), \
+             patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.StandardButton.Yes) as question:
+            dialog.generate_clicked()
+        self.assertIn('2/3 条任务使用参考图', question.call_args.args[2])
+        store = Store(self.root / 'private')
+        jobs = {job['spec']['prompt']: job for job in store.all()}
+        for prompt, references in zip(('共用参考图', '专属参考图', '纯文字'), (images[:1], images[1:], [])):
+            self.assertEqual(jobs[prompt]['spec']['references'], references)
+            store.prepare_snapshot(jobs[prompt])
+            self.assertEqual(len(jobs[prompt]['references']), len(references))
+        self.assertIsNone(dialog.row_references(1))
+        self.assertEqual(dialog.spec()['references'], images[:1])
+
+    def test_bulk_reference_modes_only_change_selected_prompt_rows(self):
+        from qt_compat import QtCore, QtWidgets
+        from app_plugins.builtin.image_remix.ui import RemixDialog
+        dialog = RemixDialog(self.plugin, self.parent)
+        table = dialog.prompt_table
+        dialog.inputs.setCurrentIndex(1)
+        dialog.output.setText(str(self.root))
+        table.clearSelection()
+        self.assertFalse(dialog.bulk_reference_button.isEnabled())
+        shared, private = [str(self.root / f'{name}.png') for name in ('shared', 'private')]
+        for path in (shared, private):
+            Image.new('RGB', (8, 8), 'blue').save(path)
+        dialog.add_reference(shared)
+        for row, prompt in enumerate(('第一条', '未选中', '第三条')):
+            table.setItem(row, 0, QtWidgets.QTableWidgetItem(prompt))
+        dialog.append_prompt_row()
+        for row in (1, 2):
+            dialog.set_row_references(table.item(row, 2), table.cellWidget(row, 2), [private])
+        for row, column in ((0, 0), (2, 1), (2, 2), (3, 0)):
+            table.selectionModel().select(table.model().index(row, column),
+                                          QtCore.QItemSelectionModel.SelectionFlag.Select)
+        self.assertTrue(dialog.bulk_reference_button.isEnabled())
+        self.assertEqual(dialog.selected_prompt_rows(), [0, 2])
+        dialog.bulk_reference_actions['none'].trigger()
+        self.assertEqual([dialog.row_references(row) for row in range(4)], [[], [private], [], None])
+        self.assertIn('已设置 2 行', dialog.status.text())
+        self.assertEqual([spec['references'] for spec in dialog.batch_specs()], [[], [private], []])
+        dialog.bulk_reference_actions['shared'].trigger()
+        self.assertEqual([spec['references'] for spec in dialog.batch_specs()], [[shared], [private], [shared]])
+        self.assertEqual(dialog.spec()['references'], [shared])
+        self.assertEqual(dialog.prompt_row(0), ('第一条', ''))
+        self.context.submit_background_task.assert_not_called()
+
+    def test_bulk_choose_same_images_once_and_keep_state_on_cancel_or_over_limit(self):
+        from qt_compat import QtWidgets
+        from app_plugins.builtin.image_remix.ui import RemixDialog
+        dialog = RemixDialog(self.plugin, self.parent)
+        table = dialog.prompt_table
+        for row in (0, 1):
+            table.setItem(row, 0, QtWidgets.QTableWidgetItem(f'提示词 {row}'))
+        table.selectAll()
+        dialog.bulk_reference_actions['shared'].trigger()
+        self.assertIn('未添加共用图', dialog.status.text())
+        paths = [str(self.root / f'{row}.png') for row in range(5)]
+        with patch.object(QtWidgets.QFileDialog, 'getOpenFileNames', return_value=(paths[:2], '')) as picker:
+            dialog.bulk_reference_actions['choose'].trigger()
+            picker.assert_called_once()
+        self.assertEqual([dialog.row_references(row) for row in range(3)], [paths[:2], paths[:2], None])
+        for rejected in ([], paths):
+            with patch.object(QtWidgets.QFileDialog, 'getOpenFileNames', return_value=(rejected, '')):
+                dialog.bulk_reference_actions['choose'].trigger()
+            self.assertEqual([dialog.row_references(row) for row in range(3)], [paths[:2], paths[:2], None])
+        self.context.submit_background_task.assert_not_called()
+
+    def test_portrait_preview_fits_without_displacing_batch_table_on_resize(self):
+        from qt_compat import QtCore
+        from app_plugins.builtin.image_remix.ui import RemixDialog
+        dialog = RemixDialog(self.plugin, self.parent)
+        dialog.inputs.setCurrentIndex(1)
+        path = self.root / ('a' * 64 + '.png')
+        portrait = Image.new('RGB', (900, 1600), 'red')
+        portrait.paste('blue', (0, 800, 900, 1600))
+        portrait.save(path)
+        dialog.add_reference(str(path))
+        dialog.show()
+        self.app.processEvents()
+        preview_size = dialog.image.size()
+        initial_height = dialog.prompt_table.height()
+        dialog.preview(path)
+        self.app.processEvents()
+        self.assertEqual(dialog.image.size(), preview_size)
+
+        for width, height in ((1440, 1000), (1130, 800)):
+            dialog.resize(width, height)
+            self.app.processEvents()
+            self.assertEqual((dialog.width(), dialog.height()), (width, height))
+            page = dialog.inputs.currentWidget()
+            self.assertLess(dialog.prompt_table.mapTo(page, QtCore.QPoint()).y(), 85)
+            if height == 1000:
+                self.assertGreater(dialog.prompt_table.height(), initial_height + 50)
+            contents = dialog.image.contentsRect()
+            pixmap = dialog.image.grab()
+            pixels = pixmap.toImage()
+            fit_height = min(contents.height(), contents.width() * 1600 // 900)
+            x = round(contents.center().x() * pixmap.devicePixelRatio())
+            y_top = round((contents.center().y() - fit_height // 2 + 3) * pixmap.devicePixelRatio())
+            y_bottom = round((contents.center().y() + fit_height // 2 - 3) * pixmap.devicePixelRatio())
+            self.assertEqual(pixels.pixelColor(x, y_top).name(), '#ff0000')
+            self.assertEqual(pixels.pixelColor(x, y_bottom).name(), '#0000ff')
+        dialog.close()
+
+    def test_settings_only_link_to_host_openai_manager(self):
         from app_plugins.builtin.image_remix.settings import RemixSettingsPage
-        page = RemixSettingsPage(self.context, self.parent)
-        page.editor.dirty = True; page.editor.value = lambda: 'dpapi:new'
-        config = {KEYS_CONFIG_KEY: {'openai': 'dpapi:changed'}}
-        with self.assertRaises(ValueError): page.update_config(config)
-        self.assertEqual(config[KEYS_CONFIG_KEY]['openai'], 'dpapi:changed')
+        context = SimpleNamespace(open_ai_service_keys=Mock())
+        page = RemixSettingsPage(context, self.parent)
+        page.manage_button.click()
+        context.open_ai_service_keys.assert_called_once_with('openai', parent=page.widget)
+        self.assertFalse(hasattr(page, 'update_config'))
+
+    def test_remix_reads_credential_from_host(self):
+        self.context.request_ai_provider_config = Mock(return_value={KEYS_CONFIG_KEY: {'openai': 'dpapi:old'}})
+        with patch('app_plugins.builtin.image_remix.plugin.credential_identity', return_value='synthetic-id') as identify:
+            self.assertEqual(self.plugin.submission_credential(), 'synthetic-id')
+        self.context.request_ai_provider_config.assert_called_once_with('openai')
+        identify.assert_called_once_with({KEYS_CONFIG_KEY: {'openai': 'dpapi:old'}})
 
     def test_new_package_uses_managed_file_io(self):
         from model.PluginStorageBoundary import direct_io_calls
@@ -460,6 +776,33 @@ class UIPluginTests(unittest.TestCase):
         self.plugin.handle.requestInterruption.assert_not_called()
         self.assertEqual(Store(self.root / 'private').draft()['prompt'], '保留这个草稿')
         self.plugin.handle = None
+
+    def test_settings_restore_locally_and_autosave_before_dialog_closes(self):
+        from qt_compat import QtTest
+        from app_plugins.builtin.image_remix.ui import RemixDialog
+        store = Store(self.root / 'private')
+        store.create(spec(self.root, mode='batch', count=9, innovation=67), 'identity')
+        dialog = RemixDialog(self.plugin, self.parent)
+        self.assertEqual(dialog.output.text(), str(self.root))
+        self.assertEqual(dialog.mode.currentData(), 'batch')
+        self.assertEqual(dialog.count.value(), 9)
+        self.assertEqual(dialog.prompt.toPlainText(), '')
+
+        directory = self.root / 'pictures'; directory.mkdir()
+        dialog.inputs.setCurrentIndex(1)
+        dialog.output.setText(str(directory))
+        dialog.count.setValue(5)
+        dialog.mode.setCurrentIndex(0)
+        dialog.quality.setCurrentIndex(2)
+        dialog.innovation.setValue(42)
+        dialog.model.setCurrentText('gpt-image-custom')
+        dialog.prompt_skill.setCurrentIndex(0)
+        dialog.auto_safety_repair.setChecked(False)
+        QtTest.QTest.qWait(450)
+        self.assertEqual(store.draft()['output'], str(directory))
+        reopened = RemixDialog(self.plugin, self.parent)
+        for field in ('output', 'mode', 'count', 'quality', 'innovation', 'model', 'prompt_skill', 'auto_safety_repair'):
+            self.assertEqual(reopened.spec()[field], dialog.spec()[field])
 
     def test_manual_check_includes_attention_jobs(self):
         with patch.object(self.plugin, 'launch') as launch:
