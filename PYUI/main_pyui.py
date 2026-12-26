@@ -1400,14 +1400,11 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
     def applyReloadedTaskRows(self, result, targets):
         by_exact = {}
         by_type_id = {}
-        by_source_row = {}
         for idx, task in enumerate(result.tasks):
             lang = result.languages[idx] if idx < len(result.languages) else 'unknown'
             pair = (task, lang)
             by_exact[(task.task_type, task.task_id, task.source_row)] = pair
             by_type_id.setdefault((task.task_type, task.task_id), []).append(pair)
-            if task.source_row is not None:
-                by_source_row.setdefault(task.source_row, pair)
 
         updated_rows = []
         updated_tasks = []
@@ -1428,8 +1425,6 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
                                 candidates,
                                 key=lambda pair: abs((pair[0].source_row or 0) - old_source_row),
                             )
-                if matched is None and old_source_row is not None:
-                    matched = by_source_row.get(old_source_row)
                 if matched is None:
                     missing_count += 1
                     continue

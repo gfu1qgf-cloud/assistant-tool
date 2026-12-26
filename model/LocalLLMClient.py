@@ -358,17 +358,22 @@ class LocalLLMManager:
         self._active_label = ""
         self._proc = None
         self._proc_port = 0
+        self._proc_ready = False
         self._llama_obj = None
         self._hf_tokenizer = None
         self._hf_model = None
 
     def loaded_label(self):
         with self._lock:
-            if self._active_kind == "llama_server" and self._proc is not None and self._proc.poll() is not None:
-                self._clear_locked()
+            if self._active_kind == "llama_server":
+                if self._proc is not None and self._proc.poll() is not None:
+                    self._clear_locked()
+                elif not self._proc_ready:
+                    return ""
             return self._active_label
 
     def _clear_locked(self):
+        self._proc_ready = False
         if self._proc is not None:
             proc = self._proc
             self._proc = None
@@ -443,7 +448,13 @@ class LocalLLMManager:
     def _ensure_llama_server(self, binary, model_path, mmproj, settings, context):
         key = ("llama_server", binary, model_path, mmproj, settings["ctx_size"], settings["gpu_layers"], settings["threads"])
         with self._lock:
-            if self._active_kind == "llama_server" and self._active_key == key and self._proc is not None and self._proc.poll() is None:
+            if (
+                self._active_kind == "llama_server"
+                and self._active_key == key
+                and self._proc is not None
+                and self._proc.poll() is None
+                and self._proc_ready
+            ):
                 return self._proc_port
             self._clear_locked()
             port = _find_free_port()
@@ -470,35 +481,39 @@ class LocalLLMManager:
             proc = subprocess.Popen(cmd, **kwargs)
             self._proc = proc
             self._proc_port = port
+            self._proc_ready = False
             self._active_kind = "llama_server"
             self._active_key = key
             self._active_label = Path(model_path).name
 
         health_url = _loopback_endpoint(port, "/health")
         deadline = time.monotonic() + 180.0
-        while time.monotonic() < deadline:
-            context.check_canceled()
-            if proc.poll() is not None:
-                err = ""
+        try:
+            while time.monotonic() < deadline:
+                context.check_canceled()
+                if proc.poll() is not None:
+                    err = ""
+                    try:
+                        err = (proc.stderr.read() or b"").decode("utf-8", errors="ignore").strip()[-500:]
+                    except Exception:
+                        pass
+                    raise RuntimeError("llama-server 启动失败（可能是显存/内存不足或版本不支持该模型架构）。" + (f"\n{err}" if err else ""))
                 try:
-                    err = (proc.stderr.read() or b"").decode("utf-8", errors="ignore").strip()[-500:]
-                except Exception:
+                    r = requests.get(health_url, timeout=(1.0, 2.0), allow_redirects=False)
+                    if r.status_code == 200:
+                        with self._lock:
+                            if self._proc is proc:
+                                self._proc_ready = True
+                        return port
+                except requests.RequestException:
                     pass
-                with self._lock:
-                    if self._proc is proc:
-                        self._clear_locked()
-                raise RuntimeError("llama-server 启动失败（可能是显存/内存不足或版本不支持该模型架构）。" + (f"\n{err}" if err else ""))
-            try:
-                r = requests.get(health_url, timeout=(1.0, 2.0), allow_redirects=False)
-                if r.status_code == 200:
-                    return port
-            except requests.RequestException:
-                pass
-            time.sleep(0.35)
-        with self._lock:
-            if self._proc is proc:
-                self._clear_locked()
-        raise RuntimeError("本地模型加载超时（超过 180 秒），请检查模型体积与显存/内存占用。")
+                time.sleep(0.35)
+            raise RuntimeError("本地模型加载超时（超过 180 秒），请检查模型体积与显存/内存占用。")
+        except BaseException:
+            with self._lock:
+                if self._proc is proc:
+                    self._clear_locked()
+            raise
 
     def _chat_via_http(self, base_url, remote_model, messages, options, context, on_delta):
         streaming = bool(options.get("stream", False))

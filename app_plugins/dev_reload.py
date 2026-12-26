@@ -355,16 +355,20 @@ def _node_updates(live, staged, plugin_id, spec):
     return updates
 
 
-def _retire(old):
-    # The normal application shutdown may cancel workers. A plugin that has
-    # a dedicated reload hook must never go through that shutdown path.
+def _stop_for_switch(old):
+    # Phase 1: stop workers/timers without scheduling Qt C++ destruction yet,
+    # so rollback can still restore `old` if `new.start()` fails.
     stopper = getattr(old, "stop_for_reload", None)
     if callable(stopper):
         return stopper()
     stop = getattr(old, "stop", None)
-    result = stop() if callable(stop) else None
-    if result is False:
-        return False
+    return stop() if callable(stop) else None
+
+
+def _finalize_retired(old):
+    # Phase 2: destroy retired Qt widgets/QObjects only after the new plugin is live.
+    if callable(getattr(old, "stop_for_reload", None)):
+        return
     try:
         items = list(vars(old).items())
     except TypeError:
@@ -385,7 +389,6 @@ def _retire(old):
             old.deleteLater()
         except Exception:
             pass
-    return result
 
 
 def _replace_google_authorizations(live_registry, staged_registry, plugin_id):
@@ -463,29 +466,35 @@ def reload_plugin(host, plugin_id):
             for action in (host._main_actions.get(key), host._tool_actions.get(key)):
                 if action is not None:
                     actions.append((action, command, action.text(), action.toolTip()))
-        old_retired = False
+        old_stopped = False
         try:
             for action, command, _, _ in actions:
                 action.setText(command.title)
                 action.setToolTip(command.tooltip)
-            if _retire(old) is False:
+            if _stop_for_switch(old) is False:
                 raise RuntimeError("旧版本未能安全停止，未切换插件。")
-            old_retired = True
+            old_stopped = True
             context._host = host
             if spec.generic and getattr(new, "start", None) is not None and new.start() is False:
                 raise RuntimeError("新版本拒绝启动。")
-        except (Exception, SystemExit):
+        except (Exception, SystemExit) as switch_error:
             context._host = staged
             for action, _, text, tip in actions:
                 action.setText(text)
                 action.setToolTip(tip)
-            if old_retired:
+            if old_stopped:
                 old_start = getattr(old, "start", None)
+                restored = True
                 if callable(old_start):
                     try:
-                        old_start()
+                        if old_start() is False:
+                            restored = False
                     except Exception:
-                        pass
+                        restored = False
+                if not restored:
+                    host._started.discard(plugin_id)
+                    host._start_errors[plugin_id] = "热重载失败且旧版本未能恢复，请重启主程序。"
+                    raise RuntimeError(f"新版本启动失败（{switch_error}），且旧版本未能恢复，请重启主程序。") from switch_error
             raise
         host._commands.update(staged._commands)
         if spec.generic:
@@ -507,6 +516,7 @@ def reload_plugin(host, plugin_id):
         prior = generations.get(plugin_id)
         generations[plugin_id] = generation
         installed = True
+        _finalize_retired(old)
         if prior is not None:
             prior.release()
         return new
@@ -515,8 +525,9 @@ def reload_plugin(host, plugin_id):
     finally:
         if not installed and generation is not None:
             try:
-                if new is not None and callable(getattr(new, "stop", None)):
-                    _retire(new)
+                if new is not None:
+                    _stop_for_switch(new)
+                    _finalize_retired(new)
             except (Exception, SystemExit):
                 pass  # Candidate never received the live host.
             finally:
