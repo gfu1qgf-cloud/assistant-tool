@@ -215,12 +215,52 @@ class BackgroundTasksTests(unittest.TestCase):
             def runner(*_args): raise ValueError('api_key="secret-value"')
             handle = self.submit(runner)
             self.wait_until(lambda: not self.manager.is_busy())
+            self.wait_until(
+                lambda: self.manager._history_path.is_file() and not self.manager.has_pending_history_write()
+            )
             text = self.manager._history_path.read_text(encoding="utf-8")
             rows = json.loads(text)
             self.assertNotIn("secret-value", text)
             self.assertIn("[REDACTED]", rows[0]["error"])
             self.assertIn("[REDACTED]", self.manager.get(handle.task_id)["traceback"])
             self.manager._history_path = None
+
+    def test_queued_async_snapshot_never_overwrites_subsequent_clear(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            db_path = Path(temporary) / "history.db"
+            manager = BackgroundTaskManager(history_path=db_path)
+            handle = manager.submit(owner="demo", title="to clear", runner=lambda *_args: None)
+            self.wait_until(lambda: not manager.is_busy())
+            self.wait_until(lambda: not manager.has_pending_history_write())
+
+            first_write_entered = threading.Event()
+            release_first_write = threading.Event()
+            original_write = manager._write_history_snapshot
+            calls = []
+
+            def controlled_write(safe_rows):
+                calls.append([row["id"] for row in safe_rows])
+                if len(calls) == 1:
+                    first_write_entered.set()
+                    release_first_write.wait(timeout=3.0)
+                return original_write(safe_rows)
+
+            manager._write_history_snapshot = controlled_write
+            manager._flush_history_async()
+            self.assertTrue(first_write_entered.wait(timeout=2.0))
+
+            # Release the in-flight older write shortly after remove_many() enqueues the clear.
+            threading.Timer(0.05, release_first_write.set).start()
+            removed = manager.remove_many([handle.task_id])
+            self.assertEqual(removed, 1)
+            self.wait_until(lambda: not manager.has_pending_history_write())
+
+            reloaded = BackgroundTaskManager(history_path=db_path)
+            self.assertEqual(reloaded.records(), [])
+            reloaded.shutdown()
+            manager.shutdown()
+            reloaded.deleteLater()
+            manager.deleteLater()
 
     def test_corrupt_history_is_preserved_before_replacement(self):
         with tempfile.TemporaryDirectory() as temporary:

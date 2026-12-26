@@ -303,7 +303,9 @@ class BackgroundTaskManager(QtCore.QObject):
         self.work_root = Path(self._temporary.name)
         self._persist_lock = threading.Lock()
         self._persist_write_lock = threading.Lock()
-        self._pending_persist_rows = None
+        self._persist_generation = 0
+        self._pending_persist = None
+        self._persist_waiters = []
         self._persist_thread = None
         self._persist_timer = QtCore.QTimer(self)
         self._persist_timer.setSingleShot(True)
@@ -913,6 +915,8 @@ class BackgroundTaskManager(QtCore.QObject):
                 except Exception:
                     logging.getLogger("assistant_tool").exception("后台任务 SQLite 历史保存失败")
                     return False
+            if not self._history_path:
+                return True
             temporary = self._history_path.with_name(self._history_path.name + ".tmp")
             try:
                 data_directory(self._history_path.parent).ensure(parents=True, exist_ok=True)
@@ -923,35 +927,76 @@ class BackgroundTaskManager(QtCore.QObject):
                 logging.getLogger("assistant_tool").exception("后台任务历史保存失败")
                 return False
 
-    def _drain_persist_queue(self):
-        while True:
-            with self._persist_lock:
-                rows = self._pending_persist_rows
-                self._pending_persist_rows = None
-                if rows is None:
-                    self._persist_thread = None
-                    return
-            self._write_history_snapshot(rows)
-
-    @QtCore.pyqtSlot()
-    def _flush_history_async(self):
-        if not self._history_path:
-            return
-        safe_rows = self._snapshot_safe_rows()
+    def has_pending_history_write(self):
         with self._persist_lock:
-            self._pending_persist_rows = safe_rows
+            return (
+                self._pending_persist is not None
+                or (self._persist_thread is not None and self._persist_thread.is_alive())
+            )
+
+    def _drain_persist_queue(self):
+        try:
+            while True:
+                with self._persist_lock:
+                    item = self._pending_persist
+                    self._pending_persist = None
+                    if item is None:
+                        self._persist_thread = None
+                        return
+                    gen, rows = item
+                    if gen < self._persist_generation:
+                        continue
+                ok = self._write_history_snapshot(rows)
+                with self._persist_lock:
+                    remaining = []
+                    for target_gen, event, outcome in self._persist_waiters:
+                        if gen >= target_gen:
+                            outcome[0] = ok
+                            event.set()
+                        else:
+                            remaining.append((target_gen, event, outcome))
+                    self._persist_waiters = remaining
+        except Exception:
+            logging.getLogger("assistant_tool").exception("后台任务历史写入队列异常退出")
+            with self._persist_lock:
+                self._persist_thread = None
+                for _target_gen, event, outcome in self._persist_waiters:
+                    outcome[0] = False
+                    event.set()
+                self._persist_waiters = []
+
+    def _enqueue_history_snapshot(self, safe_rows, *, wait=False):
+        done = threading.Event() if wait else None
+        outcome = [False] if wait else None
+        with self._persist_lock:
+            self._persist_generation += 1
+            gen = self._persist_generation
+            self._pending_persist = (gen, safe_rows)
+            if wait:
+                self._persist_waiters.append((gen, done, outcome))
             if self._persist_thread is None or not self._persist_thread.is_alive():
                 self._persist_thread = threading.Thread(target=self._drain_persist_queue, daemon=True)
                 self._persist_thread.start()
+        if wait:
+            done.wait()
+            return outcome[0]
+        return True
+
+    @QtCore.pyqtSlot()
+    def _flush_history_async(self):
+        if not self._history_path and self._sqlite_store is None:
+            return
+        safe_rows = self._snapshot_safe_rows()
+        self._enqueue_history_snapshot(safe_rows, wait=False)
 
     @QtCore.pyqtSlot()
     def flush_history(self):
-        if not self._history_path:
+        if not self._history_path and self._sqlite_store is None:
             return True
+        if QtCore.QThread.currentThread() == self.thread():
+            self._persist_timer.stop()
         safe_rows = self._snapshot_safe_rows()
-        with self._persist_lock:
-            self._pending_persist_rows = None
-        return self._write_history_snapshot(safe_rows)
+        return self._enqueue_history_snapshot(safe_rows, wait=True)
 
     def shutdown(self):
         self._assert_main_thread()
@@ -960,10 +1005,10 @@ class BackgroundTaskManager(QtCore.QObject):
             self.cancel_all()
             return False
         self._persist_timer.stop()
+        self.flush_history()
         with self._persist_lock:
             thread = self._persist_thread
         if thread is not None and thread.is_alive():
             thread.join(timeout=2.0)
-        self.flush_history()
         self._temporary.cleanup()
         return True
