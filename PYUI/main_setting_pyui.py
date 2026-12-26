@@ -957,13 +957,9 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         form.addRow('Drive 父目录：', self.task_result_drive_folder_edit)
         form.addRow('指定上传日期：', self.task_result_upload_date_edit)
         form.addRow('指定上传批次：', self.task_result_upload_slot_combo)
-        self.task_result_upload_workers_spin = QtWidgets.QSpinBox(scroll_content)
-        self.task_result_upload_workers_spin.setRange(1, MAX_UPLOAD_WORKERS)
-        self.task_result_upload_workers_spin.setSuffix(' 路')
-        self.task_result_upload_workers_spin.setToolTip(
-            '默认 3 路，1 路为串行。适用于下次提交的任务交付和简易上传的本地文件。'
-            '同名和跨批次覆盖、网盘链接复制及直链转存仍按顺序处理。')
-        form.addRow('同时上传文件数：', self.task_result_upload_workers_spin)
+        upload_workers_hint = WrappedHint('上传／下载线程数已统一移至「程序设置 → 后台任务与并发」。', scroll_content)
+        upload_workers_hint.setWordWrap(True)
+        form.addRow('同时上传文件数：', upload_workers_hint)
 
         form.addRow(self._section_label('上传历史与版本', scroll_content))
         self.task_result_upload_history_checkbox = QtWidgets.QCheckBox(
@@ -1260,7 +1256,6 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
         self.task_result_drive_folder_edit.setText(task_result_config_str(config, 'drive_parent_folder_id'))
         self.task_result_upload_date_edit.setText(task_result_config_str(config, 'upload_date_override'))
         self._set_combo_data(self.task_result_upload_slot_combo, task_result_config_str(config, 'upload_slot_override'))
-        self.task_result_upload_workers_spin.setValue(upload_workers(config))
         self.task_result_upload_history_checkbox.setChecked(
             task_result_config_bool(config, 'video_upload_history_enabled', True)
         )
@@ -1381,7 +1376,7 @@ class MainSettingDialog(QtWidgets.QDialog, Ui_MainSettingDialog):
             'drive_parent_folder_id': self.task_result_drive_folder_edit.text().strip(),
             'upload_date_override': self.task_result_upload_date_edit.text().strip(),
             'upload_slot_override': self.task_result_upload_slot_combo.currentData(),
-            UPLOAD_WORKERS_KEY: self.task_result_upload_workers_spin.value(),
+            UPLOAD_WORKERS_KEY: self.background_task_settings.upload_workers(),
             'video_upload_history_enabled': self.task_result_upload_history_checkbox.isChecked(),
             'video_upload_history_retention_days': self.task_result_upload_history_days_spinbox.value(),
             'video_upload_replace_old_enabled': self.task_result_replace_old_checkbox.isChecked(),

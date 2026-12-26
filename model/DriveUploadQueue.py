@@ -7,16 +7,16 @@ from model.BackgroundTasks import BackgroundTaskCanceled
 from model.InventoryDownloadPool import DriveDownloadClients
 from model.ProtectedStorage import StorageUnavailable
 
-UPLOAD_WORKERS_KEY = "task_delivery_upload_workers"
-DEFAULT_UPLOAD_WORKERS = 3
-MAX_UPLOAD_WORKERS = 6
+from model.TransferConcurrency import (
+    DEFAULT_UPLOAD_WORKERS,
+    LEGACY_UPLOAD_WORKERS_KEY as UPLOAD_WORKERS_KEY,
+    MAX_FILE_WORKERS as MAX_UPLOAD_WORKERS,
+    unified_upload_workers,
+)
 
 
 def upload_workers(config):
-    try:
-        return min(MAX_UPLOAD_WORKERS, max(1, int(config.get(UPLOAD_WORKERS_KEY, DEFAULT_UPLOAD_WORKERS))))
-    except (TypeError, ValueError, OverflowError):
-        return DEFAULT_UPLOAD_WORKERS
+    return unified_upload_workers(config)
 
 
 class DriveUploadQueue:

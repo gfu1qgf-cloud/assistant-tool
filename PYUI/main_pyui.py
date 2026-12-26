@@ -1907,8 +1907,8 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         if 'config_hot_reload' in changed:
             applied.add('config_hot_reload')
         # These are already read directly from disk when a new operation starts.
-        from model.TransferConcurrency import FILE_TRANSFER_CONFIG_KEY
-        dynamic = {FILE_TRANSFER_CONFIG_KEY, 'daily_quantity_sheet_url', 'daily_quantity_auto_write', 'task_submission_sheet_url', 'elevenlabs_api_keys', 'elevenlabs_alignment_key_id', 'elevenlabs_key_preferences',
+        from model.TransferConcurrency import FILE_TRANSFER_CONFIG_KEY, LEGACY_UPLOAD_WORKERS_KEY
+        dynamic = {FILE_TRANSFER_CONFIG_KEY, LEGACY_UPLOAD_WORKERS_KEY, 'daily_quantity_sheet_url', 'daily_quantity_auto_write', 'task_submission_sheet_url', 'elevenlabs_api_keys', 'elevenlabs_alignment_key_id', 'elevenlabs_key_preferences',
                    'elevenlabs_api_key_statuses', 'task_table_schema', KEEP_ARCHIVE_FOLDERS_KEY}
         applied.update(changed & dynamic)
         deferred = changed - applied - retry
@@ -1943,16 +1943,17 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
             self.gemini_keys.apply_config(current_config)
             changed_fields = {k for k in set(previous_config) | set(current_config)
                               if previous_config.get(k) != current_config.get(k)}
-            from model.TransferConcurrency import FILE_TRANSFER_CONFIG_KEY
-            if FILE_TRANSFER_CONFIG_KEY in changed_fields:
-                self.appendLog('[文件传输] 并发设置已保存，下次新任务生效；不会打断当前传输。')
-                if changed_fields == {FILE_TRANSFER_CONFIG_KEY}:
+            from model.TransferConcurrency import FILE_TRANSFER_CONFIG_KEY, LEGACY_UPLOAD_WORKERS_KEY
+            transfer_keys = {FILE_TRANSFER_CONFIG_KEY, LEGACY_UPLOAD_WORKERS_KEY}
+            if changed_fields & transfer_keys:
+                self.appendLog('[文件传输] 全局上传／下载线程数已保存，下次新任务生效；不会打断当前传输。')
+                if changed_fields <= transfer_keys:
                     return
             if BACKGROUND_TASKS_CONFIG_KEY in changed_fields:
                 limits=self.plugin_host.apply_background_task_settings(current_config)
                 self.appendLog(f'[后台任务] 并发设置已生效：总{limits["max_parallel"]}、'
                     f'媒体{limits["kind_limits"]["media"]}、联网{limits["kind_limits"]["network"]}；保留资源和模型锁。')
-                if changed_fields <= {BACKGROUND_TASKS_CONFIG_KEY, FILE_TRANSFER_CONFIG_KEY}:
+                if changed_fields <= ({BACKGROUND_TASKS_CONFIG_KEY} | transfer_keys):
                     return
             if OFFLINE_CONFIG_KEY in changed_fields:
                 self.updateOfflineModeIndicator(current_config)

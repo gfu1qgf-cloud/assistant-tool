@@ -17,11 +17,19 @@ class TransferSettingsTests(unittest.TestCase):
         from PYUI.background_task_settings_pyui import BackgroundTaskSettingsPage
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         page = BackgroundTaskSettingsPage()
-        self.assertEqual(page.transfer_settings(), {'inventory': 4, 'references': 3, 'agent': 3})
-        page.set_transfer_settings({FILE_TRANSFER_CONFIG_KEY: {'inventory': 1, 'references': 90, 'agent': True}})
-        self.assertEqual(page.transfer_settings(), {'inventory': 1, 'references': 6, 'agent': 3})
-        page.transfer_controls['agent'].setValue(2)
-        self.assertEqual(transfer_limits({FILE_TRANSFER_CONFIG_KEY: page.transfer_settings()})['agent'], 2)
+        self.assertEqual(page.transfer_settings(), {
+            'upload': 3, 'download': 3, 'inventory': 3, 'references': 3, 'agent': 3,
+        })
+        page.set_transfer_settings({FILE_TRANSFER_CONFIG_KEY: {'upload': 5, 'download': 90}})
+        self.assertEqual(page.transfer_settings(), {
+            'upload': 5, 'download': 6, 'inventory': 6, 'references': 6, 'agent': 6,
+        })
+        page.transfer_controls['download'].setValue(2)
+        limits = transfer_limits({FILE_TRANSFER_CONFIG_KEY: page.transfer_settings()})
+        self.assertEqual(limits['agent'], 2)
+        self.assertEqual(limits['inventory'], 2)
+        self.assertEqual(limits['references'], 2)
+        self.assertEqual(limits['upload'], 5)
         page.deleteLater()
         app.processEvents()
 

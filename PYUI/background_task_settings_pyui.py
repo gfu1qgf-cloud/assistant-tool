@@ -3,7 +3,11 @@ from copy import deepcopy
 from qt_compat import QtWidgets
 from PYUI.wrapped_hint import WrappedHint
 from model.BackgroundTaskSettings import DEFAULTS,VIDEO_PRIORITY,MAX_PARALLEL,normalize_settings
-from model.TransferConcurrency import MAX_FILE_WORKERS, transfer_limits
+from model.TransferConcurrency import (
+    MAX_FILE_WORKERS,
+    unified_download_workers,
+    unified_upload_workers,
+)
 
 
 class BackgroundTaskSettingsPage(QtWidgets.QScrollArea):
@@ -35,14 +39,13 @@ class BackgroundTaskSettingsPage(QtWidgets.QScrollArea):
         video.clicked.connect(lambda:self.set_settings(VIDEO_PRIORITY))
         buttons.addWidget(defaults);buttons.addWidget(video);buttons.addStretch(1)
         root.addLayout(buttons)
-        transfers = QtWidgets.QGroupBox('单批文件传输')
+        transfers = QtWidgets.QGroupBox('全局上传／下载线程数')
         transfer_form = QtWidgets.QFormLayout(transfers)
         transfer_form.setRowWrapPolicy(transfer_form.RowWrapPolicy.WrapLongRows)
         self.transfer_controls = {}
         for key, label, hint in (
-            ('inventory', '库存与素材下载', '默认 4 路，适用于库存导入和网盘素材持续同步。'),
-            ('references', '任务参考文件下载', '默认 3 路；同一任务目录里的参考文件按顺序处理。'),
-            ('agent', 'AI Agent 成品收取', '默认 3 路；同一任务的独立片段可以并行下载。'),
+            ('upload', '全局上传线程数', '默认 3 路，统一用于任务交付、简易上传等所有插件的上传任务。'),
+            ('download', '全局下载线程数', '默认 3 路，统一用于库存与素材下载、任务参考文件下载、AI Agent 成品收取等所有插件。'),
         ):
             spin = QtWidgets.QSpinBox(transfers)
             spin.setRange(1, MAX_FILE_WORKERS)
@@ -50,7 +53,7 @@ class BackgroundTaskSettingsPage(QtWidgets.QScrollArea):
             spin.setToolTip(hint + '设为 1 即串行，下次新任务生效。')
             self.transfer_controls[key] = spin
             transfer_form.addRow(label, spin)
-        hint = WrappedHint('这些是每批的文件并发。任务交付和简易上传的并发仍在「整理任务结果」设置。')
+        hint = WrappedHint('所有插件统一读取这里的上传和下载线程数，无需分别设置。')
         hint.setWordWrap(True)
         transfer_form.addRow(hint)
         root.addWidget(transfers)
@@ -74,11 +77,22 @@ class BackgroundTaskSettingsPage(QtWidgets.QScrollArea):
         self.set_transfer_settings({})
 
     def set_transfer_settings(self, config):
-        for key, limit in transfer_limits(config).items():
-            self.transfer_controls[key].setValue(limit)
+        self.transfer_controls['upload'].setValue(unified_upload_workers(config))
+        self.transfer_controls['download'].setValue(unified_download_workers(config))
+
+    def upload_workers(self):
+        return self.transfer_controls['upload'].value()
 
     def transfer_settings(self):
-        return {key: spin.value() for key, spin in self.transfer_controls.items()}
+        ul = self.transfer_controls['upload'].value()
+        dl = self.transfer_controls['download'].value()
+        return {
+            'upload': ul,
+            'download': dl,
+            'inventory': dl,
+            'references': dl,
+            'agent': dl,
+        }
 
     def set_settings(self,value):
         self.invalid=False;self.invalid_original=None
