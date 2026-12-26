@@ -77,6 +77,29 @@ class ImagePreview(QtWidgets.QFrame):
             painter.drawPixmap(target, self.pixmap)
 
 
+class TableSection(QtWidgets.QStackedWidget):
+    """Hide the table and its grid when there are no actual rows."""
+
+    def __init__(self, table, empty_text, parent=None):
+        super().__init__(parent)
+        self.table = table
+        self.empty = QtWidgets.QLabel(empty_text, self)
+        self.empty.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.empty.setWordWrap(True)
+        self.empty.setContentsMargins(12, 8, 12, 8)
+        self.setAccessibleName(empty_text)
+        self.addWidget(table)
+        self.addWidget(self.empty)
+        self.setMinimumHeight(table.minimumHeight())
+        model = table.model()
+        for signal in (model.rowsInserted, model.rowsRemoved, model.modelReset):
+            signal.connect(self.sync)
+        self.sync()
+
+    def sync(self, *_args):
+        self.setCurrentWidget(self.table if self.table.rowCount() else self.empty)
+
+
 class RemixDialog(QtWidgets.QDialog):
     def __init__(self, plugin, parent=None):
         super().__init__(parent)
@@ -86,6 +109,7 @@ class RemixDialog(QtWidgets.QDialog):
         self.jobs = []
         self.preview_path = ''
         self._draft_read_failed = False
+        self._restoring_batch_rows = False
         self.setWindowTitle('GPT 图片翻版 · 即时／Batch')
         self.resize(1130, 800)
         self.setWindowFlag(QtCore.Qt.WindowType.WindowMaximizeButtonHint, True)
@@ -238,7 +262,9 @@ class RemixDialog(QtWidgets.QDialog):
         self.history.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.history.customContextMenuRequested.connect(self.history_menu)
         self.history.itemSelectionChanged.connect(self.show_results)
-        self.history.setMinimumHeight(145); outer.addWidget(self.history, 1)
+        self.history.setMinimumHeight(145)
+        self.history_area = TableSection(self.history, '还没有生成记录', self)
+        outer.addWidget(self.history_area, 1)
         self.status = WrappedHint(plugin.message, self); self.status.setWordWrap(True)
         self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText); outer.addWidget(self.status)
         self.refresh(plugin.jobs, plugin.message, plugin.handle is not None)
@@ -273,9 +299,8 @@ class RemixDialog(QtWidgets.QDialog):
         header.setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeMode.Fixed)
         header.resizeSection(2, 112)
         self.prompt_table.setMinimumHeight(122)
-        for _ in range(3):
-            self.append_prompt_row()
-        layout.addWidget(self.prompt_table, 1)
+        self.batch_area = TableSection(self.prompt_table, '暂无提示词。点击「添加行」或「粘贴提示词」开始。', page)
+        layout.addWidget(self.batch_area, 1)
         actions = QtWidgets.QHBoxLayout()
         for label, handler in (('添加行', self.add_prompt_row), ('删除所选行', self.remove_prompt_rows),
                                ('粘贴提示词', self.paste_prompt_rows)):
@@ -322,8 +347,6 @@ class RemixDialog(QtWidgets.QDialog):
         rows = {index.row() for index in self.prompt_table.selectedIndexes()}
         for row in sorted(rows, reverse=True):
             self.prompt_table.removeRow(row)
-        if not self.prompt_table.rowCount():
-            self.append_prompt_row()
 
     def selected_prompt_rows(self):
         rows = {index.row() for index in self.prompt_table.selectedIndexes()}
@@ -444,18 +467,21 @@ class RemixDialog(QtWidgets.QDialog):
             if refs is not None and (not isinstance(refs, list) or len(refs) > 4
                                      or any(not isinstance(ref, str) or not ref for ref in refs)):
                 raise ValueError('批量草稿参考图格式异常，未覆盖原草稿。')
-        with QtCore.QSignalBlocker(self.prompt_table), QtCore.QSignalBlocker(self.prompt_table.model()):
-            self.prompt_table.setRowCount(0)
-            for index in range(max(3, len(rows))):
-                self.append_prompt_row()
-                if index >= len(rows):
-                    continue
-                row = rows[index]
-                for column, key in enumerate(('prompt', 'quantity')):
-                    if row[key]:
-                        self.prompt_table.setItem(index, column, QtWidgets.QTableWidgetItem(row[key]))
-                self.set_row_references(self.prompt_table.item(index, 2),
-                                        self.prompt_table.cellWidget(index, 2), row['references'])
+        # The headers, index widgets and empty page must receive the model's
+        # row notifications. Suppress only the dialog's draft side effects.
+        self._restoring_batch_rows = True
+        try:
+            with QtCore.QSignalBlocker(self.prompt_table):
+                self.prompt_table.setRowCount(0)
+                for index, row in enumerate(rows):
+                    self.append_prompt_row()
+                    for column, key in enumerate(('prompt', 'quantity')):
+                        if row[key]:
+                            self.prompt_table.setItem(index, column, QtWidgets.QTableWidgetItem(row[key]))
+                    self.set_row_references(self.prompt_table.item(index, 2),
+                                            self.prompt_table.cellWidget(index, 2), row['references'])
+        finally:
+            self._restoring_batch_rows = False
         self.update_batch_reference_actions()
 
     def paste_prompt_rows(self):
@@ -608,7 +634,8 @@ class RemixDialog(QtWidgets.QDialog):
             self.status.setText('读取图片翻版设置失败：' + str(error))
 
     def schedule_draft_save(self, *_args):
-        self.draft_timer.start()
+        if not self._restoring_batch_rows:
+            self.draft_timer.start()
 
     def draft_state(self):
         return {**self.spec(), 'reference_mode': self.reference_mode.currentData(),
