@@ -17,6 +17,10 @@ def translate_buttons(box):
 def locate_voice(parent):
     parent.right_tabs.setCurrentWidget(parent.project_tabs)
     audio_page = parent.project_tabs.select_page('audio')
+    if hasattr(parent, 'audio_inspector'):
+        parent.audio_inspector.show_track('voice', emit=False)
+    if hasattr(parent, 'audio_timeline'):
+        parent.audio_timeline.select_track('voice', emit=False)
     audio_page.ensureWidgetVisible(parent.audio_cards['voice'])
     parent.controls['use_voice'].setFocus()
 

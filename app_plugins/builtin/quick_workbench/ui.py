@@ -1,12 +1,16 @@
 """A single translucent surface for an uninterrupted drag-and-drop gesture."""
 import math
 from pathlib import Path
+import time
 
 from qt_compat import QtCore, QtGui, QtWidgets, is_qobject_deleted
 from .clipboard import clip_mime
 from .clipboard_panel import ClipboardPanel, clip_caption, panel_placement
 from .orbit import PADDING, connector, layout_orbit
-from .satellite_ui import SatellitePreview, paint_connections, paint_ports, paint_satellite, rounded_route, satellite_layout
+from .satellite_ui import (DISCHARGE_DURATION, EVICT_DURATION, SPAWN_DURATION, SatellitePreview,
+                           overflow_slot, paint_ball_absorption, paint_connections, paint_discharge,
+                           paint_evicted_satellite, paint_ports, paint_satellite, rounded_route,
+                           satellite_layout)
 from .task_progress import TaskIndicator, task_indicator
 
 
@@ -51,6 +55,14 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self._satellite_paths = {}
         self._satellite_idle_path = QtGui.QPainterPath()
         self._satellite_slots = {}
+        self._known_satellite_keys = set()
+        self._known_satellite_items = {}
+        self._satellites_initialized = False
+        self._effects_enabled = bool(plugin.settings.get("satellite_effects", True))
+        self._effects_speed = max(0.25, min(2.0, float(plugin.settings.get("satellite_effects_speed", 1.0))))
+        self._satellite_spawns = {}
+        self._satellite_evictions = {}
+        self._satellite_discharges = []
         self._clip_hover = self._clip_press = self._clip_flash = None
         self._clip_preview = None
         self._dashboard = None
@@ -106,6 +118,9 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self._hud_timer = QtCore.QTimer(self)
         self._hud_timer.setInterval(55)
         self._hud_timer.timeout.connect(self._advance_hud_phase)
+        self._spawn_timer = QtCore.QTimer(self)
+        self._spawn_timer.setInterval(16)
+        self._spawn_timer.timeout.connect(self._advance_satellite_spawns)
         self._axis = "horizontal"
         self._host_state = "connected"
         self._host_detail = ""
@@ -196,23 +211,42 @@ class WorkbenchWindow(QtWidgets.QWidget):
         # the pointer navigates. The ball itself never moves or loses its HWND.
         self.orbit = layout_orbit(self.anchor, self._screen().availableGeometry(), specs, self.diameter)
         area = self._screen().availableGeometry()
+        prev_satellites = dict(self.satellites)
+        prev_routes = dict(self._satellite_routes)
+        prev_paths = dict(self._satellite_paths)
+        prev_items = dict(self._known_satellite_items)
         self.satellites = {}
         self._satellite_routes = {}
         self._overflow = 0
-        if not self.dragging and not self._gesture_candidates and not self._brief and not self._dashboard_open:
+        satellites_visible = (not self.dragging and not self._gesture_candidates
+                              and not self._brief and not self._dashboard_open)
+        items = ()
+        if satellites_visible:
             items = sorted(self.plugin.clipboard_items(), key=lambda item: not item.locked)
             self.satellites, self._satellite_routes, self._satellite_slots = satellite_layout(
                 self.anchor, area, self.diameter, items, self._satellite_slots)
             self._overflow = len(items) - len(self.satellites)
         self._satellite_paths = {key: rounded_route(route) for key, route in self._satellite_routes.items()}
+        if satellites_visible:
+            self._sync_satellite_spawns(items, area, prev_satellites, prev_routes, prev_paths, prev_items)
         self._satellite_idle_path = QtGui.QPainterPath()
         for path in self._satellite_paths.values():
             self._satellite_idle_path.addPath(path)
         bounds = self.orbit.bounds
+        pad = 22 if self._effects_enabled else 6
         for rect in self.satellites.values():
-            bounds = bounds.united(rect.adjusted(-6, -6, 6, 6).toAlignedRect())
+            bounds = bounds.united(rect.adjusted(-pad, -pad, pad, pad).toAlignedRect())
+        for ev in self._satellite_evictions.values():
+            bounds = bounds.united(ev["rect"].adjusted(-24, -24, 24, 24).toAlignedRect())
+            t_rect = ev.get("target_rect")
+            if t_rect is not None:
+                bounds = bounds.united(t_rect.adjusted(-28, -28, 28, 28).toAlignedRect())
+            t_route = ev.get("target_route")
+            if t_route is not None:
+                t_trace = QtGui.QPolygonF(t_route.points).boundingRect().adjusted(-8, -8, 8, 8)
+                bounds = bounds.united(t_trace.toAlignedRect())
         for route in self._satellite_routes.values():
-            trace = QtGui.QPolygonF(route.points).boundingRect().adjusted(-4, -4, 4, 4)
+            trace = QtGui.QPolygonF(route.points).boundingRect().adjusted(-8, -8, 8, 8)
             bounds = bounds.united(trace.toAlignedRect())
         if self._dashboard_open and not self.dragging and not self._gesture_candidates:
             self._dashboard_rect, self._dashboard_bridge = panel_placement(
@@ -222,6 +256,143 @@ class WorkbenchWindow(QtWidgets.QWidget):
         if self._dashboard_open and not self.dragging and not self._gesture_candidates:
             self._dashboard.setGeometry(self._dashboard_rect.translated(-self.pos()))
             self._dashboard.show()
+        self.update()
+
+    def set_satellite_effects(self, enabled):
+        self._effects_enabled = bool(enabled)
+        if not self._effects_enabled:
+            self._satellite_spawns.clear()
+            self._satellite_evictions.clear()
+            self._satellite_discharges.clear()
+            self._spawn_timer.stop()
+        self.update()
+
+    def set_satellite_effects_speed(self, speed):
+        try:
+            val = float(speed)
+        except (TypeError, ValueError):
+            val = 1.0
+        self._effects_speed = max(0.25, min(2.0, val))
+        self.update()
+
+    def _toggle_satellite_effects(self, checked):
+        enabled = bool(checked)
+        self.set_satellite_effects(enabled)
+        setter = getattr(self.plugin, "set_satellite_effects", None)
+        if callable(setter):
+            setter(enabled)
+
+    def _pick_satellite_effects_speed(self, speed):
+        self.set_satellite_effects_speed(speed)
+        setter = getattr(self.plugin, "set_satellite_effects_speed", None)
+        if callable(setter):
+            setter(speed)
+
+    def _sync_satellite_spawns(self, items, area, prev_satellites, prev_routes, prev_paths, prev_items):
+        now = time.monotonic()
+        current_keys = list(self.satellites.keys())
+        current_set = set(current_keys)
+        item_meta = {it.key: (it.kind, it.locked) for it in items}
+
+        # Trigger overflow-slot (#11) slide + dissolve VFX for displaced satellites
+        if self._effects_enabled and self._satellites_initialized:
+            evict_idx = 0
+            for old_key, old_rect in prev_satellites.items():
+                if old_key not in current_set:
+                    kind, locked = prev_items.get(old_key, ("text", False))
+                    occupied = any(r.intersects(old_rect.adjusted(-4, -4, 4, 4)) for r in self.satellites.values())
+                    if occupied and self.anchor is not None:
+                        target_rect, target_route = overflow_slot(self.anchor, area, self.diameter, self.satellites, evict_idx)
+                        target_path = rounded_route(target_route)
+                        evict_idx += 1
+                    else:
+                        target_rect = old_rect
+                        target_route = prev_routes.get(old_key)
+                        target_path = prev_paths.get(old_key)
+                    self._satellite_evictions[old_key] = {
+                        "key": old_key,
+                        "rect": old_rect,
+                        "target_rect": target_rect,
+                        "route": prev_routes.get(old_key),
+                        "target_route": target_route,
+                        "path": prev_paths.get(old_key),
+                        "target_path": target_path,
+                        "kind": kind,
+                        "locked": locked,
+                        "start": now,
+                    }
+        for key in current_set:
+            self._satellite_evictions.pop(key, None)
+
+        # Remove departed satellites so if recreated later they animate again
+        self._known_satellite_keys.intersection_update(current_set)
+        for stale in list(self._satellite_spawns):
+            if stale not in current_set:
+                self._satellite_spawns.pop(stale, None)
+        new_keys = [k for k in current_keys if k not in self._known_satellite_keys]
+        if new_keys:
+            if self._effects_enabled:
+                base_stagger = 0.055 if not self._satellites_initialized else 0.04
+                stagger = min(0.16, base_stagger / self._effects_speed)
+                for idx, key in enumerate(new_keys):
+                    self._satellite_spawns[key] = now + idx * stagger
+            for key in new_keys:
+                self._known_satellite_keys.add(key)
+        self._known_satellite_items = {k: item_meta.get(k, ("text", False)) for k in current_set}
+        self._satellites_initialized = True
+        if self._effects_enabled and (self._satellite_spawns or self._satellite_evictions or self._satellite_discharges):
+            if not self._spawn_timer.isActive():
+                self._spawn_timer.start()
+
+    def _active_spawn_progress(self):
+        if not self._effects_enabled or not self._satellite_spawns:
+            return {}
+        now = time.monotonic()
+        dur = SPAWN_DURATION / self._effects_speed
+        progress = {}
+        for key, start in list(self._satellite_spawns.items()):
+            p = (now - start) / dur
+            if p >= 1.0:
+                self._satellite_spawns.pop(key, None)
+            else:
+                progress[key] = p
+        return progress
+
+    def _active_evictions(self):
+        if not self._effects_enabled or not self._satellite_evictions:
+            return []
+        now = time.monotonic()
+        dur = EVICT_DURATION / self._effects_speed
+        active = []
+        for key, ev in list(self._satellite_evictions.items()):
+            p = (now - ev["start"]) / dur
+            if p >= 1.0:
+                self._satellite_evictions.pop(key, None)
+            else:
+                active.append((ev, p))
+        return active
+
+    def _active_discharges(self):
+        if not self._effects_enabled or not self._satellite_discharges:
+            return []
+        now = time.monotonic()
+        dur = DISCHARGE_DURATION / self._effects_speed
+        kept = []
+        active = []
+        for d in self._satellite_discharges:
+            p = (now - d["start"]) / dur
+            if p < 1.0:
+                kept.append(d)
+                active.append((d, p))
+        self._satellite_discharges = kept
+        return active
+
+    def _advance_satellite_spawns(self):
+        spawns = self._active_spawn_progress()
+        evicts = self._active_evictions()
+        discharges = self._active_discharges()
+        if not spawns and not evicts and not discharges:
+            self._spawn_timer.stop()
         self.update()
 
     def refresh_satellites(self):
@@ -328,6 +499,18 @@ class WorkbenchWindow(QtWidgets.QWidget):
         if self.plugin.clipboard_action("copy", key):
             self._clip_flash = key
             self._flash_timer.start()
+            if self._effects_enabled and key in self._satellite_paths:
+                kind, _locked = self._known_satellite_items.get(key, ("text", False))
+                self._satellite_discharges.append({
+                    "key": key,
+                    "path": self._satellite_paths[key],
+                    "route": self._satellite_routes.get(key),
+                    "rect": self.satellites.get(key),
+                    "kind": kind,
+                    "start": time.monotonic(),
+                })
+                if not self._spawn_timer.isActive():
+                    self._spawn_timer.start()
             self.update()
 
     def _drag_clip(self, key):
@@ -394,8 +577,15 @@ class WorkbenchWindow(QtWidgets.QWidget):
 
     @staticmethod
     def _local_files(event):
-        return tuple(dict.fromkeys(url.toLocalFile() for url in event.mimeData().urls()
-                                   if url.isLocalFile() and url.toLocalFile()))
+        items = []
+        mime = event.mimeData()
+        if mime.hasUrls():
+            for url in mime.urls():
+                if url.isLocalFile() and url.toLocalFile():
+                    items.append(url.toLocalFile())
+                elif url.scheme().lower() in ("http", "https"):
+                    items.append(url.toString())
+        return tuple(dict.fromkeys(items))
 
     def _global(self, event):
         return QtCore.QPointF(self.pos()) + event.position()
@@ -500,8 +690,8 @@ class WorkbenchWindow(QtWidgets.QWidget):
         if self._host_state == "unresponsive":
             return "主程序无响应（可能已卡死）。点击或右键悬浮球可强制重启主程序。"
         if self._host_state == "offline":
-            return "主程序已离线。临时功能仍可用，点击或右键悬浮球可重新启动主程序。"
-        return "悬停查看剪贴板；处理文件时，把文件拖到主球。"
+            return "主程序已离线。临时功能仍可用，双击主球可打开银河收藏夹，右键可重启主程序。"
+        return "双击主球展开银河收藏夹；悬停查看剪贴板；拖入文件或网址可收藏或处理。"
 
     def set_host_state(self, state, detail=""):
         state = state if state in ("connected", "offline", "unresponsive") else "offline"
@@ -608,6 +798,7 @@ class WorkbenchWindow(QtWidgets.QWidget):
         if self._background is not None:
             self._background.changed.disconnect(self._schedule_progress_refresh)
         self._hud_timer.stop()
+        self._spawn_timer.stop()
         self._progress_refresh.stop()
         self._progress_motion.stop()
         self._locate_pulse.stop()
@@ -720,10 +911,26 @@ class WorkbenchWindow(QtWidgets.QWidget):
             elif self._host_state != "connected":
                 self._ball_menu().exec(event.globalPosition().toPoint())
             else:
-                self.set_status("拖住文件，在对应的功能或子选项上松手。", brief="拖入文件")
+                self.set_status("双击主球打开银河收藏夹；拖入文件可快捷处理或收藏。", brief="双击开银河")
             event.accept()
         else:
             super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if (event.button() == QtCore.Qt.MouseButton.LeftButton
+                and self.orbit and self.orbit.ball.contains(self._global(event))):
+            self._press = None
+            self._moved = False
+            self._brief = ""
+            self._status_timer.stop()
+            self._clear_clip_hover()
+            self._hide_dashboard(relayout=False)
+            toggle = getattr(self.plugin, "toggle_galaxy_overlay", None)
+            if callable(toggle):
+                toggle(self.anchor)
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
     def leaveEvent(self, event):
         self._clear_clip_hover()
@@ -806,6 +1013,9 @@ class WorkbenchWindow(QtWidgets.QWidget):
                     disabled_act = menu.addAction("鼠标手势已关闭（可在设置中开启）")
                     disabled_act.setEnabled(False)
             menu.addSeparator()
+        if hasattr(self.plugin, "toggle_galaxy_overlay"):
+            menu.addAction("✦ 银河收藏夹（双击主球）", lambda: self.plugin.toggle_galaxy_overlay(self.anchor))
+            menu.addSeparator()
         browse_label = "选择文件…" if can_write else "选择文件…（需主程序在线）"
         menu.addAction(browse_label, self._browse).setEnabled(not self.busy and can_write)
         if self.paths:
@@ -820,6 +1030,16 @@ class WorkbenchWindow(QtWidgets.QWidget):
         self._add_clip_overflow(menu)
         if any(not clip.locked for clip in self.plugin.clipboard_items()):
             menu.addAction("清空未锁定的剪贴板小球", lambda: self.plugin.clipboard_action("clear"))
+        vfx_action = menu.addAction("悬浮球特效")
+        vfx_action.setCheckable(True)
+        vfx_action.setChecked(self._effects_enabled)
+        vfx_action.toggled.connect(self._toggle_satellite_effects)
+        speed_menu = menu.addMenu(f"特效速度（{self._effects_speed:g}x）")
+        speed_menu.setEnabled(self._effects_enabled)
+        for label, spd in (("0.25x 极慢欣赏", 0.25), ("0.5x 慢动作", 0.5), ("1.0x 标准", 1.0), ("1.5x 偏快", 1.5), ("2.0x 极速", 2.0)):
+            act = speed_menu.addAction(label, lambda _checked=False, s=spd: self._pick_satellite_effects_speed(s))
+            act.setCheckable(True)
+            act.setChecked(abs(self._effects_speed - spd) < 0.03)
         menu.addAction("隐藏悬浮球", lambda: self.plugin.set_visible(False))
         if is_companion:
             menu.addSeparator()
@@ -925,7 +1145,16 @@ class WorkbenchWindow(QtWidgets.QWidget):
             icon_color = ("#FDA4AF" if active else "#FB7185") if danger else ("#7CF3DF" if not muted else "#8CA4B9")
             self._ink(painter, icon_color, 1.35)
             painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
-            if icon == "dedupe":
+            if icon == "star":
+                star_pts = []
+                for k in range(10):
+                    ang = -math.pi * 0.5 + k * math.pi / 5.0
+                    rad = 6.8 if k % 2 == 0 else 3.0
+                    star_pts.append(QtCore.QPointF(point.x() + math.cos(ang) * rad, point.y() + math.sin(ang) * rad))
+                painter.setBrush(QtGui.QColor("#FCD34D" if active else "#60F59E0B"))
+                self._ink(painter, "#FEF08A" if active else "#F59E0B", 1.2)
+                painter.drawPolygon(QtGui.QPolygonF(star_pts))
+            elif icon == "dedupe":
                 back = QtCore.QRectF(point.x() - 6.2, point.y() - 5.8, 8.2, 8.8)
                 front = QtCore.QRectF(point.x() - 2.0, point.y() - 2.8, 8.2, 8.8)
                 painter.drawRoundedRect(back, 1.8, 1.8)
@@ -1251,16 +1480,27 @@ class WorkbenchWindow(QtWidgets.QWidget):
         elif _STATUS in orbit.actions:
             self._rail(painter, orbit.ball, orbit.actions[_STATUS], True)
             self._chip(painter, orbit.actions[_STATUS], self._brief, muted=True)
+        spawn_map = self._active_spawn_progress()
+        evictions = self._active_evictions()
+        discharges = self._active_discharges()
         if self.satellites:
             items = self.plugin.clipboard_items()
             paint_connections(painter, self._satellite_idle_path, self._satellite_paths.get(self._clip_hover),
-                              routes=self._satellite_routes, hot_key=self._clip_hover, phase=self._hud_phase)
+                              routes=self._satellite_routes, hot_key=self._clip_hover, phase=self._hud_phase,
+                              paths=self._satellite_paths, spawn_progress=spawn_map)
+            for d, dp in discharges:
+                paint_discharge(painter, d, dp)
             for item in items:
                 rect = self.satellites.get(item.key)
                 if rect is not None:
                     paint_satellite(painter, item, rect, item.key == self._clip_hover,
-                                    item.key == self._clip_flash, phase=self._hud_phase)
+                                    item.key == self._clip_flash, phase=self._hud_phase,
+                                    spawn_progress=spawn_map.get(item.key))
+        for ev, ep in evictions:
+            paint_evicted_satellite(painter, ev, ep)
         self._ball(painter, orbit.ball)
+        if discharges:
+            paint_ball_absorption(painter, orbit.ball, discharges)
         self._draw_locate_pulse(painter, orbit.ball)
         self._draw_task_progress(painter, orbit.ball)
         if self._overflow:
@@ -1275,5 +1515,6 @@ class WorkbenchWindow(QtWidgets.QWidget):
             painter.setFont(font)
             painter.drawText(tag, QtCore.Qt.AlignmentFlag.AlignCenter, f"+{self._overflow}")
         if self._satellite_routes:
-            paint_ports(painter, self._satellite_routes, self._clip_hover, phase=self._hud_phase)
+            paint_ports(painter, self._satellite_routes, self._clip_hover,
+                        phase=self._hud_phase, spawn_progress=spawn_map)
         painter.end()

@@ -15,6 +15,7 @@ from .export_destination import DEFAULTS as DESTINATION_DEFAULTS, normalized as 
 from .layers import DEFAULT_LAYERS, normalize_layers
 from .effects import blur_strength
 from .voice_effects import DEFAULTS as VOICE_FX_DEFAULTS, normalized as normalize_voice_fx
+from .audio_track_fx import DEFAULTS as AUDIO_TRACK_FX_DEFAULTS
 from .image_background import DEFAULTS as IMAGE_BACKGROUND_DEFAULTS, normalized as normalize_image_background
 from .canvas_settings import DEFAULTS as CANVAS_DEFAULTS, normalized as normalize_canvas
 
@@ -45,6 +46,7 @@ DEFAULTS = {
     "voice_duck": True, "duck_threshold_db": -30, "duck_ratio": 6,
     "duck_attack_ms": 20, "duck_release_ms": 350,
     **VOICE_FX_DEFAULTS,
+    **AUDIO_TRACK_FX_DEFAULTS,
     **IMAGE_BACKGROUND_DEFAULTS,
     "layers": DEFAULT_LAYERS,
 }

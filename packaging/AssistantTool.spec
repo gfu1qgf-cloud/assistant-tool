@@ -40,11 +40,23 @@ task_table_template = project_root / "任务登记表格.ods"
 if task_table_template.is_file():
     datas.append((str(task_table_template), "."))
 
+def collect_reviewed_data(directory, names):
+    """Package only reviewed paths, never local additions or redirected files."""
+    for name in names:
+        resource = directory / name
+        if not resource.is_file() or resource.resolve() != resource.absolute():
+            raise SystemExit("Missing or redirected release resource: " + name)
+        destination = resource.parent.relative_to(project_root).as_posix()
+        datas.append((str(resource), destination))
+
+
 waste_data = project_root / "app_plugins" / "builtin" / "waste_reminder" / "data"
-for data_file in waste_data.rglob("*"):
-    if data_file.is_file():
-        destination = data_file.parent.relative_to(project_root).as_posix()
-        datas.append((str(data_file), destination))
+collect_reviewed_data(waste_data, (
+    "category_details.json", "extraction_report_2026.json", "guidance_2026.json",
+    "schedule_2026.json", "weekday_templates.json",
+    "sources/comune_calendar_2026.jpg", "sources/comune_instructions_2026.jpg",
+    "sources/notice_black_bags_2026.pdf", "sources/valle_lomellina_2026.pdf",
+))
 
 # Prompt SKILL is runtime data, not developer documentation. Bundle only its
 # reviewed text resources; never collect private jobs/reference snapshots.
@@ -101,12 +113,11 @@ for runtime_name in required_ffmpeg_files:
 
 # Native DNxHR alpha decoder and complete source/licence provenance.
 dnx_runtime = project_root / "app_plugins" / "builtin" / "batch_text_video" / "native"
-for resource in ("dnx-alpha.exe", "LICENSE-APACHE.txt", "THIRD_PARTY_NOTICES.txt", "RUST-THIRD-PARTY.html", "BUILD_INFO.json"):
-    if not (dnx_runtime / resource).is_file():
-        raise SystemExit("Missing DNxHR alpha resource: " + resource)
-for resource in dnx_runtime.rglob("*"):
-    if resource.is_file() and resource.suffix in {".exe", ".txt", ".html", ".json", ".toml", ".lock", ".rs"}:
-        datas.append((str(resource), resource.parent.relative_to(project_root).as_posix()))
+collect_reviewed_data(dnx_runtime, (
+    "dnx-alpha.exe", "LICENSE-APACHE.txt", "THIRD_PARTY_NOTICES.txt",
+    "RUST-THIRD-PARTY.html", "BUILD_INFO.json", "Cargo.toml", "Cargo.lock",
+    "src/main.rs",
+))
 
 # Generate and collect the Windows UI Automation wrapper used by the external
 # Flow parameter guard. This avoids trying to create comtypes.gen files beside

@@ -863,10 +863,23 @@ def _prepare_static_text(job, state, directory, cancel=None, progress=None, repo
             anchor = 'atrim=start=0.000001,' if media['_background_trim']['start'] > 0 else ''
             filters.append('[0:a]aselect=concatdec_select,'+anchor+'asetpts=PTS-STARTPTS[trimmed_original_audio]')
             original_input = '[trimmed_original_audio]'
+        extra_track_inputs = []
+        for trk in settings.get("extra_audio_tracks") or ():
+            if not isinstance(trk, dict) or not trk.get("enabled", True):
+                continue
+            trk_path = str(trk.get("path") or "").strip()
+            if not trk_path or not Path(trk_path).is_file():
+                continue
+            if trk.get("loop", True):
+                args += ["-stream_loop", "-1", "-i", trk_path]
+            else:
+                args += ["-i", trk_path]
+            extra_track_inputs.append((next_index, trk))
+            next_index += 1
         audio_filters, has_audio = audio_graph(settings, duration, voice_index, music_index, music, media["audio"],
             original_speed=adaptation["speed"] if adaptation and not voice_path else None, voice_ir_index=voice_ir_index,
             music_input=music_input, music_start=music_start, original_input=original_input,
-            extra_sources=visual_audio_labels, visualizer_taps=visualizer_taps)
+            extra_sources=visual_audio_labels, extra_track_inputs=extra_track_inputs, visualizer_taps=visualizer_taps)
         filters += audio_filters
         script = temporary / "render.filter"
         data_file(script).write_text(";\n".join(filters), "utf-8")

@@ -34,6 +34,13 @@ class WorkspaceNavigation:
         row.addWidget(self.studio_mode_btn)
         row.addWidget(self.batch_mode_btn)
 
+        self.theme_toggle_btn = QtWidgets.QPushButton('🌙 夜晚主题', self.navigation)
+        self.theme_toggle_btn.setAutoDefault(False)
+        self.theme_toggle_btn.setToolTip('一键切换白天 / 夜晚主题（自动记住）')
+        self.theme_toggle_btn.clicked.connect(self.toggle_workspace_theme)
+        row.addSpacing(6)
+        row.addWidget(self.theme_toggle_btn)
+
         row.addStretch()
         self.quick_import_sheet_btn = QtWidgets.QPushButton('导文案', self.navigation)
         self.quick_import_folder_btn = QtWidgets.QPushButton('导目录', self.navigation)
@@ -101,6 +108,16 @@ class WorkspaceNavigation:
         from .workspace_style import install_style
         install_style(self)
         self.refresh_navigation()
+
+    def toggle_workspace_theme(self):
+        from .workspace_style import install_style, save_theme_choice
+        current = getattr(self, "_ui_theme", "light")
+        next_theme = "light" if current == "dark" else "dark"
+        store_dir = getattr(getattr(self, "store", None), "directory", None)
+        save_theme_choice(store_dir, next_theme)
+        install_style(self, theme=next_theme)
+        if hasattr(self, "status"):
+            self.status.setText("已切换到夜晚主题。" if next_theme == "dark" else "已切换到白天主题。")
 
     def set_workspace_mode(self, mode):
         mode = 'batch' if mode == 'batch' else 'studio'

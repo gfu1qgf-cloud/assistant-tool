@@ -562,7 +562,7 @@ class WorkbenchQtTests(unittest.TestCase):
             load_config=lambda: self.config, register_command=Mock(), register_settings_page=Mock(),
             update_command=Mock(), submit_background_task=lambda **kwargs: self.manager.submit(owner="quick_workbench", **kwargs),
             notify=Mock(), log=Mock(), storage=ApplicationStorage(self.temp.name).for_plugin("quick_workbench"),
-            background_tasks=self.manager,
+            background_tasks=self.manager, parent_widget=None,
         )
         self.plugin.register(self.context)
         self.plugin.start()
@@ -665,10 +665,13 @@ class WorkbenchQtTests(unittest.TestCase):
         self.assertFalse(window.dragging)
         self.assertTrue(window.isWindow())
         self.assertTrue(window.windowFlags() & QtCore.Qt.WindowType.WindowStaysOnTopHint)
-        self.assertFalse(self._begin(QtCore.QUrl("https://example.invalid/image.png")).isAccepted())
+        self.assertFalse(self._begin(QtCore.QUrl("ftp://example.invalid/image.png")).isAccepted())
+        self.assertTrue(self._begin(QtCore.QUrl("https://example.invalid/image.png")).isAccepted())
+        self.assertEqual(window.visible_actions, ("galaxy_favorite",))
+        window._end_drag()
         self.assertTrue(self._begin(QtCore.QUrl.fromLocalFile(str(self.source))).isAccepted())
         self.assertTrue(window.dragging)
-        self.assertEqual(window.visible_actions, ("image_split", "face_split", "qr_scan", "wrap_files"))
+        self.assertEqual(window.visible_actions, ("image_split", "face_split", "qr_scan", "wrap_files", "galaxy_favorite"))
         self.assertIsNone(window.active_action)
         anchor, native_geometry = QtCore.QPoint(window.anchor), window.geometry()
         self.assertIsNone(self.plugin.handle)
@@ -694,7 +697,7 @@ class WorkbenchQtTests(unittest.TestCase):
         self.assertEqual(len(window.paths), 2)
         video = self.source.with_suffix(".mp4")
         self.assertTrue(self._begin(QtCore.QUrl.fromLocalFile(str(video))).isAccepted())
-        self.assertEqual(window.visible_actions, ("video_first_frame", "wrap_files", "future"))
+        self.assertEqual(window.visible_actions, ("video_first_frame", "wrap_files", "galaxy_favorite", "future"))
 
     def test_video_drop_runs_first_frame_without_a_second_menu(self):
         ffmpeg = resolve_thumbnail_ffmpeg()
@@ -705,7 +708,7 @@ class WorkbenchQtTests(unittest.TestCase):
         self.plugin.set_visible(True)
         window = self.plugin.window
         self.assertTrue(self._begin(QtCore.QUrl.fromLocalFile(str(source))).isAccepted())
-        self.assertEqual(window.visible_actions, ("video_first_frame", "wrap_files", "future"))
+        self.assertEqual(window.visible_actions, ("video_first_frame", "wrap_files", "galaxy_favorite", "future"))
         self.assertFalse(window.orbit.choices["video_first_frame"])
         chip = window.orbit.actions["video_first_frame"].center()
         self.assertTrue(self._send(QtGui.QDragMoveEvent, chip).isAccepted())
@@ -726,7 +729,7 @@ class WorkbenchQtTests(unittest.TestCase):
         self.plugin.set_visible(True)
         window = self.plugin.window
         self.assertTrue(self._begin(QtCore.QUrl.fromLocalFile(str(source))).isAccepted())
-        self.assertEqual(window.visible_actions, ("video_first_frame", "webm_to_mov", "wrap_files"))
+        self.assertEqual(window.visible_actions, ("video_first_frame", "webm_to_mov", "wrap_files", "galaxy_favorite"))
         chip = window.orbit.actions["webm_to_mov"].center()
         self.assertTrue(self._send(QtGui.QDragMoveEvent, chip).isAccepted())
         self.assertIsNone(self.plugin.handle)
@@ -843,7 +846,7 @@ class WorkbenchQtTests(unittest.TestCase):
         geometry = window.geometry()
         self.assertTrue(self._send(QtGui.QDragMoveEvent, QtCore.QPointF(window.anchor)).isAccepted())
         self.assertIsNone(window._shortcut)
-        self.assertEqual(tuple(window._action_keys()), ("image_split", "face_split", "qr_scan", "wrap_files"))
+        self.assertEqual(tuple(window._action_keys()), ("image_split", "face_split", "qr_scan", "wrap_files", "galaxy_favorite"))
         self._send(QtGui.QDragMoveEvent, window.orbit.actions["image_split"].center())
         self.assertEqual(window.geometry(), geometry)
         self.assertTrue(self._send(QtGui.QDropEvent, window.orbit.choices["image_split"][1].center()).isAccepted())
@@ -993,8 +996,8 @@ class WorkbenchQtTests(unittest.TestCase):
         self.assertEqual(preview.body.textFormat(), QtCore.Qt.TextFormat.PlainText)
         window = self.plugin.window
         menu = window._clip_menu(item)
-        self.assertEqual([action.text() for action in menu.actions()], ["放入剪贴板", "锁定", "删除"])
-        menu.actions()[1].trigger()
+        self.assertEqual([action.text() for action in menu.actions()], ["放入剪贴板", "生成二维码", "锁定", "删除"])
+        menu.actions()[2].trigger()
         self.assertTrue(self.plugin.clipboard_items()[0].locked)
         self.assertFalse(self.plugin.clipboard_action("delete", item.key))
         self._clipboard_text("second")
@@ -1297,6 +1300,7 @@ class WorkbenchQtTests(unittest.TestCase):
                     self.assertFalse(rect.intersects(orbit.actions["image_split"]))
 
     def test_dedupe_drop_only_appears_for_multiple_files_and_deletes_duplicates_in_order(self):
+        self.plugin.settings["dedupe_permanent_delete"] = True
         first = self.source.with_name("01_first.bin")
         dup_a = self.source.with_name("02_dup_a.bin")
         unique = self.source.with_name("03_unique.bin")
@@ -1328,8 +1332,22 @@ class WorkbenchQtTests(unittest.TestCase):
         self.assertTrue(unique.exists())
         self.assertFalse(dup_a.exists())
         self.assertFalse(dup_b.exists())
-        self.assertEqual(window._brief, "已删 2 个重复")
+        self.assertEqual(window._brief, "已永久删除 2 个重复")
         self.assertEqual(window.paths, [str(first), str(unique)])
+
+    def test_dedupe_reports_recycle_bin_failure_without_claiming_no_duplicates(self):
+        from model.BackgroundTasks import BackgroundTaskResultError
+        first = self.source.with_name("rb_01.bin")
+        dup_a = self.source.with_name("rb_02.bin")
+        dup_b = self.source.with_name("rb_03.bin")
+        for f in (first, dup_a, dup_b):
+            f.write_bytes(b"identical-recycle-payload")
+        ctx = TaskRunContext(threading.Event(), lambda *_: None, lambda *_: None)
+        with patch("app_plugins.builtin.quick_workbench.file_dedupe._delete_duplicate", side_effect=OSError("回收站不可用")):
+            with self.assertRaises(BackgroundTaskResultError) as err:
+                run_file_dedupe({"files": [str(first), str(dup_a), str(dup_b)], "permanent_delete": False}, ctx)
+        self.assertIn("发现 2 个重复文件，移入回收站失败，原件已保留", str(err.exception))
+        self.assertTrue(first.exists() and dup_a.exists() and dup_b.exists())
 
     def test_dedupe_checks_size_and_head_tail_hash_for_large_files(self):
         head = b"H" * EDGE_BYTES
@@ -1337,19 +1355,25 @@ class WorkbenchQtTests(unittest.TestCase):
         middle_a = b"A" * 1024
         middle_b = b"B" * 1024
         base = self.source.with_name("large_base.dat")
+        exact_dup = self.source.with_name("large_exact_dup.dat")
         same_edges = self.source.with_name("large_same_edges.dat")
         diff_tail = self.source.with_name("large_diff_tail.dat")
         diff_head = self.source.with_name("large_diff_head.dat")
         base.write_bytes(head + middle_a + tail)
+        exact_dup.write_bytes(head + middle_a + tail)
         same_edges.write_bytes(head + middle_b + tail)
         diff_tail.write_bytes(head + middle_a + (b"T" * (EDGE_BYTES - 1) + b"X"))
         diff_head.write_bytes((b"X" + b"H" * (EDGE_BYTES - 1)) + middle_a + tail)
         ctx = TaskRunContext(threading.Event(), lambda *_: None, lambda *_: None)
-        result = run_file_dedupe({"files": [str(base), str(same_edges), str(diff_tail), str(diff_head)]}, ctx)
+        result = run_file_dedupe(
+            {"files": [str(base), str(exact_dup), str(same_edges), str(diff_tail), str(diff_head)], "permanent_delete": True},
+            ctx,
+        )
         self.assertEqual(result["completed"], 1)
-        self.assertEqual(result["deleted"], [str(same_edges)])
+        self.assertEqual(result["deleted"], [str(exact_dup)])
         self.assertTrue(base.exists())
-        self.assertFalse(same_edges.exists())
+        self.assertFalse(exact_dup.exists())
+        self.assertTrue(same_edges.exists())
         self.assertTrue(diff_tail.exists())
         self.assertTrue(diff_head.exists())
 
@@ -1377,6 +1401,7 @@ class WorkbenchQtTests(unittest.TestCase):
             ("settings", "常规与悬浮球"),
             ("qr", "二维码生成"),
             ("totp", "临时 TOTP 验证码"),
+            ("mouse_gestures", "鼠标手势"),
         ])
 
     def test_qr_and_totp_settings_pages_merge_cleanly_without_overwriting_each_other(self):
@@ -1433,7 +1458,9 @@ class WorkbenchQtTests(unittest.TestCase):
         pop = self.plugin._totp_popover
         self.assertIsNotNone(pop)
         self.assertTrue(pop.isVisible())
-        self.assertIsNotNone(pop.session.current())
+        self.assertIsNotNone(pop.session.settings)
+        self.assertTrue(pop.code_btn.isEnabled())
+        self.assertTrue(any(ch.isdigit() for ch in pop.code_btn.text()))
         self.plugin.set_visible(False)
         self.assertFalse(pop.isVisible())
-        self.assertIsNone(pop.session.current())
+        self.assertIsNone(pop.session.settings)

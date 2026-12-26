@@ -96,13 +96,21 @@ class AudioSourceCard(QtWidgets.QFrame):
             self.enabled.setChecked(True)
 
     def choose_file(self):
-        from .custom_pools import create_pool, add_pool_paths
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "固定音频来源", "", ("音频／视频 (*.mp3 *.wav *.flac *.aac *.m4a *.ogg *.opus *.wma *.mp4 *.mov *.mkv *.avi *.webm *.m4v *.mts)" if self.kind == "voice" else "音频 (*.mp3 *.wav *.flac *.aac *.m4a *.ogg *.opus *.wma)"))
         if not path: return
-        # A single-file source uses the same ledger as an ordinary pool, keeping
-        # music seek/undo/profile isolation and failed-export rollback intact.
+        self.apply_files([path])
+
+    def apply_files(self, paths):
+        from .custom_pools import create_pool, add_pool_paths
         from pathlib import Path
-        base = "固定" + ("人声" if self.kind == "voice" else "音乐") + " · " + Path(path).stem[:45]
+        clean_paths = [str(p) for p in (paths or []) if p]
+        if not clean_paths:
+            return False
+        # A single-file or multi-file source uses the same ledger as an ordinary pool, keeping
+        # music seek/undo/profile isolation and failed-export rollback intact.
+        first_stem = Path(clean_paths[0]).stem[:45]
+        suffix = f" 等{len(clean_paths)}条" if len(clean_paths) > 1 else ""
+        base = "固定" + ("人声" if self.kind == "voice" else "音乐") + " · " + first_stem + suffix
         name, number = base, 2
         names = {pool["name"] for pool in self._state.get("resource_pools", [])}
         while name in names:
@@ -110,20 +118,21 @@ class AudioSourceCard(QtWidgets.QFrame):
         pool = None
         try:
             pool = create_pool(self._state, name, self.kind)
-            if not add_pool_paths(pool, [path]):
+            if not add_pool_paths(pool, clean_paths):
                 raise ValueError("音频文件不存在或格式不支持，未修改来源。")
         except (ValueError, OSError) as error:
             if pool is not None:
                 self._state["resource_pools"].remove(pool)
-            self.info.setText(str(error)); return
+            self.info.setText(str(error)); return False
         self._state["settings"][self.role["pool_key"]] = pool["id"]
         self.sync_pools(self._state)
         self.pool.setCurrentIndex(self.pool.findData(pool["id"]))
         self.choose_pool()
         if self.mode is not None:
-            self.mode.setCurrentIndex(self.mode.findData("single"))
+            self.mode.setCurrentIndex(self.mode.findData("rotate" if len(clean_paths) > 1 else "single"))
         self.pool.activated.emit(self.pool.currentIndex())
         self.pool.currentIndexChanged.emit(self.pool.currentIndex())
+        return True
 
     def update_note(self, *_args):
         identifier = self.pool.currentData()

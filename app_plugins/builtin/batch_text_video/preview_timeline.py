@@ -23,9 +23,14 @@ class AnimationTimeline(QtWidgets.QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.duration = None
+        self._compact = False
         root = QtWidgets.QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        heading = QtWidgets.QHBoxLayout()
+        root.setSpacing(2)
+        self._root_layout = root
+        self._heading_widget = QtWidgets.QWidget(self)
+        heading = QtWidgets.QHBoxLayout(self._heading_widget)
+        heading.setContentsMargins(0, 0, 0, 0)
         title = QtWidgets.QLabel('动画快览')
         title.setProperty('workspaceLabel', 'strong')
         heading.addWidget(title)
@@ -33,8 +38,11 @@ class AnimationTimeline(QtWidgets.QWidget):
         self.time_label = QtWidgets.QLabel()
         self.time_label.setProperty('workspaceLabel', 'muted')
         heading.addWidget(self.time_label)
-        root.addLayout(heading)
+        root.addWidget(self._heading_widget)
         row = QtWidgets.QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        self._row_layout = row
         self.start_button, self.end_button = QtWidgets.QToolButton(), QtWidgets.QToolButton()
         self.middle_button = QtWidgets.QToolButton()
         self.middle_button.setText('中间')
@@ -56,6 +64,32 @@ class AnimationTimeline(QtWidgets.QWidget):
         self.end_button.clicked.connect(lambda: self.jump(self.STEPS))
         self.slider.valueChanged.connect(self._changed)
         self.set_duration(None)
+
+    def set_compact(self, compact=True):
+        """Compact mode for embedding directly inside the unified multi-track timeline header."""
+        compact = bool(compact)
+        if self._compact == compact:
+            return
+        self._compact = compact
+        self.setProperty("compactTimeline", compact)
+        if compact:
+            self._heading_widget.hide()
+            self.slider.hide()
+            self._row_layout.addWidget(self.time_label)
+            self.setContentsMargins(0, 0, 0, 0)
+        else:
+            self._heading_widget.show()
+            self.slider.show()
+            self._heading_widget.layout().addWidget(self.time_label)
+
+    def ratio(self):
+        return max(0.0, min(1.0, self.slider.value() / self.STEPS))
+
+    def set_ratio(self, value):
+        clamped = max(0.0, min(1.0, float(value or 0.0)))
+        target = round(clamped * self.STEPS)
+        if self.slider.value() != target:
+            self.slider.setValue(target)
 
     def set_duration(self, value):
         self.duration = float(value) if type(value) in (int, float) and math.isfinite(value) and value > 0 else None

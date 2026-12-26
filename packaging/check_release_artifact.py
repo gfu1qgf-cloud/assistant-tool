@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import re
+import stat
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
@@ -114,6 +115,8 @@ def validate_release_archive(path: str | Path, *, public=False) -> int:
         with ZipFile(archive_path) as archive:
             entries = archive.infolist()
             seen = set()
+            file_entries = set()
+            directories = set()
             violations = []
             for info in entries:
                 name = info.filename.replace("\\", "/")
@@ -121,12 +124,24 @@ def validate_release_archive(path: str | Path, *, public=False) -> int:
                 if (
                     name.startswith("/")
                     or any(part in (".", "..") for part in parts)
-                    or (parts and ":" in parts[0])
+                    or any(":" in part or part.endswith((" ", ".")) for part in parts)
+                    or stat.S_ISLNK(info.external_attr >> 16)
                 ):
                     violations.append(name)
                     continue
                 normalized = "/".join(parts)
-                seen.add(normalized)
+                parent_paths = {"/".join(parts[:i]) for i in range(1, len(parts))}
+                is_dir = name.endswith("/")
+                if (parent_paths & file_entries or normalized in file_entries
+                        or (not is_dir and normalized in directories)):
+                    violations.append(name)
+                    continue
+                directories.update(parent_paths)
+                if is_dir:
+                    directories.add(normalized)
+                else:
+                    file_entries.add(normalized)
+                    seen.add(normalized)
                 # Project developer docs are source-only. Do not reject legal
                 # README/license files supplied by third-party dependencies.
                 if any(parts[index:index + 2] == ['docs', 'developer']
