@@ -1,5 +1,7 @@
 """Bounded audio reads: never decode an entire long track just for indexing."""
 
+from model.ExternalFFmpeg import find_cli
+
 import json
 import math
 import shutil
@@ -15,11 +17,11 @@ SEGMENT_SECONDS = 10.0
 
 def resolve_tools(configured=""):
     configured = str(configured or "").strip()
-    ffmpeg = configured if configured and Path(configured).is_file() else shutil.which(configured or "ffmpeg")
+    ffmpeg = configured if configured and Path(configured).is_file() else (shutil.which(configured) if configured else find_cli("ffmpeg"))
     if not ffmpeg:
         raise FileNotFoundError("找不到 FFmpeg；请在插件设置中指定 ffmpeg.exe")
     sibling = Path(ffmpeg).with_name("ffprobe.exe" if Path(ffmpeg).suffix.lower() == ".exe" else "ffprobe")
-    ffprobe = str(sibling) if sibling.is_file() else shutil.which("ffprobe")
+    ffprobe = str(sibling) if sibling.is_file() else find_cli("ffprobe")
     if not ffprobe:
         raise FileNotFoundError("找不到 FFprobe；请把 ffprobe 放在 FFmpeg 同目录")
     return str(ffmpeg), str(ffprobe)

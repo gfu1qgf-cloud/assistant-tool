@@ -104,9 +104,10 @@ PRIVATE_DIRECTORIES = {
 
 # This migration branch is allowed to produce local test builds only.
 # Remove an item only after documenting reviewed, version-matched evidence.
+CLI_DISTRIBUTION_HOLD = "独立 FFmpeg CLI 的完整对应源码（含外部编码库及构建材料）未齐。"
 PUBLIC_RELEASE_HOLDS = (
     "尚未确认 Qt/PySide6/Qt Multimedia 对应源码、许可文本和 DLL 替换验证。",
-    "独立 FFmpeg CLI 的完整对应源码（含外部编码库及构建材料）未齐。",
+    CLI_DISTRIBUTION_HOLD,
     "尚未核实 OpenCV 内置 FFmpeg 二进制的对应源码与再分发材料。",
     "尚未审完 PyAV 所用 LGPL FFmpeg 对应源码、构建材料与最终产物。",
 )
@@ -118,7 +119,8 @@ GPL_QT_DLL_PREFIXES = (
 
 
 def public_release_blockers(normalized_entries):
-    blockers = list(PUBLIC_RELEASE_HOLDS)
+    blockers = [hold for hold in PUBLIC_RELEASE_HOLDS
+                if hold != CLI_DISTRIBUTION_HOLD or "external-ffmpeg.txt" not in normalized_entries]
     if "local-test-only.txt" in normalized_entries:
         blockers.append("发行包含隔离测试入口。")
     if any(re.search(r"(?:^|/)av\.libs/(?:lib)?x26[45][^/]*\.dll$", entry) for entry in normalized_entries):
@@ -135,6 +137,8 @@ def missing_required_files(seen):
     # internal root; plugins remain under PySide6. Older packages put both
     # libraries under PySide6. Accept the complete pair, not mixed locations.
     missing = REQUIRED_FILES - seen
+    if "external-ffmpeg.txt" in seen:
+        missing -= {name for name in REQUIRED_FILES if name.startswith("_internal/runtime/ffmpeg/")}
     relocated = {"_internal/pyside6/qt6core.dll", "_internal/pyside6/qt6multimedia.dll"}
     if {"_internal/qt6core.dll", "_internal/qt6multimedia.dll"} <= seen:
         missing -= relocated
@@ -205,8 +209,14 @@ def validate_release_archive(path: str | Path, *, public=False, verify_media=Fal
                         and parts[0][6:-5].isdigit() and parts[0].endswith('.json'))
                 ):
                     violations.append(name)
+            external_cli = "external-ffmpeg.txt" in file_entries
+            if external_cli:
+                violations.extend(name for name in file_entries if
+                    name.startswith(("_internal/runtime/ffmpeg/", "runtime/ffmpeg/")) or
+                    name.rsplit("/", 1)[-1] in {"ffmpeg.exe", "ffprobe.exe", "ffplay.exe"})
             if (public or verify_media) and not violations and not missing_required_files(seen):
-                mismatches = verify_archive_media(archive)
+                mismatches = (verify_archive_media(archive, external_cli=True) if external_cli
+                              else verify_archive_media(archive))
     except BadZipFile as error:
         raise ValueError("发布包不是有效的 ZIP 文件或媒体条目损坏") from error
 
@@ -239,16 +249,19 @@ def validate_release_archive(path: str | Path, *, public=False, verify_media=Fal
     return len(entries)
 
 
-def check_public_preflight():
+def check_public_preflight(*, external_cli=False):
     """Reject unresolved distribution obligations before installing/building."""
-    if PUBLIC_RELEASE_HOLDS:
-        raise ValueError("Unresolved public distribution holds:\n- " + "\n- ".join(PUBLIC_RELEASE_HOLDS))
+    entries = {"external-ffmpeg.txt"} if external_cli else set()
+    holds = public_release_blockers(entries)
+    if holds:
+        raise ValueError("Unresolved public distribution holds:\n- " + "\n- ".join(holds))
 
 
 def main() -> int:
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", nargs="?")
+    parser.add_argument("--external-cli", action="store_true", help="plan an external CLI build (preflight only)")
     parser.add_argument("--preflight", action="store_true", help="check static public release holds before building")
     parser.add_argument("--public", action="store_true", help="另外检查闭源对外发行的授权阻断项")
     parser.add_argument("--verify-media", action="store_true", help="检查已固定 PyAV 媒体字节，不等同于发行许可放行")
@@ -257,12 +270,14 @@ def main() -> int:
         if args.archive or args.public or args.verify_media:
             parser.error("--preflight takes no archive or other options")
         try:
-            check_public_preflight()
+            check_public_preflight(external_cli=args.external_cli)
         except ValueError as error:
             print(str(error), file=sys.stderr)
             return 1
         print("Static public release preflight passed; artifact verification is still required.")
         return 0
+    if args.external_cli:
+        parser.error("--external-cli is for preflight only; the archive must prove its own mode")
     if not args.archive:
         parser.error("archive is required")
     try:

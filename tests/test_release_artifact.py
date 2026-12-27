@@ -93,6 +93,17 @@ class ReleaseArtifactTests(unittest.TestCase):
                 archive.writestr(name, "test")
         return archive_path
 
+    def test_external_cli_package_requires_marker_and_rejects_bundled_tools(self):
+        names = [name for name in REQUIRED if not name.startswith("_internal/runtime/ffmpeg/")]
+        with self.assertRaises(ValueError):
+            validate_release_archive(self.make_archive(names))
+        names += ["EXTERNAL-FFMPEG.txt"]
+        self.assertEqual(validate_release_archive(self.make_archive(names)), len(names))
+        for leaked in ("_internal/runtime/ffmpeg/ffmpeg.exe", "somewhere/ffprobe.exe", "runtime/ffmpeg/ffplay.exe"):
+            with self.assertRaises(ValueError):
+                validate_release_archive(self.make_archive(names+[leaked]))
+        self.assertEqual(len(release_guard["public_release_blockers"]({"external-ffmpeg.txt"})),3)
+
     def test_clean_package_passes(self):
         archive = self.make_archive(REQUIRED)
         self.assertEqual(validate_release_archive(archive), len(REQUIRED))

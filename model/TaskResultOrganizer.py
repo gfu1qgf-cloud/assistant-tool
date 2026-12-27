@@ -1,4 +1,6 @@
 
+from model.ExternalFFmpeg import find_cli
+
 from model.AppDataStorage import data_io, data_file, data_directory
 import json
 import os
@@ -278,7 +280,7 @@ def local_video_duration_millis(
     path = Path(file_path)
     effective_config = config if isinstance(config, dict) else {}
     configured_probe = config_str(effective_config, "task_result_ffprobe_path")
-    probe_path = configured_probe or shutil.which("ffprobe") or ""
+    probe_path = configured_probe or find_cli("ffprobe") or ""
     if probe_path and Path(probe_path).is_file():
         try:
             completed = subprocess.run(

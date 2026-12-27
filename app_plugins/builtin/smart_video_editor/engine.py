@@ -6,6 +6,8 @@ the worker, preserving the startup/import order required by this project.
 """
 
 from __future__ import annotations
+
+from model.ExternalFFmpeg import find_cli
 from model.AppDataStorage import data_directory, data_file, data_io
 
 import copy
@@ -4868,7 +4870,7 @@ def _resolve_ffmpeg(settings):
         if found:
             return found
         raise FileNotFoundError(f"智能剪辑编码器不存在：{configured}")
-    found = shutil.which("ffmpeg")
+    found = find_cli("ffmpeg")
     if found:
         return found
     raise FileNotFoundError(
@@ -4946,7 +4948,7 @@ def _media_duration(path, ffmpeg=""):
             ffmpeg_path.with_name("ffprobe.exe"),
             ffmpeg_path.with_name("ffprobe"),
         ])
-    system_probe = shutil.which("ffprobe")
+    system_probe = find_cli("ffprobe")
     if system_probe:
         candidates.append(Path(system_probe))
     for probe in candidates:

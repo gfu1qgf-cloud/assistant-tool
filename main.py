@@ -48,6 +48,9 @@ def install_windows_no_window_default():
 if __name__ == '__main__':
     prepare_source_entrypoint()
     install_windows_no_window_default()
+    if getattr(sys, 'frozen', False) and os.name == 'nt':
+        from model.ExternalFFmpeg import configure_static_cli_path
+        configure_static_cli_path()
 
 # Dispatch without private storage/configuration initialization or Qt imports.
 if len(sys.argv) == 2 and sys.argv[1] == '--lex-worker':
@@ -140,6 +143,15 @@ def main():
         from PYUI.protected_storage_pyui import StorageMonitor
         Dialog.storage_monitor = StorageMonitor(Dialog, storage)
     Dialog.show()
+    if getattr(sys, 'frozen', False) and os.name == 'nt':
+        from model.ExternalFFmpeg import check_cli, DOWNLOAD_URL
+        def remind_external_cli():
+            problem = check_cli()
+            if problem:
+                QtWidgets.QMessageBox.information(Dialog, "外部 FFmpeg", problem +
+                    "\n\n本软件不附带独立 FFmpeg。请从 " + DOWNLOAD_URL +
+                    " 下载 Windows 9.1 release essentials 静态版，解压 bin 文件夹里的三个 EXE 到程序目录 runtime/ffmpeg，或安装到系统 PATH。其他功能仍可使用。")
+        QtCore.QTimer.singleShot(0, remind_external_cli)
     if model_error:
         QtCore.QTimer.singleShot(0, lambda: QtWidgets.QMessageBox.warning(
             Dialog, "离线模式：字幕模型不可用",

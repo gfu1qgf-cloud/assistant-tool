@@ -1,4 +1,6 @@
 """Native-size horizontal composition using the bundled FFmpeg, never editing sources."""
+
+from model.ExternalFFmpeg import find_cli
 from model.AppDataStorage import data_directory, data_file, data_io
 from model.MediaEncoding import nvenc_video_args, run_nvenc_encode
 from dataclasses import dataclass
@@ -27,11 +29,11 @@ def resolve_tools():
     executable = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
     ffmpeg = next((str(root / "runtime" / "ffmpeg" / executable) for root in roots
                    if (root / "runtime" / "ffmpeg" / executable).is_file()), None)
-    ffmpeg = ffmpeg or shutil.which("ffmpeg")
+    ffmpeg = ffmpeg or find_cli("ffmpeg")
     if not ffmpeg:
         raise FileNotFoundError("找不到标准 FFmpeg，请检查程序 runtime/ffmpeg 目录。")
     sibling = Path(ffmpeg).with_name("ffprobe.exe" if os.name == "nt" else "ffprobe")
-    ffprobe = str(sibling) if sibling.is_file() else shutil.which("ffprobe")
+    ffprobe = str(sibling) if sibling.is_file() else find_cli("ffprobe")
     if not ffprobe:
         raise FileNotFoundError("找不到 FFprobe，请将它放在 FFmpeg 同目录。")
     return str(ffmpeg), str(ffprobe)

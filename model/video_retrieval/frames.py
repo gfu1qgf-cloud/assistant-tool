@@ -1,4 +1,6 @@
 """Bounded FFmpeg decoding. No originals or complete videos are copied."""
+
+from model.ExternalFFmpeg import find_cli
 import io
 import json
 import math
@@ -28,11 +30,11 @@ def resolve_tools(configured=''):
     roots = (APP_ROOT, Path(getattr(sys, '_MEIPASS', APP_ROOT / '_internal')))
     ffmpeg = (value if value and Path(value).is_file() else shutil.which(value)) if value else next(
         (str(root / 'runtime/ffmpeg/ffmpeg.exe') for root in roots
-         if (root / 'runtime/ffmpeg/ffmpeg.exe').is_file()), shutil.which('ffmpeg'))
+         if (root / 'runtime/ffmpeg/ffmpeg.exe').is_file()), find_cli('ffmpeg'))
     if not ffmpeg:
         raise FileNotFoundError('找不到 FFmpeg，请在智能搜索 → 视频设置中指定 ffmpeg.exe。')
     sibling = Path(ffmpeg).with_name('ffprobe.exe' if os.name == 'nt' else 'ffprobe')
-    ffprobe = str(sibling) if sibling.is_file() else shutil.which('ffprobe')
+    ffprobe = str(sibling) if sibling.is_file() else find_cli('ffprobe')
     if not ffprobe:
         raise FileNotFoundError('找不到 FFprobe，请将它放在 FFmpeg 同目录。')
     return str(ffmpeg), str(ffprobe)

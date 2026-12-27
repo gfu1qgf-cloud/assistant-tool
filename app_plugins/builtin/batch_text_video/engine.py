@@ -1,4 +1,6 @@
 """One composition pipeline; preparation and final encoding can be scheduled separately."""
+
+from model.ExternalFFmpeg import find_cli
 from model.AppDataStorage import data_directory, data_file, data_io
 from contextlib import contextmanager, ExitStack
 import copy
@@ -75,11 +77,11 @@ def resolve_tools(configured=""):
         roots = [APP_ROOT, Path(getattr(sys, "_MEIPASS", APP_ROOT / "_internal"))]
         ffmpeg = next((str(root / "runtime" / "ffmpeg" / "ffmpeg.exe") for root in roots
                        if (root / "runtime" / "ffmpeg" / "ffmpeg.exe").is_file()), None)
-        ffmpeg = ffmpeg or shutil.which("ffmpeg")
+        ffmpeg = ffmpeg or find_cli("ffmpeg")
     if not ffmpeg:
         raise FileNotFoundError("找不到FFmpeg，请在本插件参数中指定。")
     sibling = Path(ffmpeg).with_name("ffprobe.exe" if os.name == "nt" else "ffprobe")
-    ffprobe = str(sibling) if sibling.is_file() else shutil.which("ffprobe")
+    ffprobe = str(sibling) if sibling.is_file() else find_cli("ffprobe")
     if not ffprobe:
         raise FileNotFoundError("找不到FFprobe，请放到FFmpeg同目录或PATH中。")
     return str(ffmpeg), str(ffprobe)

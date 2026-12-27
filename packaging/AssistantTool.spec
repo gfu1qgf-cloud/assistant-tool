@@ -135,17 +135,18 @@ for family, filename in (("playball", "Playball-Regular.ttf"), ("cinzel", "Cinze
             raise SystemExit("Missing bundled title font resource: " + str(data_file))
         datas.append((str(data_file), data_file.parent.relative_to(project_root).as_posix()))
 
-# Bundle the standard, pinned FFmpeg processes and their original notices.
+# Legacy private QA bundle only; public packages use a user-installed CLI.
+external_cli = os.environ.get("ASSISTANTTOOL_EXTERNAL_CLI", "1") == "1"
 ffmpeg_runtime = project_root / "runtime" / "ffmpeg"
 required_ffmpeg_files = ("ffmpeg.exe", "ffprobe.exe", "ffplay.exe", "LICENSE", "README.txt", "BUILD_INFO.txt")
 missing_ffmpeg_files = [name for name in required_ffmpeg_files if not (ffmpeg_runtime / name).is_file()]
-if missing_ffmpeg_files:
+if missing_ffmpeg_files and not external_cli:
     raise SystemExit("Missing pinned FFmpeg runtime: " + ", ".join(missing_ffmpeg_files)
                      + ". Run: python packaging/fetch_ffmpeg.py")
 if os.environ.get("ASSISTANTTOOL_VERIFIED_MEDIA") == "1":
     _media = run_path(str(project_root / "packaging/media_provenance.py"))
     _expected_cli = _media["CLI_FILES"]
-    _errors = _media["directory_mismatches"](project_root, _expected_cli)
+    _errors = [] if external_cli else _media["directory_mismatches"](project_root, _expected_cli)
     if _errors:
         raise SystemExit("Verified FFmpeg candidate bytes do not match: " + ", ".join(_errors))
     _prepare = run_path(str(project_root / "packaging/prepare_verified_media.py"))
@@ -161,10 +162,11 @@ if os.environ.get("ASSISTANTTOOL_VERIFIED_MEDIA") == "1":
             binaries.append((str(_source), "."))
         else:
             datas.append((str(_source), Path(_name).parent.as_posix()))
-    for _relative in _expected_cli:
-        _file = Path(_relative)
-        datas.append((str(project_root / _file), str(_file.parent).replace(chr(92), "/")))
-else:
+    if not external_cli:
+        for _relative in _expected_cli:
+            _file = Path(_relative)
+            datas.append((str(project_root / _file), str(_file.parent).replace(chr(92), "/")))
+elif not external_cli:
     for runtime_name in required_ffmpeg_files:
         datas.append((str(ffmpeg_runtime / runtime_name), "runtime/ffmpeg"))
 
@@ -248,6 +250,18 @@ if os.environ.get("ASSISTANTTOOL_VERIFIED_MEDIA") == "1":
     a.binaries = _prepare["replace_python_runtime_toc"](a.binaries, _python_bins)
     a.datas = _prepare["replace_python_runtime_toc"](a.datas, _python_data)
 
+if external_cli:
+    def exclude_independent_cli(entries):
+        cli = ffmpeg_runtime.resolve()
+        for dest, source, kind in entries:
+            norm = str(dest).replace(chr(92), "/").casefold()
+            if (Path(source).resolve().is_relative_to(cli) or norm.startswith("runtime/ffmpeg/")
+                    or norm.rsplit("/", 1)[-1] in {"ffmpeg.exe", "ffprobe.exe", "ffplay.exe"}):
+                continue
+            yield dest, source, kind
+    a.binaries = list(exclude_independent_cli(a.binaries))
+    a.datas = list(exclude_independent_cli(a.datas))
+
 pyz = PYZ(a.pure)
 
 exe = EXE(
@@ -278,6 +292,11 @@ coll = COLLECT(
     upx_exclude=[],
     name="AssistantTool",
 )
+
+if external_cli:
+    (Path(DISTPATH) / 'AssistantTool' / 'EXTERNAL-FFMPEG.txt').write_text(
+        'Independent FFmpeg is not supplied. Install a Windows static build from https://ffmpeg.org/download.html#build-windows\n'
+        'Put ffmpeg.exe, ffprobe.exe and ffplay.exe in runtime/ffmpeg beside AssistantTool.exe, or on PATH.\n', encoding='utf-8')
 
 if local_media_probe:
     (Path(DISTPATH) / 'AssistantTool' / 'LOCAL-TEST-ONLY.txt').write_text(

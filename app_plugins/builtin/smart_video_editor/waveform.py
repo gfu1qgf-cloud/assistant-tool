@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from model.ExternalFFmpeg import find_cli
+
 import math
 import os
 import re
@@ -24,7 +26,7 @@ def resolve_ffmpeg(value=""):
         found = shutil.which(configured)
         if found:
             return found
-    return shutil.which("ffmpeg") or ""
+    return find_cli("ffmpeg") or ""
 
 
 def _cache_key(path):

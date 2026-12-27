@@ -1,4 +1,6 @@
 
+from model.ExternalFFmpeg import find_cli
+
 from model.AppDataStorage import data_io, data_file, data_directory
 import random
 import asyncio
@@ -481,7 +483,7 @@ def _speech_ffmpeg():
     for path in (APP_ROOT / "runtime/ffmpeg/ffmpeg.exe", APP_ROOT / "runtime/ffmpeg/ffmpeg"):
         if path.is_file():
             return str(path)
-    found = shutil.which("ffmpeg")
+    found = find_cli("ffmpeg")
     if not found:
         raise FileNotFoundError("长文音频合并需要FFmpeg；请恢复程序的runtime/ffmpeg目录。尚未发送生成请求。")
     return found

@@ -139,3 +139,7 @@ Dependabot 跟踪依赖与 Actions 更新，仓库启用密钥扫描与推送保
 ## 许可
 
 除非仓库所有者另行提供许可证，否则本项目保留全部权利。
+
+
+### 外部 FFmpeg（Windows 发行版）
+发行包不附带独立 FFmpeg、FFprobe、FFplay。请从 [FFmpeg 官方下载入口](https://ffmpeg.org/download.html#build-windows) 选择 Windows builds，推荐 Gyan 的 9.1 release essentials ZIP 静态版。把解压后 `bin` 内三个 EXE 放进软件目录 `runtime/ffmpeg`（也支持 `runtime/ffmpeg/bin`），或使用系统 PATH。软件不会代下载或更新；Qt/PyAV/OpenCV 的媒体 DLL 不应替换。

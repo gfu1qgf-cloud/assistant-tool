@@ -62,9 +62,9 @@ def directory_mismatches(root, expected=None):
             mismatches.append(name)
     return mismatches
 
-def archive_mismatches(archive, expected=None):
+def archive_mismatches(archive, expected=None, *, external_cli=False):
     verify_isolation = expected is None and bool(QT_MEDIA_FILES)
-    expected = RELEASE_MEDIA_FILES if expected is None else expected
+    expected = (RELEASE_MEDIA_FILES if not external_cli else {k: v for k, v in RELEASE_MEDIA_FILES.items() if k not in CLI_FILES}) if expected is None else expected
     index={info.filename.replace(chr(92),"/").casefold(): info for info in archive.infolist() if not info.is_dir()}
     duplicate_names=set()
     seen=set()

@@ -17,6 +17,8 @@ jobs:
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: "utf-8"
+      ASSISTANTTOOL_EXTERNAL_CLI: "1"
+      ASSISTANTTOOL_VERIFIED_MEDIA: "1"
 
     steps:
       - name: Checkout
@@ -31,7 +33,7 @@ jobs:
           cache: pip
 
       - name: Check public distribution holds before expensive build
-        run: python packaging/check_release_artifact.py --preflight
+        run: python packaging/check_release_artifact.py --preflight --external-cli
 
       - name: Require version-specific release notes
         run: python packaging/release_notes.py --version "$env:GITHUB_REF_NAME" --output dist_final/RELEASE_NOTES.md

@@ -1,5 +1,7 @@
 """One final encoding from a deferred filter plan, with cooperative cancellation."""
 
+from model.ExternalFFmpeg import find_cli
+
 from model.AppDataStorage import data_io, data_file, data_directory
 from model.MediaEncoding import run_nvenc_encode
 import json
@@ -28,11 +30,11 @@ def resolve_tools(configured=""):
     ffmpeg = (str(Path(configured).resolve()) if configured and Path(configured).is_file()
               else next((str(root / "runtime" / "ffmpeg" / "ffmpeg.exe") for root in roots
                          if (root / "runtime" / "ffmpeg" / "ffmpeg.exe").is_file()), None))
-    ffmpeg = ffmpeg or shutil.which("ffmpeg")
+    ffmpeg = ffmpeg or find_cli("ffmpeg")
     if not ffmpeg:
         raise FileNotFoundError("找不到随程序提供的 FFmpeg。")
     sibling = Path(ffmpeg).with_name("ffprobe.exe" if os.name == "nt" else "ffprobe")
-    ffprobe = str(sibling) if sibling.is_file() else shutil.which("ffprobe")
+    ffprobe = str(sibling) if sibling.is_file() else find_cli("ffprobe")
     if not ffprobe:
         raise FileNotFoundError("找不到 FFprobe，请放在 FFmpeg 同目录。")
     return ffmpeg, ffprobe

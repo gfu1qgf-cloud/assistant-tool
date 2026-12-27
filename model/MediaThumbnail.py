@@ -4,6 +4,8 @@ FFmpeg does source IO/decoding in a child process. Jobs belong to QApplication,
 not disposable panels; cancellation never waits for a process on the GUI thread.
 No disk cache, private-data copy, OpenCV codec or plugin dependency is involved.
 """
+
+from model.ExternalFFmpeg import find_cli
 import shutil
 import sys
 from pathlib import Path
@@ -24,7 +26,7 @@ def resolve_thumbnail_ffmpeg(configured=''):
         candidate = root / 'runtime' / 'ffmpeg' / name
         if candidate.is_file():
             return str(candidate)
-    return shutil.which('ffmpeg') or ''
+    return find_cli('ffmpeg') or ''
 
 
 class _FrameJob(QtCore.QObject):

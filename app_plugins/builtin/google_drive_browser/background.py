@@ -28,8 +28,10 @@ def prepared_preview(item, path, cache, run):
             duration = float(item.get('videoMediaMetadata', {}).get('durationMillis') or 0) / 1000
             if duration <= 0:
                 import json, subprocess
-                from app_paths import APP_ROOT
-                result = subprocess.run([str(APP_ROOT / 'runtime/ffmpeg/ffprobe.exe'), '-v', 'error',
+                from model.ExternalFFmpeg import find_cli
+                probe = find_cli('ffprobe')
+                if not probe: raise FileNotFoundError('请先安装外部 FFprobe。')
+                result = subprocess.run([probe, '-v', 'error',
                     '-show_entries', 'format=duration', '-of', 'json', str(path)], capture_output=True, timeout=30,
                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                 try: duration = float(json.loads(result.stdout)['format']['duration'])

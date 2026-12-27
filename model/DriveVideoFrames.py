@@ -12,6 +12,7 @@ import threading
 import time
 
 from app_paths import APP_ROOT
+from model.ExternalFFmpeg import find_cli
 
 MAX_READ = 32 * 1024**2
 BLOCK = 1024**2
@@ -47,7 +48,7 @@ class RangeReader:
 
 
 def extract_frame(size, fetch, check, *, seconds=0, ffmpeg=None, timeout=40):
-    binary = Path(ffmpeg or APP_ROOT / 'runtime' / 'ffmpeg' / 'ffmpeg.exe')
+    binary = Path(ffmpeg or find_cli('ffmpeg'))
     if not binary.is_file(): raise ValueError('缺少主程序FFmpeg，无法从视频生成完整缩略图。')
     deadline = time.monotonic() + timeout
     stopped = threading.Event()

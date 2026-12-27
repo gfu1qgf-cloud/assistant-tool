@@ -338,7 +338,8 @@ class DriveBrowserDialog(QtWidgets.QDialog):
             else:
                 if self.player is None:
                     from app_paths import APP_ROOT
-                    self.player = FfplayReviewSurface(ffplay_path=str(APP_ROOT/'runtime/ffmpeg/ffmpeg.exe'), parent=self, preload_enabled=False); self.views.addWidget(self.player)
+                    from model.ExternalFFmpeg import find_cli
+                    self.player = FfplayReviewSurface(ffplay_path=find_cli('ffmpeg'), parent=self, preload_enabled=False); self.views.addWidget(self.player)
                     self.player.positionChanged.connect(self.position_changed); self.player.errorOccurred.connect(self.player_error)
                 self.video_duration = value['duration']; self.player.prepare(self.local, 0, self.video_duration)
                 self.views.setCurrentWidget(self.player); self.play_button.setEnabled(True); self.seek.setEnabled(True)

@@ -1,3 +1,5 @@
+
+from model.ExternalFFmpeg import find_cli
 import copy
 import weakref
 import difflib
@@ -2148,7 +2150,7 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
             sibling = Path(configured).with_name("ffplay.exe")
             if sibling.is_file():
                 ffplay = str(sibling)
-        ffplay = ffplay or shutil.which("ffplay") or ""
+        ffplay = ffplay or find_cli("ffplay") or ""
         if ffplay:
             QtCore.QProcess.startDetached(ffplay, [
                 "-loglevel", "quiet", "-autoexit", "-ss", f"{start:.3f}",
