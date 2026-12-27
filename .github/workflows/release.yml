@@ -30,6 +30,9 @@ jobs:
           python-version: "3.14.10"
           cache: pip
 
+      - name: Check public distribution holds before expensive build
+        run: python packaging/check_release_artifact.py --preflight
+
       - name: Require version-specific release notes
         run: python packaging/release_notes.py --version "$env:GITHUB_REF_NAME" --output dist_final/RELEASE_NOTES.md
 

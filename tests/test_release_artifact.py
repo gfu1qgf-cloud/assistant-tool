@@ -58,6 +58,10 @@ REQUIRED = (
 
 
 class ReleaseArtifactTests(unittest.TestCase):
+    def test_public_preflight_fails_before_build_while_holds_remain(self):
+        with self.assertRaisesRegex(ValueError, "Unresolved public distribution holds"):
+            release_guard["check_public_preflight"]()
+
     def test_qt_pruning_targets_only_unused_modules(self):
         for path in (
             "Qt6Charts.dll", "Qt6Quick3D.dll", "Qt6VirtualKeyboardQml.dll",

@@ -239,13 +239,32 @@ def validate_release_archive(path: str | Path, *, public=False, verify_media=Fal
     return len(entries)
 
 
+def check_public_preflight():
+    """Reject unresolved distribution obligations before installing/building."""
+    if PUBLIC_RELEASE_HOLDS:
+        raise ValueError("Unresolved public distribution holds:\n- " + "\n- ".join(PUBLIC_RELEASE_HOLDS))
+
+
 def main() -> int:
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive")
+    parser.add_argument("archive", nargs="?")
+    parser.add_argument("--preflight", action="store_true", help="check static public release holds before building")
     parser.add_argument("--public", action="store_true", help="另外检查闭源对外发行的授权阻断项")
     parser.add_argument("--verify-media", action="store_true", help="检查已固定 PyAV 媒体字节，不等同于发行许可放行")
     args = parser.parse_args()
+    if args.preflight:
+        if args.archive or args.public or args.verify_media:
+            parser.error("--preflight takes no archive or other options")
+        try:
+            check_public_preflight()
+        except ValueError as error:
+            print(str(error), file=sys.stderr)
+            return 1
+        print("Static public release preflight passed; artifact verification is still required.")
+        return 0
+    if not args.archive:
+        parser.error("archive is required")
     try:
         count = validate_release_archive(args.archive, public=args.public, verify_media=args.verify_media)
     except (OSError, ValueError) as error:
