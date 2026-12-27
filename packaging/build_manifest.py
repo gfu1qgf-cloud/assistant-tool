@@ -26,11 +26,19 @@ def make_manifest(version, commit):
         match = re.search(rf"^\s*{label}:\s*(.+)$", build, re.MULTILINE)
         if match:
             native[label.lower()] = match.group(1).strip()
-    packages = {
-        dist.metadata["Name"]: dist.version
-        for dist in importlib.metadata.distributions()
-        if dist.metadata.get("Name")
-    }
+    # Distributions are yielded in import/search-path order. A later fallback
+    # venv may contain an older distribution with the same normalized name.
+    # Never let its metadata overwrite the active overlay's version.
+    packages = {}
+    seen = set()
+    for dist in importlib.metadata.distributions():
+        name = dist.metadata.get("Name")
+        if not name:
+            continue
+        canonical = re.sub(r"[-_.]+", "-", name).lower()
+        if canonical not in seen:
+            seen.add(canonical)
+            packages[name] = dist.version
     return {
         "version": version,
         "source_commit": commit,

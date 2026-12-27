@@ -28,6 +28,20 @@ class BuildManifestTests(unittest.TestCase):
         self.assertNotIn("hostname", result)
         self.assertNotIn("config", result)
 
+    def test_overlay_metadata_precedes_fallback_venv(self):
+        from types import SimpleNamespace
+        fake_cv = SimpleNamespace(__version__="4.14.0", getBuildInformation=lambda: "")
+        packages = [
+            SimpleNamespace(metadata={"Name": "PySide6_Addons"}, version="6.12.1"),
+            SimpleNamespace(metadata={"Name": "PySide6-Addons"}, version="6.11.2"),
+            SimpleNamespace(metadata={"Name": "shiboken6"}, version="6.12.1"),
+            SimpleNamespace(metadata={"Name": "SHIBOKEN6"}, version="6.11.2"),
+        ]
+        with patch.dict(sys.modules, {"cv2": fake_cv, "numpy": SimpleNamespace(__version__="2.5.4")}):
+            with patch.object(module.importlib.metadata, "distributions", return_value=packages):
+                result = module.make_manifest("v3.5.4", "a" * 40)
+        self.assertEqual(result["installed_dependencies"], {"PySide6_Addons": "6.12.1", "shiboken6": "6.12.1"})
+
     def test_old_native_stack_fails(self):
         from types import SimpleNamespace
         with patch.dict(sys.modules, {"cv2": SimpleNamespace(__version__="4.11.0"), "numpy": SimpleNamespace(__version__="1.26.4")}):
