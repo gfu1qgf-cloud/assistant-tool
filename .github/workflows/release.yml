@@ -41,6 +41,8 @@ jobs:
           $python = Join-Path $scripts python.exe
           & $python -m pip install "pip==26.2.1"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -m pip --isolated install --no-deps --index-url https://download.pytorch.org/whl/cpu -r packaging/requirements-cpu.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -m pip install -r requirements.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -m pip install -r packaging/requirements-build.txt
@@ -58,6 +60,9 @@ jobs:
 
       - name: Fetch pinned offline LEX editor
         run: python tools/fetch_lex_editor.py
+
+      - name: Check exact release candidate environment
+        run: python packaging/check_source_environment.py
 
       - name: Run tests
         env:

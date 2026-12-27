@@ -16,6 +16,21 @@ FFMPEG_FILES = {
     "av/_assistant_ffmpeg/swscale-9.dll": (12972032, "97587940fa9003e2b245b8b5fea040c57c0dd1561cfa05b0cd0e93b29a4aad28"),
     "av-17.1.0.dist-info/licenses/FFmpeg-LICENSE.txt": (7651, "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768"),
 }
+# Matches both the OpenCV 3rd-party source archive and the actual frozen DLL.
+OPENCV_FILES = {
+    "cv2/opencv_videoio_ffmpeg4140_64.dll": (30518784, "131d7657a173f659de69e1e331916e4a9c0d8cf7bde7201a6988af6056b94853"),
+}
+# Exact member digests of the currently pinned Gyan 9.0.2 archive.
+# Change these together with fetch_ffmpeg.py when an alternate is approved.
+CLI_FILES = {
+    "runtime/ffmpeg/ffmpeg.exe": (105423872, "3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec"),
+    "runtime/ffmpeg/ffprobe.exe": (105221120, "f0d36ecbbdd3bcfac3efa078c96c7271c2e68b3810595552ac3b7f17e9a65c52"),
+    "runtime/ffmpeg/ffplay.exe": (106903552, "befbbd00a25965365f7fb3eed6ad5aa5f805eb70fabc567883a006de3b26c06f"),
+    "runtime/ffmpeg/LICENSE": (35147, "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"),
+    "runtime/ffmpeg/README.txt": (41577, "0342de6bb39dd421cbec2c00d89ad274b640d75ad3f2cab09ffd647ce2d8f949"),
+}
+RELEASE_MEDIA_FILES = {**FFMPEG_FILES, **OPENCV_FILES, **CLI_FILES}
+
 def directory_mismatches(root, expected=None):
     expected = FFMPEG_FILES if expected is None else expected
     root=Path(root)
@@ -34,7 +49,7 @@ def directory_mismatches(root, expected=None):
     return mismatches
 
 def archive_mismatches(archive, expected=None):
-    expected = FFMPEG_FILES if expected is None else expected
+    expected = RELEASE_MEDIA_FILES if expected is None else expected
     index={info.filename.replace(chr(92),"/").casefold(): info for info in archive.infolist() if not info.is_dir()}
     duplicate_names=set()
     seen=set()

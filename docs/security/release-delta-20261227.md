@@ -49,3 +49,14 @@
 - 独立 CLI：官方 `n9.0.2` 标签提交 `946fcce07b6dcd0331c8cc609192aeff5e1924f8` 与现有 Gyan 包记录一致，但[上游对应源码请求](https://github.com/GyanD/codexffmpeg/issues/260)尚未公开所需的完整外部库源码、补丁与构建材料。仅有 FFmpeg 主仓库或许可证不能消除此缺口。现有 CLI 和默认功能没有被替换。
 - 在隔离区评估了公开构建脚本的另一套 CLI 9.1（[月末固定发行版](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45)，构建仓库提交 `c749f2e6531ef8ff4b83c5babe7af739d5243aa6`）。三个工具能启动，ASS 字幕、x264/x265、NVENC/QSV 等列于构建清单，实测 H.264 + AAC 编码通过。它不是原构建的无差异替代：滤镜清单没有原版 `drawvg`，外部编码器清单没有 `libvo_amrwbenc`、`libgsm`、`libgsm_ms` 和 `libspeex`；尚未验证所有目标机器上的硬件编码或旧媒体兼容。未切换默认版本。
 - 干净 CI 改用独立虚拟环境的固定 LGPL PyAV，而不是依赖 PyPI wheel 解析结果；产物检查要求七个经过选择的动态库及对应许可与来源文本。版本审核报告在打包检查通过后才加入发布附件。
+
+
+## 09:29–09:49 后续修复及源码环境验收
+
+- Git本地提交 b73d7ac：锁定 PyAV 七个 LGPL DLL、上游许可的实际大小及 SHA-256；复用已有环境时先验字节再导入，正式包检查也实际计算归档成员摘要。此前测试 EXE 虽然具备正确文件名，但七个 DLL 与新固定归档均不一致；新的候选库全部匹配。针对篡改同长度文件的测试通过。没有放开任何公开发行门禁。
+- Git本地提交 32567a0：在 761426e 隔离快照中对固定替代 FFmpeg 9.1 候选实跑16组媒体测试，首次6组失败。定位为 n9.1/夜间构建版本标记使滤镜脚本选项判断错误，以及9.1把输入队列选项改为只在输出端有效。修复按真实能力选择输入队列、兼容版本识别；六组失败回归和两组新增相关测试全部通过。候选累计18组共294项，284通过、10跳过；原9.0.2用修复后同样8组复测，99通过、3跳过、无失败。没有替换当前CLI，也没有宣称所有硬件及全部编码器兼容。
+- 候选 FFmpeg 9.1 ZIP SHA-256 9eed0a1d7afe36f2ecb44c03104a545c62ef87cc017f7d862ea18bffe0204a14 已同[发行页校验清单](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/checksums.sha256)匹配。固定构建脚本提交 c749f2e6531ef8ff4b83c5babe7af739d5243aa6 ZIP SHA-256 022b306315be58186b80424d3b3cc17a643e3d8c78e90998f70f1e1c2d381089；精确 FFmpeg 核心源码提交 b19b76de5528db185d0887a931957afbb16d3194 tar.gz SHA-256 aab7b57247ee1720666494eb857fe779e43ff41284c897ac08f9b64de5b0b3e5。构建脚本源引用清单另见 [候选来源清单](ffmpeg-9.1-candidate-source-inventory.md)。尚未核齐选中配置的所有外部依赖及实际构建流程。
+- OpenCV 源归档 SHA-256 e8b2f7513207b8ed28151f639668e708a357d49fe2d2236e9a508f55e9e19b4b 内部64位 DLL 同实际旧测试包、本机安装库 SHA-256 131d7657a173f659de69e1e331916e4a9c0d8cf7bde7201a6988af6056b94853 一致。原上游 OpenH264 API 归档只有32字节；构建及归档脚本引用旧 codec/api/svc 路径，而 v2.5.0 的官方源码实际为 codec/api/wels（四个 codec 头文件及 LICENSE 均存在）。已从 [v2.5.0 固定标签](https://github.com/cisco/openh264/tree/v2.5.0)下载完整源码 SHA-256 94c8ca364db990047ec4ec3481b04ce0d791e62561ef5601443011bdc00825e3。原测试包未包含单独 OpenH264 DLL，上游包装器按需动态加载。此记录补充了接口源码，但不证明旧脚本可原样重建，也不单独宣告授权放行。
+- 日常源码环境已更新，而非生成 EXE：备份原 PyAV/filelock/pip 后，安装官方固定 wheel；PyAV 实际解码 AAC，OpenCV 实际读取 MP4，Qt 6.11.2。现有 FFmpeg 三个 EXE、LICENSE、README 与固定9.0.2上游归档逐字节匹配，不替换。此前本机缺失的 Monaco 0.52.2 通过原始 npm SHA-512 验证安装，106文件总14,008,004字节，目录清单 SHA-256 6474e87eccbae13810b772266e7eac30a2092bac963b4bb1ef8daf79cbbf7412。CI 明确先安装同样的官方 CPU Torch / Torchaudio wheel（2.13.0+cpu / 2.11.0+cpu），随后与本机共用 packaging/check_source_environment.py 验收；136项规范化依赖精确匹配，媒体字节及LEX完整目录通过，pip check无冲突。新环境9组回归共67项，66通过、1按原规则跳过；离屏WebEngine有图形后端警告，LEX功能测试通过。没有启动用户生产项目、上传、推送、打标签或生成EXE。
+
+**公开发行仍未放行。** 本机已与当前正式版候选的固定依赖和资源对齐，可以用源码日常测试；若后续正式版候选切换FFmpeg/Qt/其他媒体依赖，必须再用同一个检查更新并复测。Qt本体兼容可替换验证、四套媒体对应源码及许可材料的最终审查、全量回归，以及真正的干净冻结包验证仍需完成。

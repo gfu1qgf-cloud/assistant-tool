@@ -35,6 +35,7 @@ REQUIRED = (
     "_internal/runtime/ffmpeg/LICENSE",
     "_internal/runtime/ffmpeg/README.txt",
     "_internal/runtime/ffmpeg/BUILD_INFO.txt",
+    "_internal/cv2/opencv_videoio_ffmpeg4140_64.dll",
     "_internal/av/_assistant_ffmpeg/avcodec-62.dll",
     "_internal/av/_assistant_ffmpeg/avdevice-62.dll",
     "_internal/av/_assistant_ffmpeg/avfilter-11.dll",
@@ -108,6 +109,10 @@ class ReleaseArtifactTests(unittest.TestCase):
         archive = self.make_archive(REQUIRED)
         with self.assertRaisesRegex(ValueError, "PyAV 固定媒体文件字节校验失败"):
             validate_release_archive(archive,verify_media=True)
+        with self.assertRaisesRegex(ValueError, "OpenCV 固定视频后端字节校验失败"):
+            validate_release_archive(archive,verify_media=True)
+        with self.assertRaisesRegex(ValueError, "opencv_videoio_ffmpeg"):
+            validate_release_archive(self.make_archive([name for name in REQUIRED if "opencv_videoio_ffmpeg" not in name]))
         media=run_path(str(Path(__file__).resolve().parents[1]/"packaging/media_provenance.py"))
         with tempfile.TemporaryDirectory() as directory:
             path=Path(directory)/"media.zip"

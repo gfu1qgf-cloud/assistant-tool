@@ -25,7 +25,14 @@ docs/developer/...              开发手册与示例，不随 EXE 发布
 
 ```powershell
 py -3.14 -m venv .venv-py314
+.\.venv-py314\Scripts\python.exe -m pip install pip==26.2.1
+.\.venv-py314\Scripts\python.exe -m pip --isolated install --no-deps --index-url https://download.pytorch.org/whl/cpu -r packaging/requirements-cpu.txt
 .\.venv-py314\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv-py314\Scripts\python.exe -m pip install -r packaging/requirements-build.txt
+.\.venv-py314\Scripts\python.exe packaging/install_source_media.py
+.\.venv-py314\Scripts\python.exe packaging/fetch_ffmpeg.py
+.\.venv-py314\Scripts\python.exe tools/fetch_lex_editor.py
+.\.venv-py314\Scripts\python.exe packaging/check_source_environment.py
 .\.venv-py314\Scripts\python.exe main.py
 ```
 

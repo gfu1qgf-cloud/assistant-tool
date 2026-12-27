@@ -32,6 +32,7 @@ REQUIRED_FILES = {
     "_internal/runtime/ffmpeg/license",
     "_internal/runtime/ffmpeg/readme.txt",
     "_internal/runtime/ffmpeg/build_info.txt",
+    "_internal/cv2/opencv_videoio_ffmpeg4140_64.dll",
     "_internal/av/_assistant_ffmpeg/avcodec-62.dll",
     "_internal/av/_assistant_ffmpeg/avdevice-62.dll",
     "_internal/av/_assistant_ffmpeg/avfilter-11.dll",
@@ -134,6 +135,7 @@ def validate_release_archive(path: str | Path, *, public=False, verify_media=Fal
     archive_path = Path(path)
     if not archive_path.is_file():
         raise ValueError(f"发布包不存在：{archive_path}")
+    mismatches = []
     try:
         with ZipFile(archive_path) as archive:
             entries = archive.infolist()
@@ -192,8 +194,10 @@ def validate_release_archive(path: str | Path, *, public=False, verify_media=Fal
                         and parts[0][6:-5].isdigit() and parts[0].endswith('.json'))
                 ):
                     violations.append(name)
+            if (public or verify_media) and not violations and not (REQUIRED_FILES - seen):
+                mismatches = verify_archive_media(archive)
     except BadZipFile as error:
-        raise ValueError("发布包不是有效的 ZIP 文件") from error
+        raise ValueError("发布包不是有效的 ZIP 文件或媒体条目损坏") from error
 
     missing = sorted(REQUIRED_FILES - seen)
     if missing or violations:
@@ -204,14 +208,16 @@ def validate_release_archive(path: str | Path, *, public=False, verify_media=Fal
             details.append("发现私有数据、仅供源码的开发文档或不安全路径：" + "、".join(violations[:10]))
         raise ValueError("；".join(details))
     blockers = public_release_blockers(seen) if public else []
-    if public or verify_media:
-        try:
-            with ZipFile(archive_path) as archive:
-                mismatches = verify_archive_media(archive)
-        except BadZipFile as error:
-            raise ValueError("发布包媒体校验失败：ZIP 文件损坏。") from error
-        if mismatches:
-            blockers.append("PyAV 固定媒体文件字节校验失败：" + "、".join(mismatches))
+    if mismatches:
+        pyav = [name for name in mismatches if name.startswith("av")]
+        opencv = [name for name in mismatches if name.startswith("cv2/")]
+        if pyav:
+            blockers.append("PyAV 固定媒体文件字节校验失败：" + "、".join(pyav))
+        if opencv:
+            blockers.append("OpenCV 固定视频后端字节校验失败：" + "、".join(opencv))
+        cli = [name for name in mismatches if name.startswith("runtime/ffmpeg/")]
+        if cli:
+            blockers.append("独立 FFmpeg 固定文件字节校验失败：" + "、".join(cli))
     if blockers:
         if public:
             raise ValueError("此包仅供本机测试，禁止发布：\n- " + "\n- ".join(blockers))
