@@ -163,7 +163,7 @@ def cycle(feed, start=None, end=None):
             if ai:
                 source = np.frombuffer(data, np.uint8).reshape(h, w, 4)
                 rgb, alpha = predictor.predict(source[:, :, :3])
-                result = refine(rgb, alpha, source[:, :, 3], p)
+                result = refine(rgb, alpha, source[:, :, 3], p, source_rgb=source[:, :, :3])
                 if getattr(spec,'fit_mode','fixed')=='cover':
                     rh,rw=result.shape[:2];cw,ch=min(rw,round(rh*spec.width/spec.height)),min(rh,round(rw*spec.height/spec.width))
                     xx,yy=(rw-cw)//2,(rh-ch)//2;result=result[yy:yy+ch,xx:xx+cw]

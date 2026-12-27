@@ -3,6 +3,7 @@ import copy
 import json
 import re
 from pathlib import Path
+from model.AppDataStorage import data_file
 
 from model.SensitiveData import redact_sensitive_text
 
@@ -22,7 +23,7 @@ SPECS = {
 def read_graph(filename):
     if not filename:
         raise ValueError("请选择可信工作流的 API JSON。")
-    with Path(filename).open("rb") as stream:
+    with data_file(filename).open("rb") as stream:
         encoded = stream.read(GRAPH_LIMIT + 1)
     if len(encoded) > GRAPH_LIMIT:
         raise ValueError("工作流 JSON 超过 4 MB。")

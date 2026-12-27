@@ -269,6 +269,14 @@ class ResolveTransferTests(unittest.TestCase):
         self.music = self.root / "music.wav"
         for path in (self.video, self.music):
             path.write_bytes(b"source fixture")
+        # The production transfer now uses a persistent session. Never let an
+        # old one-shot request mock accidentally start a real Resolve worker.
+        def session_request(action, **payload):
+            if not isinstance(davinci_transfer.request, Mock):
+                raise AssertionError("Resolve request must be mocked in this fixture")
+            return davinci_transfer.request(action, **payload)
+        self.enterContext(patch.object(davinci_transfer, "SmartEditSession",
+            side_effect=lambda **kw: contextlib.nullcontext(SimpleNamespace(request=session_request))))
         self.timeline = Timeline()
         self.pool = Pool(self.timeline)
         self.project = SimpleNamespace(
@@ -1171,9 +1179,18 @@ os._exit(8)
         )
         settings = dict(helper.DEFAULTS, begin_index=17, video_track=1, audio_track=2,
                         output_root=str(self.root), auto_start_render=False, preflight_alignment=True)
-        # The original script owns output naming and numbering.
+        # The installed helper owns output naming and numbering. New builds
+        # require explicit approval if fixture source folders (42) differ from
+        # export folders (17/18). Exercise both branches on the fake project.
         with contextlib.redirect_stdout(io.StringIO()):
-            jobs = helper.execute_export(project, self.timeline, settings)
+            if hasattr(helper, "check_render_directory_numbers"):
+                self.assertEqual(helper.execute_export(project, self.timeline, settings), [])
+                self.assertEqual(render_settings, [])
+                with patch.object(helper, "show_message_dialog", return_value=True) as confirm:
+                    jobs = helper.execute_export(project, self.timeline, settings, ui=object())
+                confirm.assert_called_once()
+            else:
+                jobs = helper.execute_export(project, self.timeline, settings)
         self.assertEqual(jobs, ["job-1", "job-2"])
         self.assertEqual([(row["MarkIn"], row["MarkOut"]) for row in render_settings], [(100, 190), (340, 430)])
         self.assertEqual([Path(row["TargetDir"]).name for row in render_settings], ["17", "18"])

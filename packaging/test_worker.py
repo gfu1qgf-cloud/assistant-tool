@@ -18,10 +18,45 @@ def run_module(root, module):
     sys.path[:0] = [str(root), str(root / 'tests')]
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
     os.environ.update(HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1')
-    def no_network(*args, **kwargs):
+    import weakref
+    original_bind = socket.socket.bind
+    original_connect = socket.socket.connect
+    original_connect_ex = socket.socket.connect_ex
+    fixture_listeners = weakref.WeakSet()
+
+    def checked_bind(sock, address):
+        result = original_bind(sock, address)
+        # Only explicit test-owned loopback listeners, never existing local
+        # services or the public internet. The disconnect receipt test needs
+        # a real HTTP framing failure on its temporary in-process server.
+        if (module == 'test_packet_video' and sock.family in (socket.AF_INET, socket.AF_INET6)
+                and isinstance(address, tuple) and address[0] in ('127.0.0.1', '::1')
+                and sock.type == socket.SOCK_STREAM):
+            fixture_listeners.add(sock)
+        return result
+
+    def require_fixture(address):
+        if isinstance(address, tuple) and len(address) >= 2 and address[0] in ('127.0.0.1', '::1'):
+            for listener in list(fixture_listeners):
+                try:
+                    if (listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
+                            and listener.getsockname()[:2] == address[:2]):
+                        return
+                except OSError:
+                    continue
         raise AssertionError('Unmocked network access is forbidden in release tests')
-    socket.socket.connect = no_network
-    socket.socket.connect_ex = no_network
+
+    def checked_connect(sock, address):
+        require_fixture(address)
+        return original_connect(sock, address)
+
+    def checked_connect_ex(sock, address):
+        require_fixture(address)
+        return original_connect_ex(sock, address)
+
+    socket.socket.bind = checked_bind
+    socket.socket.connect = checked_connect
+    socket.socket.connect_ex = checked_connect_ex
     callbacks = []
     def callback_error(kind, value, trace):
         callbacks.append(str(value))

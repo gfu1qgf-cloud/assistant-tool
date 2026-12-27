@@ -27,6 +27,16 @@ class NativeSubtitleCloudTests(unittest.TestCase):
     def layer(self, code):
         return normalize_layers([cloud.apply_template(new_caption(), cloud.catalog()[code])])[0]
 
+    def test_subpixel_font_outline_does_not_abort_low_resolution_export(self):
+        from app_plugins.builtin.batch_text_video.captions import _uncached_glyph
+        layer = self.layer('S-1096')
+        layer.update(font='Segoe UI', font_weight=700, letter_spacing=0)
+        result = _uncached_glyph('an', layer, 3.29784694139087, native=True)
+        self.assertFalse(result['_native_path'].isEmpty())
+        self.assertGreater(result['width'], 0)
+        self.assertLess(result['width'], 12)
+        self.assertEqual(result['_cluster_edges'][-1], result['width'])
+
     def test_catalog_covers_both_classes_and_cross_category_codes(self):
         rows = cloud.catalog()
         self.assertEqual(len(rows), 951)

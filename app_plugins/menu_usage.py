@@ -2,6 +2,7 @@
 import json
 import math
 import time
+from model.AppDataStorage import require_managed_file
 
 
 PRIMARY_LIMIT = 8
@@ -14,7 +15,7 @@ _LIMIT_BYTES = 256 * 1024
 
 class PluginMenuUsage:
     def __init__(self, file, clock=None):
-        self.file = file
+        self.file = require_managed_file(file)
         self.clock = clock or time.time
         self.entries = {}
         self.loaded = False

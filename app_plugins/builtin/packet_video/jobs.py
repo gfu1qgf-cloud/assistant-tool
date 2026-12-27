@@ -6,7 +6,7 @@ import time
 from uuid import UUID, uuid4
 
 from app_plugins.builtin.video_stitch.engine import probe, resolve_tools, run_process
-from model.AppDataStorage import data_file
+from model.AppDataStorage import data_file, data_directory, data_io, require_managed_file
 from model.MediaStorage import require_media_output
 from model.BackgroundTasks import TaskCancellationToken
 from .client import ComfyError, ConnectionLost, output_item, tunnel
@@ -66,7 +66,7 @@ def _collect(client, state, ctx, ffmpeg, ffprobe):
     item = output_item(record, state["output_node"])
     folder = Path(state["directory"]) / f"Packet_{job_id}"
     require_media_output(folder / "成片.mp4")
-    folder.mkdir(exist_ok=True)
+    data_directory(folder).ensure(parents=False, exist_ok=True)
     final, workflow = folder / "成片.mp4", folder / "工作流-API.json"
     cancel = TaskCancellationToken(ctx)
     def verify(path):
@@ -80,7 +80,7 @@ def _collect(client, state, ctx, ffmpeg, ffprobe):
         return media
     if not final.is_file():
         ctx.report("正在下载成品")
-        with tempfile.NamedTemporaryFile(dir=folder, suffix=".part.mp4", delete=False) as stream:
+        with data_io.NamedTemporaryFile(dir=folder, suffix=".part.mp4", delete=False) as stream:
             temporary = Path(stream.name)
             try:
                 client.download(item, stream, ctx)
@@ -89,10 +89,18 @@ def _collect(client, state, ctx, ffmpeg, ffprobe):
                 media = verify(temporary)
                 if final.exists():
                     raise ComfyError("本地已有成片，未覆盖原文件。")
-                os.replace(temporary, final)
+                # Publish without overwriting even if another process wins the
+                # race after the exists() check. Keep the receipt on conflict.
+                try:
+                    if os.name == 'nt':
+                        data_io.rename(temporary, final)
+                    else:
+                        data_io.link(temporary, final)
+                except FileExistsError as error:
+                    raise ComfyError("本地已有成片，未覆盖原文件。") from error
             finally:
                 stream.close()
-                temporary.unlink(missing_ok=True)
+                data_file(temporary).remove(missing_ok=True)
     else:
         media = verify(final)
     if not workflow.is_file():
@@ -102,6 +110,7 @@ def _collect(client, state, ctx, ffmpeg, ffprobe):
 
 
 def run_job(payload, ctx, receipt):
+    receipt = require_managed_file(receipt)
     ffmpeg, ffprobe = resolve_tools()
     state = payload.get("receipt")
     directory = Path((state or payload)["directory"])

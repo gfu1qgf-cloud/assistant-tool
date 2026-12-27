@@ -24,7 +24,47 @@ class ReleaseTestRunnerTests(unittest.TestCase):
         self.assertIn("str(root / 'tests')", worker)
         self.assertIn('TemporaryDirectory', worker)
         self.assertIn('not callbacks', worker)
-        self.assertIn('socket.socket.connect = no_network', worker)
+        self.assertIn('socket.socket.bind = checked_bind', worker)
+        self.assertIn('socket.socket.connect = checked_connect', worker)
+        self.assertIn('socket.socket.connect_ex = checked_connect_ex', worker)
+
+    def test_network_guard_allows_only_the_designated_fixture_listener(self):
+        import ast
+        import socket
+        import weakref
+        from unittest.mock import Mock
+        tree=ast.parse((ROOT/'packaging/test_worker.py').read_text('utf8'))
+        run=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='run_module')
+        names={'checked_bind','require_fixture','checked_connect','checked_connect_ex'}
+        functions=[node for node in run.body if isinstance(node,ast.FunctionDef) and node.name in names]
+        self.assertEqual({node.name for node in functions},names)
+        ns=dict(socket=socket,fixture_listeners=weakref.WeakSet(),module='test_packet_video',
+                original_bind=Mock(),original_connect=Mock(),original_connect_ex=Mock())
+        # Exercise the real guard definitions with fake socket operations, never
+        # make a network connection in a release-test runner unit test.
+        exec(compile(ast.Module(body=functions,type_ignores=[]),'<guard fixture>','exec'),ns)
+        class Fixture:
+            family=socket.AF_INET
+            type=socket.SOCK_STREAM
+            listening=False
+            def getsockname(self):return ('127.0.0.1',54321)
+            def getsockopt(self,*_):return int(self.listening)
+        listener=Fixture(); client=Fixture()
+        for connect in ('checked_connect','checked_connect_ex'):
+            with self.assertRaises(AssertionError):ns[connect](client,('192.0.2.1',54321))
+            with self.assertRaises(AssertionError):ns[connect](client,listener.getsockname())
+        ns['checked_bind'](listener,listener.getsockname())
+        with self.assertRaises(AssertionError):ns['checked_connect'](client,listener.getsockname())
+        listener.listening=True
+        with self.assertRaises(AssertionError):ns['checked_connect'](client,('127.0.0.1',54322))
+        ns['original_connect'].assert_not_called(); ns['original_connect_ex'].assert_not_called()
+        ns['checked_connect'](client,listener.getsockname())
+        ns['checked_connect_ex'](client,listener.getsockname())
+        ns['original_connect'].assert_called_once_with(client,listener.getsockname())
+        ns['original_connect_ex'].assert_called_once_with(client,listener.getsockname())
+        ns['fixture_listeners'].clear(); ns['module']='test_release_test_runner'
+        ns['checked_bind'](listener,listener.getsockname())
+        with self.assertRaises(AssertionError):ns['checked_connect'](client,listener.getsockname())
 
     def test_nonzero_exit_is_preserved_not_relabelled_as_pass(self):
         import subprocess

@@ -266,7 +266,8 @@ class GroupChatDialog(AIClientDialog):
         # Pin every credential before the first member can incur generation cost.
         connections={provider:pin_provider_config(self.connection_snapshot(),provider) for provider in {m['provider'] for m in config['members']}}
         signature=json.dumps(config,ensure_ascii=False,sort_keys=True)
-        if not self.consent or (self._group_consent_signature is not None and self._group_consent_signature!=signature):
+        has_cloud=any(m['provider']!='local' for m in config['members'])
+        if has_cloud and (not self.consent or (self._group_consent_signature is not None and self._group_consent_signature!=signature)):
             box=QtWidgets.QMessageBox(self);box.setWindowTitle('开始AI群聊')
             box.setTextFormat(QtCore.Qt.TextFormat.PlainText)
             box.setText('问题、图片与相关群聊历史会发给以下成员的服务商：\n'+ '\n'.join(m['name']+'：'+PROVIDERS[m['provider']]+' / '+m['model'] for m in config['members'])+
@@ -275,7 +276,8 @@ class GroupChatDialog(AIClientDialog):
             box.setDefaultButton(QtWidgets.QMessageBox.StandardButton.No)
             if box.exec()!=QtWidgets.QMessageBox.StandardButton.Yes:return
             self.consent=True
-        self._group_consent_signature=signature
+        if has_cloud:
+            self._group_consent_signature=signature
         self.store.context_preview(self.current_id,text,images,options,before_prompt_id=source_id)
         if self.current_id is None:self.current_id=self.store.create(self.provider.currentData(),self.model_id(),options)
         self.save_draft()

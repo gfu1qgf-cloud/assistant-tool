@@ -48,7 +48,9 @@ class WorkspaceNavigationTests(unittest.TestCase):
         dialog = self.dialog
         self.assertEqual(dialog.current_id, '40')
         self.assertEqual(dialog.project_selector.currentData(), 'default')
-        self.assertEqual(dialog.navigation.findChildren(QtWidgets.QPushButton), [])
+        buttons = dialog.navigation.findChildren(QtWidgets.QPushButton)
+        self.assertTrue({"导文案", "导目录", "一键开跑"} <= {button.text() for button in buttons})
+        self.assertIn(dialog.quick_pair_btn, dialog.navigation.findChildren(QtWidgets.QToolButton))
         dialog.show_design()
         self.assertIs(dialog.tabs.currentWidget(), dialog.layer_panel.catalog)
         self.assertEqual(dialog.right_tabs.currentIndex(), 0)

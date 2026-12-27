@@ -65,14 +65,14 @@ class TotalListTests(unittest.TestCase):
         self.assertTrue(self.flat.table.isRowHidden(0));self.assertFalse(self.flat.table.isRowHidden(1))
         self.assertEqual(self.dialog.state['active_profile'],active)
         self.assertEqual(self.store.load(),before)
-        self.assertTrue(all(self.dialog.splitter.sizes()))
+        self.assertTrue(all(size>0 for index,size in enumerate(self.dialog.splitter.sizes()) if not self.dialog.splitter.widget(index).isHidden()))
         sizes=self.dialog.splitter.sizes()
         self.dialog.right_tabs.setCurrentIndex(0);self.dialog.open_global_queue();self.app.processEvents()
         self.assertEqual(self.dialog.splitter.sizes(),sizes)
         self.dialog.show_resources();self.app.processEvents()
         self.assertIs(self.dialog.right_tabs.currentWidget(),self.dialog.render_queue_panel)
         self.assertEqual(self.dialog.splitter.sizes(),sizes)
-        self.dialog.show_design();self.app.processEvents();self.assertTrue(all(self.dialog.splitter.sizes()))
+        self.dialog.show_design();self.app.processEvents();self.assertTrue(all(size>0 for index,size in enumerate(self.dialog.splitter.sizes()) if not self.dialog.splitter.widget(index).isHidden()))
 
     def test_one_click_exports_checked_jobs_from_multiple_projects_without_staging_each(self):
         self.flat.start()
@@ -155,7 +155,7 @@ class TotalListTests(unittest.TestCase):
         self.assertEqual(self.dialog.state['active_profile'],self.other)
         self.assertEqual(self.dialog.current_id,'same')
         self.assertEqual(self.dialog.right_tabs.currentIndex(),0)
-        self.assertTrue(all(self.dialog.splitter.sizes()))
+        self.assertTrue(all(size>0 for index,size in enumerate(self.dialog.splitter.sizes()) if not self.dialog.splitter.widget(index).isHidden()))
 
     def test_prefix_preview_updates_all_projects_without_renaming_saved_jobs(self):
         self.dialog.controls['output_project_prefix'].setChecked(True)

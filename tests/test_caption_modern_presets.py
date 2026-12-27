@@ -125,6 +125,7 @@ class ModernCaptionTests(unittest.TestCase):
         changes = QtTest.QSignalSpy(panel.changed)
         with patch('app_plugins.builtin.batch_text_video.caption_gallery.CaptionGallery') as gallery:
             gallery.return_value.selected = key
+            gallery.return_value.selected_cloud = ''
             gallery.return_value.exec.return_value = QtWidgets.QDialog.DialogCode.Accepted
             panel.choose_gallery()
         self.assertEqual(changes.count(), 1)

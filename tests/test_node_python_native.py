@@ -269,7 +269,9 @@ class PythonNodesTests(unittest.TestCase):
         self.assertFalse(self.context.workflow_globals.is_preview)
         self.assertFalse(hasattr(self.context, "media"))
         graph["execution_mode"] = "line"
-        self.assertTrue(validate(graph, self.registry)[0])
+        self.assertFalse(validate(graph, self.registry)[0])
+        with self.assertRaisesRegex(ValueError, 'Line 模式需要一行任务数据'):
+            prepare_job(graph, self.registry, None, None)
 
 
 if __name__ == "__main__":

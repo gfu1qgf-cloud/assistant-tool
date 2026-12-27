@@ -157,6 +157,7 @@ def run_file_dedupe(payload, context):
     seen_buckets = defaultdict(list)
     candidate_total = len(candidates) or 1
     hashed_index = 0
+    duplicates_found = 0
 
     for safe_path, stamp in entries:
         context.check_canceled()
@@ -213,6 +214,7 @@ def run_file_dedupe(payload, context):
             continue
 
         keeper, keeper_stamp = matched_keeper
+        duplicates_found += 1
         try:
             _delete_duplicate(safe_path, stamp, keeper, keeper_stamp, context.check_canceled, permanent=permanent)
         except StorageUnavailable:
@@ -237,6 +239,10 @@ def run_file_dedupe(payload, context):
         else:
             result["brief"] = f"已移入回收站 {result['completed']} 个重复"
             result["summary"] = f"已将 {result['completed']} 个重复文件移入回收站，保留 {len(kept)} 个文件。"
+    elif duplicates_found:
+        action_name = "永久删除" if permanent else "移入回收站"
+        result["brief"] = f"{action_name}失败（{duplicates_found} 个重复）"
+        result["summary"] = f"发现 {duplicates_found} 个重复文件，{action_name}失败，原件已保留。"
     else:
         result["brief"] = "无重复文件"
         result["summary"] = f"检查了 {len(entries)} 个文件，未发现重复文件。"

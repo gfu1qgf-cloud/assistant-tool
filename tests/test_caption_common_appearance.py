@@ -60,8 +60,14 @@ class CaptionCommonTests(unittest.TestCase):
         from app_plugins.builtin.batch_text_video.caption_random import size_contrast,supports_random_size
         for name in ['pop','appear']+[key for _,key in preset_choices()]:
             layer=caption(name)
-            self.assertFalse(layer['caption_random_size'],name)
+            style=effects(layer)
+            expected=style['anim_in_type'] in {'word_pop_random','word_pop_random_pulse','word_random_position','scatter_pop'} or style['block_typography_enabled']
+            from app_plugins.builtin.batch_text_video.caption_custom_styles import PRESETS as custom
+            expected=custom.get(name,{}).get('layer',{}).get('caption_random_size',expected)
+            self.assertEqual(layer['caption_random_size'],expected,name)
             self.assertTrue(supports_random_size(layer),name)
+            layer['caption_random_size']=False
+            self.assertEqual(size_contrast(layer),0.,name)
             layer['caption_random_size']=True
             self.assertEqual(size_contrast(layer),layer['caption_size_contrast'],name)
 

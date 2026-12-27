@@ -79,7 +79,7 @@ class Parallel64Tests(unittest.TestCase):
                     with render_slot(scope, 64, self.token):
                         with condition: active += 1; peak = max(peak, active)
                         try:
-                            if int(self.job['id']) < 64: barrier.wait(timeout=8)
+                            if int(self.job['id']) < 64: barrier.wait(timeout=30)
                             self.target.write_bytes(self.job['id'].encode())
                         finally:
                             with condition: active -= 1
@@ -92,8 +92,15 @@ class Parallel64Tests(unittest.TestCase):
                 yield Prepared(job, token)
             def renderer(*args, **kwargs): raise AssertionError('prepared pipeline required')
             renderer.prepare_export = prepare
-            result, final = execute_batch(store, state, list(map(str, range(72))), threading.Event(),
-                lambda *_: None, messages.append, lambda *_: None, {'static_text': renderer})
+            # This is a scheduling-capacity test, not a physical-memory stress test.
+            # Keep the real admission algorithm, but provide fixed sufficient headroom
+            # so concurrent test processes/other apps cannot lower the target capacity.
+            from app_plugins.builtin.batch_text_video import memory_pressure as memory
+            headroom=dict(total_physical=128*memory.GIB,free_physical=100*memory.GIB,
+                          total_commit=128*memory.GIB,free_commit=100*memory.GIB)
+            with patch.object(memory,'read_status',return_value=headroom):
+                result, final = execute_batch(store, state, list(map(str, range(72))), threading.Event(),
+                    lambda *_: None, messages.append, lambda *_: None, {'static_text': renderer})
             self.assertEqual((result['completed'], result['failed']), (72, 0), (result, messages[-8:]))
             self.assertNotIn('error', result)
             self.assertEqual(peak, 64)

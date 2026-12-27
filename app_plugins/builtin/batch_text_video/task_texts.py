@@ -4,6 +4,7 @@ from functools import lru_cache
 import json
 from pathlib import Path
 import re
+from model.AppDataStorage import data_file
 
 from .matching import folder_entry, file_identity
 
@@ -90,7 +91,7 @@ def read_sheet_records(path, *, selection_keys=None):
 
     path = Path(path).resolve()
     before = path.stat()
-    with path.open('rb') as workbook:
+    with data_file(path).open('rb') as workbook:
         source_bytes = workbook.read(MAX_TASK_ODS_BYTES + 1)
     schema = json.dumps(load_task_table_schema(), sort_keys=True, ensure_ascii=False)
     # Keep one recent parse in memory. Read and compare the file contents and

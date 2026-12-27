@@ -80,6 +80,8 @@ class FlatSourceInspectorTests(unittest.TestCase):
                     editor.visual_properties.controls['use_saved_matte'].setChecked(False)
                     mode = editor.visual_properties.controls['key_mode']
                     mode.setCurrentIndex(mode.findData('green'))
+                    self.assertFalse(widget.isEnabled())  # The master switch is off.
+                    editor.visual_properties.controls['matting_enabled'].setChecked(True)
                     self.assertTrue(widget.isEnabled())
                     widget.click()
                     self.assertEqual(panel.current()['key_matte_grow'], -.5)

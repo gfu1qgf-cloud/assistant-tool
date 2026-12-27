@@ -63,6 +63,7 @@ def preview_key(job, state, node_bundle=None, *, preview_limit=None):
     from .custom_pools import music_source
     music, next_id, _pool = music_source(state) if settings.get("music_enabled", True) else ([], "", None)
     paths += [item.get("path") for item in music]
+    paths += [trk.get("path") for trk in (settings.get("extra_audio_tracks") or ()) if isinstance(trk, dict) and trk.get("enabled", True) and trk.get("path")]
     for layer in walk_components(original_layers):
         paths.append(layer.get("source_file"))
         if layer["kind"] == "image":
@@ -288,6 +289,8 @@ class PlaybackController:
             owner.close()
         self.preview_stack.setCurrentWidget(self.preview)
         self.animation_timeline.show()
+        if hasattr(self, 'audio_timeline'):
+            self.audio_timeline.set_playhead_ratio(self.animation_timeline.ratio())
         self._preview_at_end = False
         self.playback_controls.hide()
         self.playback_controls.reset()
@@ -429,6 +432,8 @@ class PlaybackController:
             return
         position = self._playback_duration if self._preview_at_end else value
         self.playback_controls.set_position(round(position*1000))
+        if hasattr(self, 'audio_timeline') and self._playback_duration > 0:
+            self.audio_timeline.set_playhead_time(position, self._playback_duration)
 
     def _apply_preview_audio(self, *_):
         if self.playback_surface is not None:
@@ -458,6 +463,10 @@ class PlaybackController:
             value = max(0, self._playback_duration-.04)
             self._pause_preview()
         self.playback_surface.prepare(self._playback_file, 0, self._playback_duration, value)
+        if hasattr(self, 'audio_timeline') and self._playback_duration > 0:
+            self.audio_timeline.set_playhead_time(
+                self._playback_duration if self._preview_at_end else value, self._playback_duration
+            )
         if playing and not self._preview_at_end:
             self.playback_surface.play()
 
@@ -469,6 +478,8 @@ class PlaybackController:
             self.playback_surface.pause()
         self.preview_stack.setCurrentWidget(self.preview)
         self.animation_timeline.show()
+        if hasattr(self, 'audio_timeline'):
+            self.audio_timeline.set_playhead_ratio(self.animation_timeline.ratio())
         self.playback_controls.hide()
 
     def _playback_error(self, message):

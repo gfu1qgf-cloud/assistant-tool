@@ -7,8 +7,9 @@ from qt_compat import QtCore, QtGui, QtWidgets
 from PYUI.wrapped_hint import WrappedHint
 from .prompts import DEFAULT_REWRITE_MODEL, MODELS, RETIRED_REWRITE_MODELS, SIZES, innovation_note, validate_spec
 from .store import Store, summary
-from .skill_rules import SKILL_CHOICES, SKILL_ID, load_snapshot, skill_note, skill_title
+from .skill_rules import SKILL_CHOICES, SKILL_ID, load_snapshot, skill_note, skill_title, style_innovation_note
 from .reference_inputs import recent_reference_items
+from .style_previews import AUTO_STYLE, PREVIEW_CELLS, preview_pixmap
 from .completion import completion_target, completion_targets
 from .safety_repair import moderation_blocked, active as repair_active
 
@@ -77,6 +78,29 @@ class ImagePreview(QtWidgets.QFrame):
             painter.drawPixmap(target, self.pixmap)
 
 
+class TableSection(QtWidgets.QStackedWidget):
+    """Hide the table and its grid when there are no actual rows."""
+
+    def __init__(self, table, empty_text, parent=None):
+        super().__init__(parent)
+        self.table = table
+        self.empty = QtWidgets.QLabel(empty_text, self)
+        self.empty.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.empty.setWordWrap(True)
+        self.empty.setContentsMargins(12, 8, 12, 8)
+        self.setAccessibleName(empty_text)
+        self.addWidget(table)
+        self.addWidget(self.empty)
+        self.setMinimumHeight(table.minimumHeight())
+        model = table.model()
+        for signal in (model.rowsInserted, model.rowsRemoved, model.modelReset):
+            signal.connect(self.sync)
+        self.sync()
+
+    def sync(self, *_args):
+        self.setCurrentWidget(self.table if self.table.rowCount() else self.empty)
+
+
 class RemixDialog(QtWidgets.QDialog):
     def __init__(self, plugin, parent=None):
         super().__init__(parent)
@@ -86,6 +110,7 @@ class RemixDialog(QtWidgets.QDialog):
         self.jobs = []
         self.preview_path = ''
         self._draft_read_failed = False
+        self._restoring_batch_rows = False
         self.setWindowTitle('GPT 图片翻版 · 即时／Batch')
         self.resize(1130, 800)
         self.setWindowFlag(QtCore.Qt.WindowType.WindowMaximizeButtonHint, True)
@@ -121,16 +146,36 @@ class RemixDialog(QtWidgets.QDialog):
         self.auto_safety_repair.setToolTip('AI 选出需要删除的原文片段，程序执行删减并自动重试一次。无法仅靠删减修正时，自动结束该项。会产生额外文字和生图费用。')
         fields.addRow('', self.auto_safety_repair)
         self.prompt_skill = QtWidgets.QComboBox(left)
+        self.prompt_skill.setIconSize(QtCore.QSize(44,44))
         self.prompt_skill.addItem('不使用SKILL · 通用创新', 'none')
         for sid, stitle in SKILL_CHOICES:
-            self.prompt_skill.addItem(stitle, sid)
+            self.prompt_skill.addItem(QtGui.QIcon(preview_pixmap(sid,88)),stitle,sid)
         self.prompt_skill.setCurrentIndex(1)
         skill_row=QtWidgets.QWidget(left); skill_bar=QtWidgets.QHBoxLayout(skill_row); skill_bar.setContentsMargins(0,0,0,0)
         view_skill=QtWidgets.QPushButton('查看规则',left); view_skill.clicked.connect(self.view_skill)
         skill_bar.addWidget(self.prompt_skill,1);skill_bar.addWidget(view_skill)
+        self.style_gallery_button=QtWidgets.QPushButton('画风图鉴',left)
+        self.style_gallery_button.clicked.connect(self.choose_style_gallery)
+        skill_bar.addWidget(self.style_gallery_button)
         fields.addRow('提示词SKILL',skill_row)
         self.skill_note=WrappedHint(skill_note(SKILL_ID),left)
         self.skill_note.setWordWrap(True);fields.addRow('',self.skill_note)
+        preview_row=QtWidgets.QWidget(left); preview_layout=QtWidgets.QHBoxLayout(preview_row)
+        preview_layout.setContentsMargins(0,0,0,0)
+        self.style_preview=QtWidgets.QLabel(preview_row)
+        self.style_preview.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.style_preview.setFixedSize(132,132)
+        self.style_preview.setToolTip('AI生成的画风示意，实际成品由任务提示词和模型决定。')
+        preview_layout.addWidget(self.style_preview)
+        details=QtWidgets.QVBoxLayout()
+        self.style_preview_note=WrappedHint(preview_row);self.style_preview_note.setWordWrap(True)
+        details.addWidget(self.style_preview_note)
+        self.style_preview_button=QtWidgets.QPushButton('查看大图',preview_row)
+        self.style_preview_button.clicked.connect(self.show_style_preview)
+        details.addWidget(self.style_preview_button); details.addStretch(1)
+        preview_layout.addLayout(details,1)
+        fields.addRow('风格预览',preview_row)
+        self.update_style_preview()
         self.reference_mode=QtWidgets.QComboBox(left)
         self.reference_mode.addItem('整图参考 · 理解画风、构图、动作和服装','scene')
         self.reference_mode.addItem('仅人物形象 · 场景和动作可创新','identity')
@@ -238,7 +283,9 @@ class RemixDialog(QtWidgets.QDialog):
         self.history.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.history.customContextMenuRequested.connect(self.history_menu)
         self.history.itemSelectionChanged.connect(self.show_results)
-        self.history.setMinimumHeight(145); outer.addWidget(self.history, 1)
+        self.history.setMinimumHeight(145)
+        self.history_area = TableSection(self.history, '还没有生成记录', self)
+        outer.addWidget(self.history_area, 1)
         self.status = WrappedHint(plugin.message, self); self.status.setWordWrap(True)
         self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText); outer.addWidget(self.status)
         self.refresh(plugin.jobs, plugin.message, plugin.handle is not None)
@@ -273,9 +320,8 @@ class RemixDialog(QtWidgets.QDialog):
         header.setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeMode.Fixed)
         header.resizeSection(2, 112)
         self.prompt_table.setMinimumHeight(122)
-        for _ in range(3):
-            self.append_prompt_row()
-        layout.addWidget(self.prompt_table, 1)
+        self.batch_area = TableSection(self.prompt_table, '暂无提示词。点击「添加行」或「粘贴提示词」开始。', page)
+        layout.addWidget(self.batch_area, 1)
         actions = QtWidgets.QHBoxLayout()
         for label, handler in (('添加行', self.add_prompt_row), ('删除所选行', self.remove_prompt_rows),
                                ('粘贴提示词', self.paste_prompt_rows)):
@@ -322,8 +368,6 @@ class RemixDialog(QtWidgets.QDialog):
         rows = {index.row() for index in self.prompt_table.selectedIndexes()}
         for row in sorted(rows, reverse=True):
             self.prompt_table.removeRow(row)
-        if not self.prompt_table.rowCount():
-            self.append_prompt_row()
 
     def selected_prompt_rows(self):
         rows = {index.row() for index in self.prompt_table.selectedIndexes()}
@@ -444,18 +488,21 @@ class RemixDialog(QtWidgets.QDialog):
             if refs is not None and (not isinstance(refs, list) or len(refs) > 4
                                      or any(not isinstance(ref, str) or not ref for ref in refs)):
                 raise ValueError('批量草稿参考图格式异常，未覆盖原草稿。')
-        with QtCore.QSignalBlocker(self.prompt_table), QtCore.QSignalBlocker(self.prompt_table.model()):
-            self.prompt_table.setRowCount(0)
-            for index in range(max(3, len(rows))):
-                self.append_prompt_row()
-                if index >= len(rows):
-                    continue
-                row = rows[index]
-                for column, key in enumerate(('prompt', 'quantity')):
-                    if row[key]:
-                        self.prompt_table.setItem(index, column, QtWidgets.QTableWidgetItem(row[key]))
-                self.set_row_references(self.prompt_table.item(index, 2),
-                                        self.prompt_table.cellWidget(index, 2), row['references'])
+        # The headers, index widgets and empty page must receive the model's
+        # row notifications. Suppress only the dialog's draft side effects.
+        self._restoring_batch_rows = True
+        try:
+            with QtCore.QSignalBlocker(self.prompt_table):
+                self.prompt_table.setRowCount(0)
+                for index, row in enumerate(rows):
+                    self.append_prompt_row()
+                    for column, key in enumerate(('prompt', 'quantity')):
+                        if row[key]:
+                            self.prompt_table.setItem(index, column, QtWidgets.QTableWidgetItem(row[key]))
+                    self.set_row_references(self.prompt_table.item(index, 2),
+                                            self.prompt_table.cellWidget(index, 2), row['references'])
+        finally:
+            self._restoring_batch_rows = False
         self.update_batch_reference_actions()
 
     def paste_prompt_rows(self):
@@ -528,8 +575,9 @@ class RemixDialog(QtWidgets.QDialog):
     def update_innovation(self):
         value = self.innovation.value()
         self.innovation_number.setText(str(value))
-        note=innovation_note(value)
-        if hasattr(self,'prompt_skill') and self.prompt_skill.currentData()!='none':
+        skill=self.prompt_skill.currentData() if hasattr(self,'prompt_skill') else 'none'
+        note=style_innovation_note(skill,value) or innovation_note(value)
+        if skill!='none':
             note+=' SKILL约束始终有效：人物身份、故事阶段、人体受力和明确要求不因高创新而放宽。'
         self.innovation_hint.setText(note)
 
@@ -540,7 +588,59 @@ class RemixDialog(QtWidgets.QDialog):
         if enabled:
             self.skill_note.setText(skill_note(current))
         self.skill_note.setVisible(enabled)
+        self.update_style_preview()
         self.update_innovation()
+
+    def update_style_preview(self):
+        identifier=self.prompt_skill.currentData()
+        pixmap=preview_pixmap(identifier,132)
+        self.style_preview.setPixmap(pixmap)
+        self.style_preview.setVisible(not pixmap.isNull())
+        self.style_preview_button.setVisible(not pixmap.isNull())
+        if identifier=='none':
+            note='通用创新没有固定画风，由提示词决定。'
+        elif identifier=='style-preserving-image-prompts':
+            note='保持原图画风：随你提供的参考图或文字决定，不绑定固定的示意图。'
+        elif pixmap.isNull():
+            note='本地样图暂不可用，技能仍可正常选择。'
+        elif identifier==AUTO_STYLE:
+            note='多种艺术媒介的对照样图。按创新程度探索庄重、明亮的风格。'
+        else:
+            note='同主题风格示意；实际生成的角色、场景与效果以任务为准。'
+        self.style_preview_note.setText(note)
+
+    def show_style_preview(self):
+        identifier=self.prompt_skill.currentData()
+        pixmap=preview_pixmap(identifier,900 if identifier==AUTO_STYLE else None)
+        if pixmap.isNull():return
+        dialog=QtWidgets.QDialog(self);dialog.setWindowTitle(skill_title(identifier)+' · 风格样图')
+        dialog.resize(760 if identifier==AUTO_STYLE else 420,780 if identifier==AUTO_STYLE else 450)
+        root=QtWidgets.QVBoxLayout(dialog)
+        scroll=QtWidgets.QScrollArea(dialog);scroll.setWidgetResizable(True)
+        picture=QtWidgets.QLabel();picture.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        picture.setPixmap(pixmap.scaled(690,690,QtCore.Qt.AspectRatioMode.KeepAspectRatio,
+            QtCore.Qt.TransformationMode.SmoothTransformation) if identifier==AUTO_STYLE else pixmap)
+        scroll.setWidget(picture);root.addWidget(scroll,1)
+        root.addWidget(WrappedHint('AI生成的固定风格示意，不代表每次真实生图效果。',dialog))
+        dialog.exec()
+
+    def choose_style_gallery(self):
+        dialog=QtWidgets.QDialog(self);dialog.setWindowTitle('画风图鉴 · 点选风格')
+        dialog.resize(660,680); layout=QtWidgets.QVBoxLayout(dialog)
+        layout.addWidget(WrappedHint('同一个主体、不同艺术媒介。点击任意样图即选定提示词技能，不会生成图片。',dialog))
+        scroll=QtWidgets.QScrollArea(dialog);scroll.setWidgetResizable(True)
+        panel=QtWidgets.QWidget();grid=QtWidgets.QGridLayout(panel);grid.setSpacing(10)
+        ids=[AUTO_STYLE,*PREVIEW_CELLS]
+        for idx,identifier in enumerate(ids):
+            button=QtWidgets.QToolButton(panel);button.setObjectName('styleChoice-'+identifier)
+            button.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            button.setIcon(QtGui.QIcon(preview_pixmap(identifier,160)));button.setIconSize(QtCore.QSize(152,152))
+            button.setText(skill_title(identifier).split(' · ')[0]);button.setToolTip(skill_title(identifier)+'\n'+skill_note(identifier))
+            button.setCheckable(True);button.setChecked(identifier==self.prompt_skill.currentData())
+            button.clicked.connect(lambda _checked=False,sid=identifier:(self.prompt_skill.setCurrentIndex(self.prompt_skill.findData(sid)),dialog.accept()))
+            grid.addWidget(button,idx//3,idx%3)
+        scroll.setWidget(panel);layout.addWidget(scroll,1)
+        dialog.exec()
 
     def view_skill(self):
         try:
@@ -608,7 +708,8 @@ class RemixDialog(QtWidgets.QDialog):
             self.status.setText('读取图片翻版设置失败：' + str(error))
 
     def schedule_draft_save(self, *_args):
-        self.draft_timer.start()
+        if not self._restoring_batch_rows:
+            self.draft_timer.start()
 
     def draft_state(self):
         return {**self.spec(), 'reference_mode': self.reference_mode.currentData(),

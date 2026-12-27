@@ -73,6 +73,7 @@ def make_test_main_window(config_dict=None):
         "video_match_ratio_threshold": 0.03,
         "task_path": "",
         "video_sorting_station_path": "",
+        "offline_mode": True,
     }
     if config_dict:
         cfg.update(config_dict)
@@ -82,6 +83,10 @@ def make_test_main_window(config_dict=None):
          patch("app_plugins.builtin.chrome_launcher.GlobalHotkeyManager", FakeHotkeyManager), \
          patch("app_plugins.builtin.chrome_launcher.ChromeRunnerDialog.load_profiles", lambda self: None), \
          patch.object(MainDialog, "setupNotificationTray", lambda self: None), \
+         patch.object(MainDialog, "startFlowParameterGuard", lambda self: None), \
+         patch.object(MainDialog, "startGoogleSheetMonitor", lambda self: None), \
+         patch.object(MainDialog, "startReviewStatusMonitor", lambda self: None), \
+         patch("app_plugins.host.PluginHost.start_all", lambda self: None), \
          patch.object(MainDialog, "saveCurrentConfig", lambda self: True), \
          patch.object(MainDialog, "load_config", lambda self: dict(cfg)):
         win = MainDialog()
@@ -574,7 +579,7 @@ class TestVideoAssignmentInteractiveCancellation(unittest.TestCase):
 
         # Create 10 dummy video files
         for i in range(10):
-            (self.video_root / f"vid_{i}.mp4").write_bytes(b"dummy_vid")
+            (self.video_root / f"vid_{i}.mp4").write_bytes(f"dummy_vid_{i}".encode())
 
         thread = VideoAssignmentThread(
             today_dir=str(self.today_dir),
@@ -588,7 +593,7 @@ class TestVideoAssignmentInteractiveCancellation(unittest.TestCase):
 
         processed_count = [0]
 
-        def fake_scan(d, m):
+        def fake_scan(d, m, *, check):
             return [{"name": "target.png", "folder": str(self.today_dir), "desc": object()}]
 
         def fake_frame(fp):
@@ -610,7 +615,7 @@ class TestVideoAssignmentInteractiveCancellation(unittest.TestCase):
 
         self.assertEqual(len(completed), 1)
         # Should have stopped early, well before 10 videos
-        self.assertLess(processed_count[0], 10)
+        self.assertEqual(processed_count[0], 2)
         self.assertTrue(any("中止" in l for l in logs))
 
     def test_main_window_rapid_clicks_toggle_interruption(self):
@@ -727,6 +732,7 @@ class TestVideoAssignmentInteractiveCancellation(unittest.TestCase):
     def test_close_event_cooperative_wait_success(self):
         """closeEvent interrupts running VideoAssignmentThread; clean shutdown if thread exits within 2s."""
         win = make_test_main_window()
+        thread = None
         try:
             thread = VideoAssignmentThread(str(self.today_dir), str(self.video_root), parent=win)
             win.assign_video_thread = thread
@@ -739,12 +745,19 @@ class TestVideoAssignmentInteractiveCancellation(unittest.TestCase):
             thread.start()
 
             event = QtGui.QCloseEvent()
-            win.closeEvent(event)
-
+            with (patch.object(win.plugin_host, 'can_close_all', return_value=(True, '')),
+                  patch.object(win, 'saveCurrentConfig', return_value=True),
+                  patch.object(QtWidgets.QMessageBox, 'warning', side_effect=AssertionError('Unexpected close warning'))):
+                win.closeEvent(event)
             self.assertTrue(event.isAccepted(), "closeEvent should accept when thread exits cooperatively")
             self.assertFalse(thread.isRunning())
         finally:
-            win.close()
+            if thread is not None and thread.isRunning():
+                thread.requestInterruption()
+                self.assertTrue(thread.wait(2000))
+            win.hide()
+            win.deleteLater()
+            self.app.processEvents()
 
     def test_close_event_timeout_wait_failure(self):
         """closeEvent ignores close and warns user if thread does not stop within 2s."""

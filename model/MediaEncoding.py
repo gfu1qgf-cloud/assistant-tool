@@ -1,6 +1,8 @@
 """Explicit H.264 encoding policy; hardware probes run only in render workers."""
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import lru_cache
+import re
 import os
 from pathlib import Path
 import subprocess
@@ -21,6 +23,16 @@ _ENCODER_LOAD_LOCK = threading.Lock()
 _ACTIVE_ENCODERS = {'nvenc': 0, 'qsv': 0, 'cpu': 0}
 _BATCH_ENCODERS = ContextVar("batch_video_encoder_choices", default=None)
 MAX_EXPORT_WORKERS = 64
+
+
+@lru_cache(maxsize=8)
+def filter_file_option(ffmpeg):
+    """FFmpeg 9 removed the legacy script option; slash syntax reads a file."""
+    result = subprocess.run([ffmpeg, "-version"], capture_output=True, timeout=15,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    text = (result.stdout + result.stderr).decode("utf-8", "replace")
+    version = re.search(r"ffmpeg version (\d+)", text)
+    return "-/filter_complex" if version and int(version.group(1)) >= 7 else "-filter_complex_script"
 
 
 def normalize_export_settings(settings):

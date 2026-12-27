@@ -39,6 +39,7 @@ EFFECT_LABELS = {
     'scrolling_visible_lines':'上下文行数', 'scrolling_opacity_context':'上下文透明度（0–1）',
     'scatter_seed':'布局随机种子', 'scatter_min_rotate':'最小旋转角度', 'scatter_max_rotate':'最大旋转角度',
     'scatter_max_words':'随机卡片最多词数', 'scatter_accum_prob':'词组累积概率（0–1）',
+    'row_palette':'逐行文字颜色', 'row_glow':'逐行光晕颜色', 'row_scales':'逐行字号倍率',
 }
 ANIMATION_LABELS = {'none':'无', 'fade':'淡入／淡出', 'pop':'整体回弹', 'slide_up':'上滑',
     'slide_down':'下滑', 'slide_left':'左滑', 'slide_right':'右滑', 'char_bounce':'跳动',
@@ -111,6 +112,9 @@ class CaptionEffectEditor(QtWidgets.QWidget):
             control.setSingleStep(.05 if abs(value) < 5 else 1); control.valueChanged.connect(self.edit)
         else:
             control = QtWidgets.QLineEdit(); control.editingFinished.connect(self.edit)
+        if key in {'row_palette','row_glow','row_scales'}:
+            control.setPlaceholderText('留空为关闭；英文逗号分隔')
+            control.setToolTip('按行循环使用；颜色使用 #RRGGBB，字号倍率范围 0.3–2.5。')
         if key == 'keyword_terms':
             control.setPlaceholderText('例如：nádej, láska, hope, peace, 希望')
             control.setToolTip('逗号、分号或换行分隔关键词，最多80项。不区分大小写，忽略词首尾标点；中文无空格时可选包含匹配。关键词颜色优先于当前词染色，保留朗读时机。')
@@ -165,7 +169,16 @@ class CaptionEffectEditor(QtWidgets.QWidget):
             value = (control.currentData() if isinstance(control, QtWidgets.QComboBox) else
                 control.isChecked() if isinstance(control, QtWidgets.QCheckBox) else
                 control.value() if isinstance(control, QtWidgets.QDoubleSpinBox) else control.text().strip())
+            if key in {'row_palette','row_glow'}:
+                value = colors(value) if value else []
+            elif key == 'row_scales':
+                try:
+                    value = [float(part.strip()) for part in value.split(',')] if value else []
+                except ValueError as error:
+                    raise ValueError('分行字号倍率必须是英文逗号分隔的数字。') from error
             same = value == initial[key]
+            if key in {'row_palette','row_glow'} and value and initial[key]:
+                same = value == colors(initial[key])
             if key in COLOR_KEYS: same = colors(value) == colors(initial[key])
             elif isinstance(control, QtWidgets.QDoubleSpinBox): same = value == round(initial[key], control.decimals())
             if not same: result[key] = value

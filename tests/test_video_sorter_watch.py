@@ -121,7 +121,14 @@ class WatchLifecycleTests(Fixture, unittest.TestCase):
                 finally:
                     lock.release()
                 target = Path(self.a['target_dir']) / new.name
-                self.wait_for(target.is_file)
+                # Wait for the operation lock to be released, not merely the
+                # destination directory entry (Windows rename can still be open).
+                def move_finished():
+                    if not target.is_file() or not lock.acquire(blocking=False):
+                        return False
+                    lock.release()
+                    return not new.exists()
+                self.wait_for(move_finished)
                 self.assertEqual(target.read_bytes(), b'just-downloaded')
                 self.assertFalse(new.exists())
                 self.assertTrue(old.exists())

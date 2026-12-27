@@ -187,6 +187,17 @@ class ResponsivenessTests(unittest.TestCase):
         self.assertEqual(table.identifiers(), ['id'])
         table.close()
 
+    def test_visible_thumbnail_view_can_close_with_queued_result(self):
+        from app_plugins.builtin.batch_text_video.thumbnails import service
+        table=ResourceTable(['Name']); table.show(); self.app.processEvents()
+        observer=table._thumbnails; key=('synthetic.png',)
+        # Queue a result to a real QObject, then destroy the view before delivery.
+        observer.service.wanted[observer.owner]=(key,)
+        observer.service.changed.emit(key)
+        table.deleteLater(); self.app.sendPostedEvents(None,QtCore.QEvent.Type.DeferredDelete)
+        self.app.processEvents(); self.assertTrue(is_qobject_deleted(observer))
+        service()._pump(); self.assertNotIn(observer.owner,service().wanted)
+
     def test_weight_metadata_is_not_recomputed_for_unrelated_settings(self):
         import app_plugins.builtin.batch_text_video.component_ui as module
         widget = TextBoxProperties()
@@ -241,9 +252,9 @@ class ResponsivenessTests(unittest.TestCase):
         import app_plugins.builtin.batch_text_video.ui as module
         seen = []
         original = module.render_preview_overlay
-        def render(*args):
+        def render(*args, **kwargs):
             seen.append(QtCore.QThread.currentThread() == self.app.thread())
-            return original(*args)
+            return original(*args, **kwargs)
         with tempfile.TemporaryDirectory() as directory, patch.object(module, 'render_preview_overlay', side_effect=render), patch.object(BatchTextVideoDialog, 'request_background'):
             dialog = BatchTextVideoDialog(store=Store(directory))
             dialog.update_preview()

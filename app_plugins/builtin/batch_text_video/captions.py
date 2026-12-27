@@ -421,18 +421,35 @@ def _glyph(text, layer, size, native=False):
 def _uncached_glyph(text, layer, size, native=False):
     from .fonts import weight_font
     font = weight_font(layer["font"], layer["font_weight"], layer["italic"])
-    font.setPixelSize(max(1, round(size)))
+    pixel_size = max(1, round(size))
+    font.setPixelSize(pixel_size)
     if layer["capitalization"] == "smallcaps":
         font.setCapitalization(QtGui.QFont.Capitalization.SmallCaps)
     if layer["capitalization"] == "uppercase":
         text = text.upper()
     elif layer["capitalization"] == "lowercase":
         text = text.lower()
+    spacing = layer["letter_spacing"] * size / layer["font_max"]
     if layer["letter_spacing"]:
-        font.setLetterSpacing(QtGui.QFont.SpacingType.AbsoluteSpacing, layer["letter_spacing"] * size / layer["font_max"])
-    metrics = QtGui.QFontMetricsF(font)
-    path = QtGui.QPainterPath()
-    path.addText(0, metrics.ascent(), font, text)
+        font.setLetterSpacing(QtGui.QFont.SpacingType.AbsoluteSpacing, spacing)
+
+    def measure_path():
+        metrics = QtGui.QFontMetricsF(font)
+        path = QtGui.QPainterPath()
+        path.addText(0, metrics.ascent(), font, text)
+        return metrics, path
+
+    metrics, path = measure_path()
+    geometry_scale = 1.0
+    if path.isEmpty() and pixel_size < 16:
+        # Some Qt/Windows font backends cannot produce an outline at e.g. 3px.
+        # Shape the same face at a usable size and scale the vector geometry
+        # back, rather than raising or enlarging the configured subtitle.
+        geometry_scale = pixel_size / 24
+        font.setPixelSize(24)
+        if layer["letter_spacing"]:
+            font.setLetterSpacing(QtGui.QFont.SpacingType.AbsoluteSpacing, spacing / geometry_scale)
+        metrics, path = measure_path()
     advance = metrics.horizontalAdvance(text)
     decorations = QtGui.QPainterPath()
     decorations.setFillRule(QtCore.Qt.FillRule.WindingFill)
@@ -452,6 +469,11 @@ def _uncached_glyph(text, layer, size, native=False):
         path = path.united(decorations)
     if path.isEmpty() or bounds.isEmpty():
         raise ValueError("字幕字体无法绘制：" + text[:40])
+    if geometry_scale != 1:
+        transform = QtGui.QTransform.fromScale(geometry_scale, geometry_scale)
+        path = transform.map(path)
+        bounds = transform.mapRect(bounds)
+        advance *= geometry_scale
     # Keep the font's ascent/baseline, not each word's ink bounding-box top.
     # Trimming the top separately makes "som" and accented "dôvodom" bounce
     # vertically even with identical font sizes and no animated movement.
@@ -459,9 +481,9 @@ def _uncached_glyph(text, layer, size, native=False):
     path.translate(-bounds.left(), -top)
     from .text_outline import is_preview
     result = {"path": '' if native and is_preview() else _path_commands(path), "width": max(advance, bounds.width()),
-              "height": max(metrics.height(), bounds.bottom()) - top,
-              "_baseline": metrics.ascent() - top,
-              "_space_advance": metrics.horizontalAdvance(' ')}
+              "height": max(metrics.height()*geometry_scale, bounds.bottom()) - top,
+              "_baseline": metrics.ascent()*geometry_scale - top,
+              "_space_advance": metrics.horizontalAdvance(' ')*geometry_scale}
     if native:
         result['_native_path'] = path
         finder = QtCore.QTextBoundaryFinder(QtCore.QTextBoundaryFinder.BoundaryType.Grapheme,text)
@@ -469,7 +491,7 @@ def _uncached_glyph(text, layer, size, native=False):
         edges = [0.]
         while (boundary := finder.toNextBoundary()) >= 0:
             prefix = encoded[:boundary*2].decode('utf-16-le')
-            edges.append(min(result['width'],max(0,metrics.horizontalAdvance(prefix)-bounds.left())))
+            edges.append(min(result['width'],max(0,metrics.horizontalAdvance(prefix)*geometry_scale-bounds.left())))
         edges[-1] = result['width']
         result['_cluster_edges'] = edges
     return result

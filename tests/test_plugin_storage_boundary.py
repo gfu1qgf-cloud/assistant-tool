@@ -4,6 +4,16 @@ from model.PluginStorageBoundary import direct_io_calls
 
 
 class PluginStorageBoundaryTests(unittest.TestCase):
+    def test_forwarded_managed_file_preserves_original_grant_and_rejects_plain_path(self):
+        from tempfile import TemporaryDirectory
+        from model.AppDataStorage import ApplicationStorage, require_managed_file
+        with TemporaryDirectory() as folder:
+            managed = ApplicationStorage(folder).for_plugin('fixture').file('payload.json')
+            self.assertIs(require_managed_file(managed), managed)
+            with self.assertRaises(TypeError):
+                require_managed_file(Path(folder) / 'raw.json')
+        self.assertEqual(direct_io_calls("from model.AppDataStorage import require_managed_file as checked; checked(handle).unlink()"), [])
+
     def test_only_literal_sqlite_memory_is_exempt(self):
         self.assertEqual(direct_io_calls("import sqlite3; sqlite3.connect(':memory:')"), [])
         self.assertEqual(direct_io_calls("from sqlite3 import connect as db; db(database=':memory:')"), [])

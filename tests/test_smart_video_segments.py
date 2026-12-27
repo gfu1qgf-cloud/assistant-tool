@@ -175,8 +175,8 @@ class SegmentUiTests(unittest.TestCase):
     def test_review_export_choice_is_saved_in_bundle(self):
         d = SmartVideoReviewDialog({'settings': {}, 'tasks': [], 'summary': {}})
         try:
-            self.assertEqual(d.export_mode_combo.currentData(), 'joined')
-            d.export_mode_combo.setCurrentIndex(1)
+            self.assertEqual(d.export_mode_combo.currentData(), 'resolve')
+            d.export_mode_combo.setCurrentIndex(d.export_mode_combo.findData('segments'))
             self.assertEqual(d.collect()['settings']['export_mode'], 'segments')
             self.assertIn('分段', d.export_button.text())
         finally:
@@ -186,7 +186,7 @@ class SegmentUiTests(unittest.TestCase):
         parent = QtWidgets.QWidget()
         page = SmartVideoEditorSettingsPage(parent)
         try:
-            page.load_config({engine.SMART_VIDEO_EDITOR_CONFIG_KEY: {'export_mode': 'segments'}})
+            page.load_config({engine.SMART_VIDEO_EDITOR_CONFIG_KEY: {'default_export_destination': 'segments'}})
             self.assertEqual(page.settings()['export_mode'], 'segments')
         finally:
             parent.close()

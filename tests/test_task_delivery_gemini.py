@@ -32,6 +32,9 @@ class FakeContext:
     def register_main_widget(self, _widget):
         pass
 
+    def register_settings_page(self, _page):
+        pass
+
     def save_config(self):
         self.saved = self.plugin.update_config({})
         return self.save_success

@@ -104,14 +104,18 @@ class UnifiedSourcesTests(unittest.TestCase):
         for change in ({"blend_mode":"unknown"}, {"key_similarity":float("nan")}, {"media_loop":1}):
             with self.subTest(change=change), self.assertRaises(ValueError): normalize_visual({**layer, **change})
 
-    def test_pool_creation_menu_and_audio_mixing_folded_by_default(self):
+    def test_pool_creation_menu_and_audio_mixing_toggle(self):
         with tempfile.TemporaryDirectory() as root, patch.object(BatchTextVideoDialog, "request_background"):
             dialog = BatchTextVideoDialog(store=Store(root))
             self.assertIsNone(dialog.resources.cornerWidget(QtCore.Qt.Corner.TopRightCorner))
             self.assertEqual(dialog.pool_tools.findChildren(QtWidgets.QToolButton), [dialog.pool_add_button])
             resources = next(action.menu() for action in dialog.menu_bar.actions() if action.text() == '资源')
             new_pool = next(action for action in resources.actions() if action.text() == '新建资源池…')
+            self.assertTrue(dialog.mix_toggle.isChecked())
+            dialog.mix_toggle.click()
             self.assertFalse(dialog.mix_toggle.isChecked())
+            dialog.mix_toggle.click()
+            self.assertTrue(dialog.mix_toggle.isChecked())
             tabs = dialog.project_tabs
             self.assertEqual([tabs.tabText(i) for i in range(tabs.count())], ['视频', '音频', '时长'])
             self.assertTrue(tabs.pages['video'].isAncestorOf(dialog.canvas_edit_button))

@@ -25,6 +25,7 @@ from model.GlobalHotkey import (
 )
 from qt_compat import QtCore, QtGui, QtNetwork, QtWidgets
 from .clipboard import ClipboardHistory, clip_from_mime, copy_clip
+from .galaxy_favorites import GalaxyFavoritesStore, ORBIT_SPECS
 from .gesture_config import default_gesture_settings
 from .gesture_engine import MouseGestureController
 from .ipc import (
@@ -46,6 +47,8 @@ DEFAULT_SETTINGS = {
     "show_at_start": True,
     "ball_size": 76,
     "animate": True,
+    "satellite_effects": True,
+    "satellite_effects_speed": 1.0,
     "learn_routes": True,
     "clipboard_capture": True,
     "clipboard_limit": 10,
@@ -202,6 +205,8 @@ class CompanionPluginProxy(QtCore.QObject):
         self.context = SimpleNamespace(parent_widget=None, background_tasks=None, load_config=lambda: {})
 
         self.window = None
+        self._favorites = GalaxyFavoritesStore()
+        self._galaxy_overlay = None
         self._qr_popover = None
         self._totp_popover = None
         self._otp_clipboard = None
@@ -306,6 +311,10 @@ class CompanionPluginProxy(QtCore.QObject):
         elif msg_type == "clips_sync":
             items = [clip for entry in (msg.get("clips") or ()) if (clip := deserialize_clip(entry)) is not None]
             self.clips.replace_items(items)
+        elif msg_type == "favorites_sync":
+            self._favorites.load_rows(msg.get("favorites") or ())
+            if self._galaxy_overlay is not None and self._galaxy_overlay.isVisible():
+                self._galaxy_overlay.refresh_favorites()
         elif msg_type == "progress_sync":
             if self.window is not None:
                 self.window.set_task_indicator(deserialize_indicator(msg.get("progress")))
@@ -350,6 +359,10 @@ class CompanionPluginProxy(QtCore.QObject):
         if "clips" in msg:
             items = [clip for entry in (msg["clips"] or ()) if (clip := deserialize_clip(entry)) is not None]
             self.clips.replace_items(items)
+        if "favorites" in msg:
+            self._favorites.load_rows(msg["favorites"] or ())
+            if self._galaxy_overlay is not None and self._galaxy_overlay.isVisible():
+                self._galaxy_overlay.refresh_favorites()
         if "progress" in msg and self.window is not None:
             self.window.set_task_indicator(deserialize_indicator(msg["progress"]))
         floating = msg.get("floating") or {}
@@ -359,12 +372,84 @@ class CompanionPluginProxy(QtCore.QObject):
         if "visible" in msg:
             self.set_visible(bool(msg["visible"]), remember=False)
 
+    def set_satellite_effects(self, enabled):
+        enabled = bool(enabled)
+        self.settings["satellite_effects"] = enabled
+        if self.window is not None and hasattr(self.window, "set_satellite_effects"):
+            self.window.set_satellite_effects(enabled)
+        if self.ipc is not None and self.ipc.is_connected():
+            try:
+                self.ipc.send({"type": "set_satellite_effects", "enabled": enabled})
+            except Exception:
+                pass
+
+    def set_satellite_effects_speed(self, speed):
+        try:
+            val = max(0.25, min(2.0, float(speed)))
+        except (TypeError, ValueError):
+            val = 1.0
+        self.settings["satellite_effects_speed"] = val
+        if self.window is not None and hasattr(self.window, "set_satellite_effects_speed"):
+            self.window.set_satellite_effects_speed(val)
+        if self.ipc is not None and self.ipc.is_connected():
+            try:
+                self.ipc.send({"type": "set_satellite_effects_speed", "speed": val})
+            except Exception:
+                pass
+
+    def favorites_store(self):
+        return self._favorites
+
+    def favorite_action(self, action, *, item_id=None, target=None, orbit=0, slot=None, name=None, args="", icon_path="", app_id=""):
+        changed = False
+        if action == "add" and target:
+            item, changed = self._favorites.add_target(
+                target, orbit=orbit, slot=slot, name=name, args=args, icon_path=icon_path, app_id=app_id
+            )
+            changed = changed or (item is not None)
+        elif action == "move" and item_id:
+            changed = self._favorites.move_item(item_id, orbit, slot=slot)
+        elif action == "rename" and item_id:
+            changed = self._favorites.rename_item(item_id, name)
+        elif action == "remove" and item_id:
+            changed = self._favorites.remove_item(item_id)
+        if changed and self._galaxy_overlay is not None and self._galaxy_overlay.isVisible():
+            self._galaxy_overlay.refresh_favorites()
+        if self.ipc is not None and self.ipc.is_connected():
+            self.ipc.send({
+                "type": "favorite_action",
+                "action": action,
+                "item_id": item_id,
+                "target": target,
+                "orbit": int(orbit or 0),
+                "slot": slot,
+                "name": name,
+                "args": args,
+                "icon_path": icon_path,
+                "app_id": app_id,
+            })
+        return changed
+
+    def toggle_galaxy_overlay(self, anchor=None):
+        from .galaxy_ui import GalaxyOverlay
+        if self._galaxy_overlay is None:
+            self._galaxy_overlay = GalaxyOverlay(self)
+        if self._galaxy_overlay.isVisible():
+            self._galaxy_overlay.close_galaxy()
+            return
+        origin = anchor if anchor is not None else (self.window.anchor if self.window is not None else None)
+        self._galaxy_overlay.open_from_anchor(origin)
+
     def _apply_settings(self, new_settings):
         if not isinstance(new_settings, dict):
             return
         self.settings.update(new_settings)
         if self.window is not None and "ball_size" in self.settings:
             self.window.set_ball_size(self.settings["ball_size"])
+        if self.window is not None and "satellite_effects" in self.settings and hasattr(self.window, "set_satellite_effects"):
+            self.window.set_satellite_effects(self.settings["satellite_effects"])
+        if self.window is not None and "satellite_effects_speed" in self.settings and hasattr(self.window, "set_satellite_effects_speed"):
+            self.window.set_satellite_effects_speed(self.settings["satellite_effects_speed"])
         self.clips.configure(self.settings.get("clipboard_limit", 10))
         self.clips.listen(bool(self.window and self.window.isVisible() and self.settings.get("clipboard_capture", True)))
         shortcut = self.settings.get("locate_hotkey")
@@ -468,6 +553,19 @@ class CompanionPluginProxy(QtCore.QObject):
         return self.history.preferred(kind, allowed)
 
     def start_operation(self, key, files, choice):
+        if key == "galaxy_favorite":
+            operation = self.operations.get(key)
+            paths = [path for path in files if path]
+            if not paths:
+                return False
+            selected = operation.choices[choice][1] if (operation and operation.choices and 0 <= choice < len(operation.choices)) else {}
+            orbit = int(selected.get("orbit", 0))
+            for p in paths:
+                self.favorite_action("add", target=p, orbit=orbit)
+            short = ORBIT_SPECS[max(0, min(len(ORBIT_SPECS) - 1, orbit))]["short"]
+            if self.window is not None:
+                self.window.set_status(f"已将 {len(paths)} 项收藏到银河{short}，双击主球即可打开。", brief=f"已收藏·{short}")
+            return True
         if not self.ipc.is_connected():
             if self.window is not None:
                 self.window.set_status("主程序离线或无响应，请先启动或重启主程序。", brief="主程序离线")
@@ -709,6 +807,10 @@ class CompanionPluginProxy(QtCore.QObject):
             self._otp_clipboard.deleteLater()
             self._otp_clipboard = None
         self.clips.listen(False)
+        if self._galaxy_overlay is not None:
+            self._galaxy_overlay.hide()
+            self._galaxy_overlay.deleteLater()
+            self._galaxy_overlay = None
         if self.window is not None:
             self.window.hide()
             self.window.deleteLater()

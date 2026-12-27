@@ -27,6 +27,7 @@ GROUPS = (
     ('active','只显示正在读的词',2,'only_show_active_word',(),()),
     ('keywords','关键词强调',2,'keyword_emphasis_enabled',('keyword_terms','keyword_match','keyword_color','keyword_scale'),()),
     ('layout','保留特效排版',2,'styled_layout',(),()),
+    ('row_style','逐行样式',2,None,('row_palette','row_glow','row_scales'),()),
     ('scrolling','歌词上下文',2,'scrolling_mode',('scrolling_visible_lines','scrolling_opacity_context'),()),
     ('scatter','随机定位与旋转',2,None,('scatter_seed','scatter_min_rotate','scatter_max_rotate'),('scatter_pop','word_random_position')),
     ('scatter_group','随机词组累积',2,None,('scatter_max_words','scatter_accum_prob'),('scatter_pop',)),

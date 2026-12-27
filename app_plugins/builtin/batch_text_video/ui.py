@@ -332,7 +332,18 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         preview_tools.addWidget(self.snap_checkbox)
         preview_tools.addWidget(self.refresh_preview_button,1)
         preview_layout.addLayout(preview_tools)
-        self.splitter.addWidget(preview_page)
+        from .audio_timeline_ui import AudioTimelinePanel
+        self.audio_timeline = AudioTimelinePanel(self)
+        self.audio_timeline.attach_animation_timeline(self.animation_timeline)
+        self.audio_timeline.playheadScrubbed.connect(self._on_timeline_playhead_scrubbed)
+        self.animation_timeline.timeChanged.connect(self._sync_playhead_from_animation)
+        self.center_splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
+        self.center_splitter.addWidget(preview_page)
+        self.center_splitter.addWidget(self.audio_timeline)
+        self.center_splitter.setStretchFactor(0, 1)
+        self.center_splitter.setStretchFactor(1, 0)
+        self.center_splitter.setSizes([560, 200])
+        self.splitter.addWidget(self.center_splitter)
         editor_page = QtWidgets.QGroupBox('当前任务文案')
         self.task_text_panel = editor_page
         editor_layout = QtWidgets.QVBoxLayout(editor_page)
@@ -474,11 +485,13 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         for key,label,low,high in (("silence_seconds","最短静音 秒",.1,5),
                                    ("fade_seconds","音乐淡入淡出 秒",0,5)):
             mix_form.addRow(label,self._spin(key,low,high,floating=True))
-        for key,label in (("skip_silence","自动跳过音乐静音"),("keep_audio","保留底层背景原声")):
-            check = QtWidgets.QCheckBox(label)
-            check.setChecked(self.state["settings"][key])
-            self.controls[key] = check
-            mix_form.addRow(check)
+        skip_check = QtWidgets.QCheckBox("自动跳过音乐静音")
+        skip_check.setChecked(self.state["settings"]["skip_silence"])
+        self.controls["skip_silence"] = skip_check
+        mix_form.addRow(skip_check)
+        keep_audio_check = QtWidgets.QCheckBox("保留底层背景原声")
+        keep_audio_check.setChecked(self.state["settings"]["keep_audio"])
+        self.controls["keep_audio"] = keep_audio_check
         self.controls["silence_db"].setToolTip("默认-50dB，仅跳过明显无声部分。修改后该音乐从新的有效内容起点计位置。")
         for key, label, low, high in (("voice_music_volume", "有人声时音乐 %", 0, 100),
                                      ("eq_frequency", "音乐EQ中心 Hz", 300, 6000), ("eq_gain", "音乐EQ衰减 dB", -24, 0),
@@ -491,9 +504,6 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             check.setChecked(self.state["settings"][key])
             self.controls[key] = check
             mix_form.addRow(check)
-        audio_widget = QtWidgets.QWidget()
-        audio_layout = QtWidgets.QVBoxLayout(audio_widget)
-        audio_layout.setContentsMargins(5, 5, 5, 5)
         music_enabled = QtWidgets.QCheckBox("启用")
         music_enabled.setChecked(self.state["settings"]["music_enabled"])
         self.controls["music_enabled"] = music_enabled
@@ -511,27 +521,37 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         for label, scope in (("当前条目跟随控件", "current"), ("选中队列跟随控件", "selected"),
                              ("全部队列跟随控件", "all")):
             voice_card.menu.addAction(label, lambda _checked=False, s=scope: self.follow_voice_card(s))
-        for card in self.audio_cards.values():
-            audio_layout.addWidget(card)
         voice_card.menu_button.setToolTip('逐行指定优先。可从此菜单恢复跟随人声控件。')
-        audio_layout.addStretch()
-        self.mix_toggle = QtWidgets.QToolButton()
-        self.mix_toggle.setText("混音细节")
+        from .audio_timeline_ui import AudioInspectorPanel
+        from .audio_track_fx import AudioTrackPresetStore
+        self.audio_preset_store = AudioTrackPresetStore(self.store.directory)
+        self.audio_inspector = AudioInspectorPanel(
+            self.audio_cards["voice"], self.audio_cards["music"], mix_widget, keep_audio_check,
+            preset_store=self.audio_preset_store,
+            initial_fx=self.state["settings"].get("audio_track_fx"),
+            initial_extra_tracks=self.state["settings"].get("extra_audio_tracks"),
+        )
+        self.mix_toggle = QtWidgets.QToolButton(self.audio_inspector)
         self.mix_toggle.setCheckable(True)
-        self.mix_toggle.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.mix_toggle.setArrowType(QtCore.Qt.ArrowType.RightArrow)
-        mix_widget.setVisible(False)
-        self.mix_toggle.toggled.connect(mix_widget.setVisible)
-        self.mix_toggle.toggled.connect(lambda opened: self.mix_toggle.setArrowType(
-            QtCore.Qt.ArrowType.DownArrow if opened else QtCore.Qt.ArrowType.RightArrow))
-        audio_layout.insertWidget(audio_layout.count()-1, self.mix_toggle)
-        audio_layout.insertWidget(audio_layout.count()-1, mix_widget)
+        self.mix_toggle.setChecked(True)
+        self.mix_toggle.hide()
+        self.audio_timeline.trackSelected.connect(self._on_audio_track_selected)
+        self.audio_timeline.trackToggled.connect(self._on_audio_track_toggled)
+        self.audio_timeline.addFileRequested.connect(self._on_audio_track_add_file)
+        self.audio_timeline.filesDropped.connect(self._on_audio_track_files_dropped)
+        self.audio_timeline.addTrackRequested.connect(self._on_audio_track_add_new)
+        self.audio_timeline.deleteTrackRequested.connect(self._on_audio_track_delete)
+        self.audio_inspector.trackFocusChanged.connect(lambda k: self.audio_timeline.select_track(k, emit=False))
+        self.audio_inspector.trackFxChanged.connect(self._on_audio_track_fx_changed)
+        self.audio_inspector.extraTracksChanged.connect(self._on_audio_track_fx_changed)
+        self.audio_inspector.addTrackRequested.connect(self._on_audio_track_add_new)
+        self.audio_inspector.deleteTrackRequested.connect(self._on_audio_track_delete)
         from .settings_tabs import SettingsTabs
         for panel_form in (form, voice_form, mix_form):
             panel_form.setRowWrapPolicy(QtWidgets.QFormLayout.RowWrapPolicy.WrapLongRows)
         self.project_tabs = SettingsTabs({
             'video': ('视频', settings_widget),
-            'audio': ('音频', audio_widget),
+            'audio': ('音频', self.audio_inspector),
             'duration': ('时长', voice_widget),
         })
         self.layer_panel = LayerPanel(self.state["settings"]["layers"], self.store.directory,
@@ -772,6 +792,8 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
                 settings[key] = control.text()
         settings.update(output_dir=self.output.text().strip(), ffmpeg_path=self.ffmpeg.text().strip(), scheme=self.scheme.currentData(),
                         background_visual=self.layer_panel.background_values(),
+                        audio_track_fx=self.audio_inspector.track_fx_values() if hasattr(self, "audio_inspector") else settings.get("audio_track_fx"),
+                        extra_audio_tracks=self.audio_inspector.extra_tracks_values() if hasattr(self, "audio_inspector") else settings.get("extra_audio_tracks", []),
                         layers=bind_pool_layers(self.layer_panel.values(),self.state),geometry_units=self.layer_panel.units.currentData(),
                         show_layer_bounds=self.show_bounds_checkbox.isChecked())
         return settings
@@ -965,6 +987,134 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
         self.invalidate_playback()
         self.update_preview()
 
+    def _on_audio_track_selected(self, track_id):
+        if hasattr(self, "right_tabs") and hasattr(self, "project_tabs"):
+            self.right_tabs.setCurrentWidget(self.project_tabs)
+            self.project_tabs.select_page("audio")
+        if hasattr(self, "audio_inspector"):
+            self.audio_inspector.show_track(track_id, emit=False)
+
+    def _on_audio_track_toggled(self, track_id, enabled):
+        if self.is_batch_busy():
+            return
+        key = {"voice": "use_voice", "music": "music_enabled", "original": "keep_audio"}.get(track_id)
+        if key and key in self.controls:
+            checkbox = self.controls[key]
+            if checkbox.isChecked() != bool(enabled):
+                checkbox.setChecked(bool(enabled))
+            self.update_preview()
+            return
+        if hasattr(self, "audio_inspector") and self.audio_inspector.set_extra_track_enabled(track_id, enabled):
+            self.schedule_edit()
+            self.update_preview()
+
+    def _on_audio_track_add_file(self, track_id):
+        if self.is_batch_busy():
+            return
+        card = self.audio_cards.get(track_id)
+        if card is not None:
+            self._on_audio_track_selected(track_id)
+            card.choose_file()
+            self.update_preview()
+            return
+        if hasattr(self, "audio_inspector"):
+            self._on_audio_track_selected(track_id)
+            self.audio_inspector._choose_extra_file()
+
+    def _on_audio_track_add_new(self):
+        if self.is_batch_busy() or not hasattr(self, "audio_inspector"):
+            return
+        trk = self.audio_inspector.add_extra_track()
+        self.update_preview()
+        self.audio_timeline.select_track(trk["id"], emit=False)
+        self._on_audio_track_selected(trk["id"])
+        self.status.setText(f"已新增自定义音轨：{trk['name']}（支持直接拖入音频并独立调压缩器/均衡器）。")
+
+    def _on_audio_track_delete(self, track_id):
+        if self.is_batch_busy() or not hasattr(self, "audio_inspector"):
+            return
+        if self.audio_inspector.remove_extra_track(track_id):
+            self.schedule_edit()
+            self.update_preview()
+            self.status.setText("已删除所选自定义音轨。")
+
+    def _on_audio_track_fx_changed(self):
+        if self._loading or self.is_batch_busy():
+            return
+        self.schedule_edit()
+        self.update_preview()
+
+    def _on_audio_track_files_dropped(self, track_id, paths):
+        if self.is_batch_busy() or not paths:
+            return
+        if track_id in ("voice", "music", "original"):
+            target = "voice" if track_id == "voice" else "music"
+            card = self.audio_cards.get(target)
+            if card is None:
+                return
+            self.audio_timeline.select_track(target, emit=False)
+            self._on_audio_track_selected(target)
+            if card.apply_files(paths):
+                self.schedule_edit()
+                self.update_preview()
+                role_name = "A1 人声轨" if target == "voice" else "A2 背景音乐轨"
+                self.status.setText(f"已通过拖拽将 {len(paths)} 个音频文件应用到 {role_name}。")
+            return
+        # Dropped onto an extensible custom track (A4+)
+        if hasattr(self, "audio_inspector") and self.audio_inspector.set_extra_track_file(track_id, paths[0]):
+            self.audio_timeline.select_track(track_id, emit=False)
+            self._on_audio_track_selected(track_id)
+            self.schedule_edit()
+            self.update_preview()
+            self.status.setText(f"已将音频 {Path(paths[0]).name} 应用到自定义音轨。")
+
+    def _on_timeline_playhead_scrubbed(self, ratio):
+        if (
+            getattr(self, "playback_surface", None) is not None
+            and getattr(self, "preview_stack", None) is not None
+            and self.preview_stack.currentWidget() is self.playback_surface
+            and getattr(self, "_playback_duration", 0.0) > 0
+        ):
+            self.seek_preview(round(ratio * self._playback_duration * 1000))
+            return
+        if hasattr(self, "animation_timeline"):
+            self.animation_timeline.set_ratio(ratio)
+
+    def _sync_playhead_from_animation(self):
+        if not hasattr(self, "audio_timeline") or not hasattr(self, "animation_timeline"):
+            return
+        if (
+            getattr(self, "playback_surface", None) is not None
+            and getattr(self, "preview_stack", None) is not None
+            and self.preview_stack.currentWidget() is self.playback_surface
+        ):
+            return
+        self.audio_timeline.set_playhead_ratio(self.animation_timeline.ratio())
+
+    def _refresh_audio_timeline(self, duration, settings, displayed_voice=""):
+        if not hasattr(self, "audio_timeline"):
+            return
+        from .voice_effects import PRESETS as VOICE_FX_PRESETS
+        fx_key = settings.get("voice_fx_preset", "none")
+        fx_name = VOICE_FX_PRESETS.get(fx_key, {}).get("name", "") if fx_key and fx_key != "none" else ""
+        voice_card = self.audio_cards.get("voice")
+        music_card = self.audio_cards.get("music")
+        if displayed_voice:
+            voice_label = Path(displayed_voice).name
+        elif voice_card is not None:
+            voice_label = voice_card.info.text()
+        else:
+            voice_label = ""
+        music_label = music_card.info.text() if music_card is not None else ""
+        self.audio_timeline.refresh(
+            duration=duration,
+            settings=settings,
+            voice_label=voice_label,
+            music_label=music_label,
+            voice_fx_name=fx_name,
+        )
+        self._sync_playhead_from_animation()
+
     def update_preview(self):
         if self.is_batch_busy():
             return
@@ -1005,6 +1155,7 @@ class BatchTextVideoDialog(ComponentNodeController, UndoController, PlaybackCont
             self.voice_label.setText("当前人声：" + (Path(displayed).name if displayed else "无") +
                                      ("（未启用）" if displayed and not settings["use_voice"] else ""))
             self.voice_label.setToolTip(displayed)
+            self._refresh_audio_timeline(duration, settings, displayed)
             if ((job.get("path") and (self._preview_path or settings.get('background_pool_id')))
                     or (empty and (self._preview_path is not None or voice))):
                 self.request_background(job.get("path", ""))

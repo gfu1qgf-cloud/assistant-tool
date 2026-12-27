@@ -467,7 +467,7 @@ class InventoryTests(unittest.TestCase):
             progress = []
 
             def fake_download(url, output_dir, progress_callback=None, duplicate_index=None,
-                              reuse_existing=False):
+                              reuse_existing=False, workers=None):
                 self.assertEqual(url, drive_url)
                 target = Path(output_dir) / "cloud.mp4"
                 target.write_bytes(b"cloud")

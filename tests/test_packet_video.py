@@ -496,6 +496,29 @@ class IdleReleaseTests(unittest.TestCase):
 
 
 class JobIntegrationTests(unittest.TestCase):
+    def test_collect_never_overwrites_when_a_competing_final_appears(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            job_id = str(uuid4())
+            state = {"id": job_id, "directory": directory, "seconds": 6,
+                     "output_node": "18", "graph": GRAPH}
+            final = root / f"Packet_{job_id}" / "成片.mp4"
+            service = Mock()
+            service.download.side_effect = lambda item, stream, ctx: stream.write(b"new downloaded file")
+            operation = "rename" if jobs.os.name == "nt" else "link"
+            publish = getattr(jobs.data_io, operation)
+            def compete(source, destination):
+                Path(destination).write_bytes(b"other job won the race")
+                return publish(source, destination)
+            with (patch.object(jobs, "_wait", return_value=history()),
+                  patch.object(jobs, "probe", return_value=SimpleNamespace(audio_index=0, width=64, height=128, duration=6)),
+                  patch.object(jobs, "run_process"),
+                  patch.object(jobs.data_io, operation, side_effect=compete)):
+                with self.assertRaisesRegex(client.ComfyError, "未覆盖"):
+                    jobs._collect(service, state, FakeContext(), "fixture-ffmpeg", "fixture-ffprobe")
+            self.assertEqual(final.read_bytes(), b"other job won the race")
+            self.assertFalse(list(final.parent.glob("*.part.mp4")))
+
     def test_disconnected_submission_can_be_collected_without_second_post(self):
         calls, state = [], {}
         ffmpeg, _ = jobs.resolve_tools()

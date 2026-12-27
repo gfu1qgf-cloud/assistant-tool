@@ -743,6 +743,9 @@ class PoolController(CustomPoolController, MattingController):
         self.layer_panel.set_background(settings)
         self.layer_panel.units.setCurrentIndex(max(0, self.layer_panel.units.findData(settings["geometry_units"])))
         self.layer_panel.set_layers(settings["layers"])
+        if hasattr(self, "audio_inspector"):
+            self.audio_inspector.set_track_fx_values(settings.get("audio_track_fx"))
+            self.audio_inspector.set_extra_tracks_values(settings.get("extra_audio_tracks"))
         self.tint_preset.setCurrentIndex(0)
         for table in (self.jobs,self.music,self.video_pool,self.copy_pool,self.image_pool):
             table.clearSelection()

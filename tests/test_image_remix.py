@@ -465,6 +465,7 @@ class UIPluginTests(unittest.TestCase):
         clipboard.setText('"山间小屋\n清晨"\t3\r\n海边日落\t\r\n')
         dialog.paste_prompt_rows()
         self.assertEqual(dialog.selected_prompt_rows(), [0, 1])
+        dialog.append_prompt_row()
         dialog.prompt_table.setItem(2, 1, QtWidgets.QTableWidgetItem('1'))
         with patch.object(QtWidgets.QMessageBox, 'question') as question:
             dialog.generate_clicked()
@@ -486,7 +487,8 @@ class UIPluginTests(unittest.TestCase):
         self.assertEqual(payload['ids'], [job['id'] for job in jobs])
         self.assertEqual(payload['action'], 'create_many')
         self.assertIn('已保存 2 条待处理任务', dialog.status.text())
-        self.assertEqual(dialog.prompt_row(0), ('', ''))
+        self.assertEqual(dialog.prompt_table.rowCount(), 0)
+        self.assertIs(dialog.batch_area.currentWidget(), dialog.batch_area.empty)
         self.assertEqual(dialog.prompt.toPlainText(), '保留的单条提示词')
         draft = Store(self.root / 'private').draft()
         self.assertEqual(draft['batch_rows'], [])
@@ -498,6 +500,8 @@ class UIPluginTests(unittest.TestCase):
         dialog = RemixDialog(self.plugin, self.parent)
         dialog.inputs.setCurrentIndex(1)
         dialog.prompt.setPlainText('独立的单条提示词')
+        for _ in range(3):
+            dialog.append_prompt_row()
         dialog.prompt_table.setItem(0, 0, QtWidgets.QTableWidgetItem('  行一\n保留原样  '))
         dialog.prompt_table.setItem(1, 1, QtWidgets.QTableWidgetItem('未写完的数量'))
         dialog.prompt_table.setItem(2, 0, QtWidgets.QTableWidgetItem('只用文字'))
@@ -525,6 +529,7 @@ class UIPluginTests(unittest.TestCase):
         dialog = RemixDialog(self.plugin, self.parent)
         dialog.inputs.setCurrentIndex(1)
         item = QtWidgets.QTableWidgetItem('旧文案')
+        dialog.append_prompt_row()
         dialog.prompt_table.setItem(0, 0, item)
         dialog.show()
         self.app.processEvents()
@@ -544,6 +549,7 @@ class UIPluginTests(unittest.TestCase):
         dialog = RemixDialog(self.plugin, self.parent)
         dialog.inputs.setCurrentIndex(1)
         dialog.output.setText(str(self.root))
+        dialog.append_prompt_row()
         dialog.prompt_table.setItem(0, 0, QtWidgets.QTableWidgetItem('缺少 Key，保留输入'))
         with patch.dict(os.environ, {'OPENAI_API_KEY': ''}), patch.object(QtWidgets.QMessageBox, 'question') as question:
             dialog.generate_clicked()
@@ -565,6 +571,7 @@ class UIPluginTests(unittest.TestCase):
         self.assertTrue(dialog.generate.isEnabled())
         dialog.inputs.setCurrentIndex(1)
         dialog.output.setText(str(self.root))
+        dialog.append_prompt_row()
         dialog.prompt_table.setItem(0, 0, QtWidgets.QTableWidgetItem('下一批'))
         with (patch.object(self.plugin, 'submission_credential', return_value='synthetic'),
               patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.StandardButton.Yes)):
@@ -599,6 +606,7 @@ class UIPluginTests(unittest.TestCase):
             images.append(str(path))
         dialog.add_reference(images[0])
         for row, prompt in enumerate(('共用参考图', '专属参考图', '纯文字')):
+            dialog.append_prompt_row()
             dialog.prompt_table.setItem(row, 0, QtWidgets.QTableWidgetItem(prompt))
 
         actions = [Mock() for _ in range(4)]
@@ -633,7 +641,7 @@ class UIPluginTests(unittest.TestCase):
             self.assertEqual(jobs[prompt]['spec']['references'], references)
             store.prepare_snapshot(jobs[prompt])
             self.assertEqual(len(jobs[prompt]['references']), len(references))
-        self.assertIsNone(dialog.row_references(1))
+        self.assertEqual(dialog.prompt_table.rowCount(), 0)
         self.assertEqual(dialog.spec()['references'], images[:1])
 
     def test_bulk_reference_modes_only_change_selected_prompt_rows(self):
@@ -650,6 +658,7 @@ class UIPluginTests(unittest.TestCase):
             Image.new('RGB', (8, 8), 'blue').save(path)
         dialog.add_reference(shared)
         for row, prompt in enumerate(('第一条', '未选中', '第三条')):
+            dialog.append_prompt_row()
             table.setItem(row, 0, QtWidgets.QTableWidgetItem(prompt))
         dialog.append_prompt_row()
         for row in (1, 2):
@@ -675,7 +684,9 @@ class UIPluginTests(unittest.TestCase):
         dialog = RemixDialog(self.plugin, self.parent)
         table = dialog.prompt_table
         for row in (0, 1):
+            dialog.append_prompt_row()
             table.setItem(row, 0, QtWidgets.QTableWidgetItem(f'提示词 {row}'))
+        dialog.append_prompt_row()  # An explicitly created, unfilled row must stay unchanged.
         table.selectAll()
         dialog.bulk_reference_actions['shared'].trigger()
         self.assertIn('未添加共用图', dialog.status.text())
@@ -695,6 +706,7 @@ class UIPluginTests(unittest.TestCase):
         from app_plugins.builtin.image_remix.ui import RemixDialog
         dialog = RemixDialog(self.plugin, self.parent)
         dialog.inputs.setCurrentIndex(1)
+        dialog.append_prompt_row()
         path = self.root / ('a' * 64 + '.png')
         portrait = Image.new('RGB', (900, 1600), 'red')
         portrait.paste('blue', (0, 800, 900, 1600))
@@ -726,6 +738,69 @@ class UIPluginTests(unittest.TestCase):
             self.assertEqual(pixels.pixelColor(x, y_top).name(), '#ff0000')
             self.assertEqual(pixels.pixelColor(x, y_bottom).name(), '#0000ff')
         dialog.close()
+
+    def test_deleting_last_batch_row_hides_grid_and_keeps_draft_empty_after_reopen(self):
+        from qt_compat import QtWidgets
+        from app_plugins.builtin.image_remix.ui import RemixDialog
+        dialog = RemixDialog(self.plugin, self.parent)
+        dialog.inputs.setCurrentIndex(1)
+        dialog.show()
+        self.app.processEvents()
+        self.assertEqual(dialog.prompt_table.rowCount(), 0)
+        self.assertFalse(dialog.prompt_table.isVisible())
+        dialog.add_prompt_row()
+        self.assertTrue(dialog.prompt_table.isVisible())
+        dialog.prompt_table.setItem(0, 0, QtWidgets.QTableWidgetItem('即将删除'))
+        dialog.prompt_table.selectAll()
+        dialog.remove_prompt_rows()
+        self.app.processEvents()
+        self.assertEqual(dialog.prompt_table.rowCount(), 0)
+        self.assertEqual(dialog.prompt_table.verticalHeader().count(), 0)
+        self.assertFalse(dialog.prompt_table.isVisible())
+        self.assertTrue(dialog.batch_area.empty.isVisible())
+        dialog.close()
+        reopened = RemixDialog(self.plugin, self.parent)
+        self.assertEqual(reopened.prompt_table.rowCount(), 0)
+        self.assertEqual(Store(self.root / 'private').draft()['batch_rows'], [])
+        self.context.submit_background_task.assert_not_called()
+
+    def test_restoring_batch_draft_keeps_native_header_in_sync_without_queueing_save(self):
+        from qt_compat import QtTest
+        from app_plugins.builtin.image_remix.ui import RemixDialog
+        dialog = RemixDialog(self.plugin, self.parent)
+        dialog.inputs.setCurrentIndex(1)
+        dialog.draft_timer.stop()
+        rows = [{'prompt': '这行有数量', 'quantity': '2', 'references': []}]
+        dialog.restore_batch_rows(rows)
+        table = dialog.prompt_table
+        self.assertEqual(table.rowCount(), 1)
+        self.assertEqual(table.verticalHeader().count(), 1)
+        self.assertEqual(dialog.batch_draft_rows(), rows)
+        self.assertFalse(dialog.draft_timer.isActive())
+        removed = QtTest.QSignalSpy(table.model().rowsRemoved)
+        dialog.restore_batch_rows([])
+        self.assertEqual(removed.count(), 1)
+        self.assertEqual(table.rowCount(), 0)
+        self.assertEqual(table.verticalHeader().count(), 0)
+        self.assertIs(dialog.batch_area.currentWidget(), dialog.batch_area.empty)
+        self.assertFalse(dialog.draft_timer.isActive())
+
+    def test_history_hides_grid_after_last_record_is_removed(self):
+        from app_plugins.builtin.image_remix.ui import RemixDialog
+        job = Store(self.root / 'private').create(spec(self.root), 'identity')
+        dialog = RemixDialog(self.plugin, self.parent)
+        dialog.show()
+        self.app.processEvents()
+        self.assertFalse(dialog.history.isVisible())
+        dialog.refresh([job], '', False)
+        self.assertTrue(dialog.history.isVisible())
+        self.assertEqual(dialog.history.rowCount(), 1)
+        dialog.refresh([], '', False)
+        self.assertEqual(dialog.history.rowCount(), 0)
+        self.assertFalse(dialog.history.isVisible())
+        self.assertTrue(dialog.history_area.empty.isVisible())
+        self.assertIsNone(dialog.selected_job())
+        self.context.submit_background_task.assert_not_called()
 
     def test_settings_only_link_to_host_openai_manager(self):
         from app_plugins.builtin.image_remix.settings import RemixSettingsPage

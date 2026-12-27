@@ -4,6 +4,7 @@ from pathlib import Path
 from qt_compat import QtCore, QtGui, QtWidgets
 from PYUI.wrapped_hint import WrappedHint
 from model.AIProviderKeys import _dpapi
+from model.AppDataStorage import data_file
 from .gpu import HOST, NON_TERMINABLE, RELEASED, check_key, management_job
 from .deploy import deploy_environment
 from .idle_release import IdleRelease, release_if_idle
@@ -270,7 +271,7 @@ class GpuPanel(QtWidgets.QWidget):
             root = Path.home() / ".ssh" / "packet-video"
             if identity.parent.resolve() != root.resolve() or not identity.name.startswith("assistant-5090-"):
                 raise ValueError
-            with identity.with_suffix(".pub").open("rb") as stream:
+            with data_file(identity.with_suffix(".pub")).open("rb") as stream:
                 data = stream.read(512).decode("ascii")
             line = public_line(data)
         except (OSError, ValueError, RuntimeError):

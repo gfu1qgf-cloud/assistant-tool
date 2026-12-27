@@ -95,13 +95,13 @@ class PluginMenuUiTests(unittest.TestCase):
         disabled = type("Disabled", (Commands,), {"plugin_id": "test_disabled"})()
         self.host.install(disabled)
         menu = self.host.menu
-        self.assertIn("二维码识别与生成…", [a.text() for a in menu.actions()])
+        self.assertIn("二维码识别与生成…", [a.text() for a in child(menu,"全部插件").actions()])
         ball = child(menu, "快捷工作台")
         self.assertEqual(
             [a.text() for a in ball.actions()],
             ["快捷工作台 · 悬浮球", "找回悬浮球", "生成 UUID 并复制", "二维码生成面板…", "临时 TOTP 验证码…"],
         )
-        self.assertIn("二维码识别与生成…", [a.text() for a in self.host.tools_menu.actions()])
+        self.assertIn("二维码生成面板…", [a.text() for a in self.host.tools_menu.actions()])
         self.assertNotIn("test_disabled.open0", self.host._main_actions)
         self.assertFalse(self.host.is_enabled("test_disabled"))
         toggle = self.host._main_actions["quick_workbench.toggle_ball"]

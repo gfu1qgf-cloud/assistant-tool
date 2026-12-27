@@ -49,6 +49,9 @@ class MattingTests(unittest.TestCase):
         FakePredictor.calls = 0
 
     def layer(self, **values):
+        # These fixtures deliberately exercise saved/dynamic mattes, not the
+        # default-off master switch (covered independently).
+        values.setdefault('matting_enabled', True)
         return normalize_layers([dict(id='picture', kind='image', name='测试图', path=str(self.source), **values)])[0]
 
     def publish(self, source=None, **parameters):

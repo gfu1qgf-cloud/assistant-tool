@@ -223,7 +223,8 @@ class LoopDissolveTests(unittest.TestCase):
         path = self.media(); catalogue = assets.Catalogue(self.root/'matting')
         with patch.object(render, 'Predictor', FakePredictor), patch.object(assets, 'default_root', return_value=catalogue.root):
             render.save_dynamic(path, {'model': 'rvm'}, catalogue, ffmpeg=FFMPEG)
-            layer = resolve_sources([self.layer()])[0][0]
+            layer = resolve_sources([self.layer(matting_enabled=True)])[0][0]
+            self.assertTrue(live.dynamic(layer))
             frames = self.encode(loops.LoopInput(layer, 4, 10, FFMPEG, (64, 48)))
         self.assertEqual(len(frames), 40)
         self.assertTrue(np.all(frames[:, 0, 0, 3] == 0))
@@ -231,6 +232,26 @@ class LoopDissolveTests(unittest.TestCase):
         self.assertGreater(frames[17, 24, 32, 2], 100)
         self.assertFalse(list(catalogue.root.rglob('*.mov')))
         self.assertFalse(list(catalogue.root.rglob('*.png')))
+
+    @unittest.skipUnless(os.name == 'nt' and FFMPEG, 'Windows FFmpeg required')
+    def test_ai_loop_hole_fill_recovers_original_subject_colour(self):
+        class HolePredictor(FakePredictor):
+            def predict(self, rgb):
+                alpha = np.ones(rgb.shape[:2], np.float32)
+                alpha[20:28, 28:36] = 0
+                foreground = rgb.copy()
+                foreground[20:28, 28:36] = 0
+                return foreground, alpha
+
+        path = self.media(); catalogue = assets.Catalogue(self.root/'matting')
+        with patch.object(render, 'Predictor', HolePredictor), patch.object(assets, 'default_root', return_value=catalogue.root):
+            render.save_dynamic(path, {'model': 'rvm', 'fill_holes': True}, catalogue, ffmpeg=FFMPEG)
+            layer = resolve_sources([self.layer(matting_enabled=True)])[0][0]
+            self.assertTrue(live.dynamic(layer))
+            frames = self.encode(loops.LoopInput(layer, 4, 10, FFMPEG, (64, 48)))
+            self.assertEqual(len(frames), 40)
+            self.assertTrue(np.all(frames[:, 24, 32, 3] == 255))
+            self.assertTrue(np.all(np.max(frames[:, 24, 32, :3], axis=1) > 80))
 
     @unittest.skipUnless(os.name == 'nt' and FFMPEG, 'Windows FFmpeg required')
     def test_overlap_buffers_are_bounded_independent_of_render_length(self):

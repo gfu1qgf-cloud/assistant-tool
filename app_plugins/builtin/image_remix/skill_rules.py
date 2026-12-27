@@ -30,6 +30,69 @@ SKILLS = {
         'files': STYLE_FILES,
         'note': '优先锁定参考图的原有画风与媒介（油画/水彩/插画/彩绘玻璃/3D/写实等），不强制归一成单一风格；保留夜景与蓝衣。',
     },
+    'solemn-style-explore': {
+        'title': '庄重明亮 · 自动画风探索',
+        'version': '2026-12-26-solemn-style-v1',
+        'files': ('SKILL.md',),
+        'style_strategy': 'auto',
+        'note': '按图号有计划地探索不同成熟艺术媒介；高创新换画风，低创新克制调整，内容不跑题。',
+    },
+    'solemn-classical-oil': {
+        'title': '古典油画 · 明亮罩染',
+        'version': '2026-12-26-solemn-style-v1',
+        'files': ('SKILL.md',),
+        'style_strategy': 'fixed',
+        'note': '成熟古典布面油画，透明罩染、通透暖白高光和细腻可见笔触。',
+    },
+    'solemn-fine-art-watercolor': {
+        'title': '精细淡彩 · 通透水彩',
+        'version': '2026-12-26-solemn-style-v1',
+        'files': ('SKILL.md',),
+        'style_strategy': 'fixed',
+        'note': '成人比例的精细水彩和淡彩，透明纸白、清澈层次，拒绝稚嫩绘本。',
+    },
+    'solemn-digital-fine-art': {
+        'title': '高精细半写实 · 宗教艺术质感',
+        'version': '2026-12-26-solemn-style-v1',
+        'files': ('SKILL.md',),
+        'style_strategy': 'fixed',
+        'note': '成熟精致的半写实数字绘画，保留艺术造型和明亮质感，不强行转换为照片。',
+    },
+    'solemn-stained-glass': {
+        'title': '彩绘玻璃 · 宝石色透光',
+        'version': '2026-12-26-solemn-style-v1',
+        'files': ('SKILL.md',),
+        'style_strategy': 'fixed',
+        'note': '如精致传统彩绘玻璃艺术，清透宝石色、完整铅线、庄重构图。',
+    },
+    'solemn-fresco-tempera': {
+        'title': '古典矿物彩 · 壁画蛋彩',
+        'version': '2026-12-26-solemn-style-v1',
+        'files': ('SKILL.md',),
+        'style_strategy': 'fixed',
+        'note': '古典矿物颜料、细密哑光色阶、优雅古墙或木板材质，高明度而不陈旧。',
+    },
+    'solemn-mosaic-art': {
+        'title': '镶嵌马赛克 · 金箔釉彩',
+        'version': '2026-12-26-solemn-style-v1',
+        'files': ('SKILL.md',),
+        'style_strategy': 'fixed',
+        'note': '精致釉面小型镶嵌颗粒、克制局部金箔、华丽但庄严，层次明亮。',
+    },
+    'solemn-marble-relief': {
+        'title': '大理石浅浮雕 · 精雕细琢',
+        'version': '2026-12-26-solemn-style-v1',
+        'files': ('SKILL.md',),
+        'style_strategy': 'fixed',
+        'note': '高雅石材与细腻浅浮雕，真实光影、衣纹、人像，不做塑料玩偶。',
+    },
+    'solemn-engraved-art': {
+        'title': '古典版画 · 精致手工淡彩',
+        'version': '2026-12-26-solemn-style-v1',
+        'files': ('SKILL.md',),
+        'style_strategy': 'fixed',
+        'note': '细密刻线与手工淡彩、明亮纸白、高级古典插画气质，不做暗沉黑白。',
+    },
 }
 SKILL_IDS = tuple(SKILLS)
 SKILL_CHOICES = tuple((skill_id, meta['title']) for skill_id, meta in SKILLS.items())
@@ -43,6 +106,26 @@ def skill_title(identifier):
 def skill_note(identifier):
     meta = SKILLS.get(identifier)
     return meta['note'] if meta else ''
+
+
+def style_innovation_note(identifier, level):
+    strategy = SKILLS.get(identifier, {}).get('style_strategy')
+    if not strategy:
+        return None
+    if strategy == 'auto':
+        if level == 0:
+            return '画风忠实：尽量保留原有媒介，只精修呈现；无图时选择庄重明亮的适合媒介。'
+        if level <= 30:
+            return '轻度画风创新：主要变化原媒介内的笔触、色彩、光影与质感，不改主题、人物、姿态及指定时段。'
+        if level <= 70:
+            return '中度画风创新：依版本探索不同成熟艺术媒介，保持主体身份、衣着和核心画面内容。'
+        return '高度画风创新：跨媒介探索并明显改变艺术技法与材质，不用换题材代替创新；庄重、明亮、成熟及明确约束始终保留。'
+    return ('所选画风为目标媒介。' + (
+        '极低创新：忠实原画面内容并精确转译为所选画风。' if level == 0 else
+        '轻度创新：围绕所选画风微调笔触与色层。' if level <= 30 else
+        '中度创新：在所选画风内多样化材质、配色和布光。' if level <= 70 else
+        '高度创新：充分探索所选媒介的艺术技法和表现力，但不切换成另一媒介或更换核心内容。'
+    ))
 
 
 def _digest(snapshot):
@@ -83,6 +166,8 @@ def validate_snapshot(value):
 def selected_documents(snapshot, prompt, has_references):
     validate_snapshot(snapshot)
     skill_id = snapshot['id']
+    if SKILLS[skill_id].get('style_strategy'):
+        return list(SKILLS[skill_id]['files'])
     if skill_id == STYLE_SKILL_ID:
         chosen = ['SKILL.md', 'references/style-preservation.md', 'references/reference-fidelity.md']
         if has_references or re.search(r'耶稣|基督|圣子|jesus|christ', prompt, re.I):

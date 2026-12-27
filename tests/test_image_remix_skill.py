@@ -14,7 +14,7 @@ from PIL import Image
 from qt_compat import QtCore,QtWidgets
 from model.AIImages import normalize_image
 from model.AppDataStorage import data_directory,data_file
-from app_plugins.builtin.image_remix.skill_rules import SKILL_ID,load_snapshot,validate_snapshot,selected_documents
+from app_plugins.builtin.image_remix.skill_rules import SKILL_ID,SKILLS,load_snapshot,validate_snapshot,selected_documents,style_innovation_note
 from app_plugins.builtin.image_remix.reference_inputs import planning_images,recent_reference_items
 from app_plugins.builtin.image_remix.prompts import validate_spec
 from app_plugins.builtin.image_remix.planning import Planner,request_body
@@ -56,10 +56,12 @@ class SkillPlanningTests(unittest.TestCase):
             self.assertEqual(request_body(restored,restored['planning']['chunks'][0]),before)
 
     def test_corrupt_or_missing_snapshot_does_not_fall_back_to_generic(self):
-        for mutation in ('missing','corrupt'):
+        for mutation in ('missing','corrupt','missing-id','wrong-shape'):
             with self.subTest(mutation=mutation):
                 job=self.job()
                 if mutation=='missing':job.pop('skill')
+                elif mutation=='missing-id':job['skill'].pop('id')
+                elif mutation=='wrong-shape':job['skill']='invalid'
                 else:job['skill']['documents']['SKILL.md']+='tampered'
                 with self.assertRaises(ValueError):request_body(job,job['planning']['chunks'][0])
 
@@ -133,6 +135,40 @@ class SkillPlanningTests(unittest.TestCase):
         self.assertNotIn('references/biblical-continuity.md',plain)
         self.assertIn('references/biblical-continuity.md',continuity)
         self.assertIn('references/jesus-appearance.md',continuity)
+
+    def test_every_new_style_snapshot_is_bound_to_planning_and_keeps_scene_constraints(self):
+        new_ids=[identifier for identifier,meta in SKILLS.items() if meta.get('style_strategy')]
+        self.assertGreaterEqual(len(new_ids),8)
+        for identifier in new_ids:
+            with self.subTest(style=identifier):
+                job=self.job(prompt_skill=identifier,prompt='耶稣穿蓝色长袍在夜晚湖边祷告，保持姿势。',innovation=90)
+                self.assertEqual(job['skill']['id'],identifier)
+                self.assertEqual(validate_snapshot(job['skill']),job['skill'])
+                body=request_body(job,job['planning']['chunks'][0])
+                content=json.loads(body['input'][1]['content'])
+                rules=body['input'][0]['content']
+                self.assertIn(SKILLS[identifier]['title'],rules)
+                self.assertIn('庄重',rules);self.assertIn('幼稚',rules);self.assertIn('夜景',rules)
+                self.assertIn('蓝色长袍',content['original_prompt'])
+                self.assertIn('夜晚',content['scene_time_requirement'])
+                self.assertEqual(content['innovation_rule'],style_innovation_note(identifier,90))
+                self.assertNotIn('自主重构场景',content['innovation_rule'])
+                self.assertEqual(content['requested_variants'],[{'index':1},{'index':2},{'index':3}])
+                self.assertEqual(body['store'],False)
+                with patch('app_plugins.builtin.image_remix.skill_rules.load_snapshot',side_effect=AssertionError('已保存快照不可重新加载')):
+                    self.assertEqual(request_body(self.store.get(job['id']),job['planning']['chunks'][0]),body)
+
+    def test_style_reference_and_automatic_direction_are_explicit(self):
+        job=self.with_reference(prompt_skill='solemn-style-explore')
+        body=Planner(self.store,Mock()).request_body(job,job['planning']['chunks'][0])
+        content=json.loads(body['input'][1]['content'][0]['text'])
+        self.assertIn('原画风用于识别，不强制照搬',content['reference_role'])
+        self.assertEqual(body['input'][1]['content'][1]['type'],'input_image')
+        self.assertIn('以版本编号为起点循环探索',body['input'][0]['content'])
+        self.assertIn('画风忠实',style_innovation_note('solemn-style-explore',0))
+        self.assertIn('跨媒介探索',style_innovation_note('solemn-style-explore',100))
+        self.assertIn('所选媒介',style_innovation_note('solemn-classical-oil',100))
+        self.assertIsNone(style_innovation_note(SKILL_ID,100))
 
     def test_legacy_jobs_do_not_acquire_new_rules_or_new_image_input_cost(self):
         job=self.store.create(spec(self.root,rewrite_enabled=True),'synthetic')
@@ -231,6 +267,50 @@ class SkillUITests(unittest.TestCase):
         self.assertEqual(self.dialog.spec()['prompt_skill'],'none')
         self.assertEqual(self.dialog.spec()['reference_mode'],'identity')
 
+    def test_all_style_choices_are_selectable_and_restore_with_style_slider_note(self):
+        for identifier,meta in SKILLS.items():
+            if not meta.get('style_strategy'):continue
+            with self.subTest(style=identifier):
+                index=self.dialog.prompt_skill.findData(identifier)
+                self.assertGreater(index,0)
+                self.dialog.prompt_skill.setCurrentIndex(index)
+                self.dialog.innovation.setValue(90)
+                self.assertEqual(self.dialog.spec()['prompt_skill'],identifier)
+                self.assertIn(style_innovation_note(identifier,90),self.dialog.innovation_hint.text())
+                draft=self.dialog.spec()
+                self.dialog.prompt_skill.setCurrentIndex(1)
+                self.dialog.load_draft(draft)
+                self.assertEqual(self.dialog.spec()['prompt_skill'],identifier)
+
+    def test_visual_style_gallery_and_selection_are_offline(self):
+        from app_plugins.builtin.image_remix.style_previews import AUTO_STYLE,PREVIEW_CELLS,preview_image
+        import hashlib
+        atlas=preview_image(AUTO_STYLE)
+        self.assertEqual((atlas.width(),atlas.height()),(900,900))
+        hashes=set()
+        for identifier in PREVIEW_CELLS:
+            image=preview_image(identifier)
+            self.assertEqual((image.width(),image.height()),(300,300))
+            hashes.add(hashlib.sha256(bytes(image.bits())).hexdigest())
+            index=self.dialog.prompt_skill.findData(identifier)
+            self.assertFalse(self.dialog.prompt_skill.itemIcon(index).isNull(),identifier)
+            self.dialog.prompt_skill.setCurrentIndex(index)
+            self.assertFalse(self.dialog.style_preview.pixmap().isNull())
+            self.assertFalse(self.dialog.style_preview_button.isHidden())
+        self.assertEqual(len(hashes),9)
+        for identifier in ('none','style-preserving-image-prompts'):
+            self.dialog.prompt_skill.setCurrentIndex(self.dialog.prompt_skill.findData(identifier))
+            self.assertTrue(self.dialog.style_preview.isHidden())
+        chosen='solemn-stained-glass'
+        def select(dialog):
+            card=dialog.findChild(QtWidgets.QToolButton,'styleChoice-'+chosen)
+            self.assertIsNotNone(card);self.assertFalse(card.icon().isNull());card.click()
+            return QtWidgets.QDialog.DialogCode.Accepted
+        with patch.object(QtWidgets.QDialog,'exec',select):
+            self.dialog.style_gallery_button.click()
+        self.assertEqual(self.dialog.spec()['prompt_skill'],chosen)
+        self.assertFalse(self.dialog.style_preview.pixmap().isNull())
+
     def test_running_pre_skill_submitter_is_rejected_before_widget_actions(self):
         from app_plugins.builtin.image_remix.ui import RemixDialog
         with self.assertRaises(RuntimeError):RemixDialog(SimpleNamespace(submission_api_version=4),self.parent)
@@ -264,15 +344,27 @@ class SkillPackagingTests(unittest.TestCase):
         root=Path(package.__file__).resolve().parents[3]
         tree=ast.parse(data_file(root/'packaging/AssistantTool.spec').read_text(encoding='utf-8-sig'))
         position=next(i for i,node in enumerate(tree.body) if isinstance(node,ast.Assign)
-                      and any(isinstance(target,ast.Name) and target.id=='image_skill' for target in node.targets))
+                      and any(isinstance(target,ast.Name) and target.id=='image_skill_resources' for target in node.targets))
         nodes=tree.body[position:position+2]
         self.assertIsInstance(nodes[1],ast.For)
         namespace={'project_root':root,'datas':[]}
         exec(compile(ast.Module(body=nodes,type_ignores=[]),'skill-resources','exec'),namespace)
         resources=namespace['datas']
-        self.assertEqual(len(resources),7)
+        expected={(identifier,relative) for identifier,meta in SKILLS.items() for relative in meta['files']}
+        expected.add((SKILL_ID,'agents/openai.yaml'))
+        actual={(Path(source).relative_to(root/'app_plugins/builtin/image_remix/skills').parts[0],
+                 Path(*Path(source).relative_to(root/'app_plugins/builtin/image_remix/skills').parts[1:]).as_posix()) for source,_ in resources}
+        self.assertEqual(actual,expected)
+        self.assertEqual(len(resources),len(expected))
         for source,destination in resources:
             self.assertTrue(Path(source).is_file())
             self.assertIn('/image_remix/skills/',str(source).replace('\\','/'))
             self.assertNotIn('PluginData',destination)
         self.assertIn('SKILL.md',{Path(source).name for source,_ in resources})
+        position=next(i for i,node in enumerate(tree.body) if isinstance(node,ast.Assign)
+                      and any(isinstance(t,ast.Name) and t.id=='image_style_preview' for t in node.targets))
+        ns={'project_root':root,'datas':[]}
+        exec(compile(ast.Module(body=tree.body[position:position+3],type_ignores=[]),'style-preview-resource','exec'),ns)
+        self.assertEqual(len(ns['datas']),1)
+        self.assertEqual(Path(ns['datas'][0][0]).name,'style-examples.jpg')
+        self.assertEqual(ns['datas'][0][1],'app_plugins/builtin/image_remix/assets')

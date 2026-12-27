@@ -14,7 +14,6 @@ from odf.opendocument import OpenDocumentSpreadsheet
 from odf.table import Table, TableCell, TableRow
 from odf.text import P
 
-from app_paths import APP_ROOT
 from model.FirstRun import initial_settings
 from model.TaskExportProfiles import resolve_task_export_profiles
 from model.TaskResultOrganizer import run_task_result_organizer, task_uses_oral_source_dir
@@ -57,7 +56,7 @@ class BuiltinTaskExportTests(unittest.TestCase):
         return path
 
     def organize(self, schema, **overrides):
-        settings = initial_settings(APP_ROOT, task_path=self.root)
+        settings = initial_settings(Path(__file__).resolve().parents[1], task_path=self.root)
         self.assertNotIn("task_export_profiles", settings)
         self.assertIs(settings.get("run_upload"), False)
         settings.update(overrides)

@@ -74,7 +74,7 @@ class VideoOnlyTests(unittest.TestCase):
 
     def test_clean_export_does_not_check_subtitle_model_readiness(self):
         plugin = SmartVideoEditorPlugin()
-        plugin.context = SimpleNamespace(background_tasks=SimpleNamespace(is_accepting=lambda: True), log=Mock(), whisper_model=Mock())
+        plugin.context = SimpleNamespace(background_tasks=SimpleNamespace(is_accepting=lambda: True), log=Mock(), whisper_model=Mock(), parent_widget=None)
         with patch.object(plugin, "_model_ready", side_effect=AssertionError("no model check")), \
              patch.object(plugin, "_remember_pending_reviews"), patch.object(plugin, "_start_worker") as start:
             plugin._handle_analysis(self.bundle)

@@ -596,6 +596,8 @@ class SmartVideoReviewDialog(QtWidgets.QDialog):
 
         layout = QtWidgets.QVBoxLayout(self)
         style_dialog(self, layout)
+        # Preserve the 820px review viewport on smaller displays.
+        layout.setContentsMargins(10, 6, 10, 6)
         summary = self.bundle.get("summary", {})
         label = WrappedHint(
             "共 {clip_count} 个片段：通过 {green_count}，需核对 {orange_count}，"

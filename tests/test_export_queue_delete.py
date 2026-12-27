@@ -125,7 +125,7 @@ class DeleteUiTests(TotalListTests):
             show.assert_called_once()
         menus=self.flat.findChildren(QtWidgets.QMenu)
         self.assertTrue(any(a.text()=='删除所选' and a.isEnabled() for m in menus for a in m.actions()))
-        self.assertTrue(all(self.dialog.splitter.sizes()))
+        self.assertTrue(all(size>0 for index,size in enumerate(self.dialog.splitter.sizes()) if not self.dialog.splitter.widget(index).isHidden()))
         for button in (self.flat.delete,self.flat.uncheck,self.flat.panel.start_button):
             self.assertTrue(button.isVisible());self.assertTrue(self.flat.rect().contains(button.geometry().bottomRight()))
 

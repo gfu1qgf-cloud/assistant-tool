@@ -1371,38 +1371,47 @@ class AIClientDialog(QtWidgets.QDialog):
             return
         from copy import deepcopy
         from model.LocalLLMClient import LOCAL_CONFIG_KEY, discover_local_models, normalize_local_settings
-        full_cfg = self.context.load_config() or {}
-        old_entry = deepcopy(full_cfg.get(CONFIG_KEY)) if isinstance(full_cfg.get(CONFIG_KEY), dict) else {}
-        new_entry = deepcopy(old_entry)
-        local_cfg = normalize_local_settings(new_entry.get(LOCAL_CONFIG_KEY))
-        select_path = ""
+        selected_files = []
+        selected_dir = ""
+        selected_bin = ""
         if chosen is act_gguf:
             paths, _ = QtWidgets.QFileDialog.getOpenFileNames(
                 self, "选择已下载的 GGUF 模型文件", "", "GGUF 模型 (*.gguf);;所有文件 (*)"
             )
             if not paths:
                 return
-            for p in paths:
-                norm = os.path.normpath(p)
-                if norm.casefold() not in {x.casefold() for x in local_cfg["model_files"]}:
-                    local_cfg["model_files"].append(norm)
-            select_path = os.path.normpath(paths[0])
+            selected_files = [os.path.normpath(p) for p in paths]
         elif chosen is act_dir:
             folder = QtWidgets.QFileDialog.getExistingDirectory(self, "选择模型文件夹或 HuggingFace 模型目录")
             if not folder:
                 return
-            norm = os.path.normpath(folder)
-            if norm.casefold() not in {x.casefold() for x in local_cfg["model_dirs"]}:
-                local_cfg["model_dirs"].append(norm)
+            selected_dir = os.path.normpath(folder)
         elif chosen is act_bin:
             path, _ = QtWidgets.QFileDialog.getOpenFileName(
                 self, "选择 llama-server.exe", "", "可执行文件 (*.exe);;所有文件 (*)"
             )
             if not path:
                 return
-            local_cfg["llama_server_path"] = os.path.normpath(path)
+            selected_bin = os.path.normpath(path)
+        full_cfg = self.context.load_config() or {}
+        raw_entry = full_cfg.get(CONFIG_KEY)
+        new_entry = deepcopy(raw_entry) if isinstance(raw_entry, dict) else {}
+        local_cfg = normalize_local_settings(new_entry.get(LOCAL_CONFIG_KEY))
+        select_path = ""
+        if selected_files:
+            for norm in selected_files:
+                if norm.casefold() not in {x.casefold() for x in local_cfg["model_files"]}:
+                    local_cfg["model_files"].append(norm)
+            select_path = selected_files[0]
+        elif selected_dir:
+            if selected_dir.casefold() not in {x.casefold() for x in local_cfg["model_dirs"]}:
+                local_cfg["model_dirs"].append(selected_dir)
+        elif selected_bin:
+            local_cfg["llama_server_path"] = selected_bin
         new_entry[LOCAL_CONFIG_KEY] = normalize_local_settings(local_cfg)
-        self.context.patch_config({CONFIG_KEY: new_entry}, expected={CONFIG_KEY: old_entry})
+        if not self.context.patch_config({CONFIG_KEY: new_entry}, expected=full_cfg):
+            self.status.setText("本地模型配置未保存，请重试。")
+            return
         rows = discover_local_models({CONFIG_KEY: new_entry})
         self.catalogs['local'] = rows
         target_id = ""
@@ -1525,7 +1534,7 @@ class AIClientDialog(QtWidgets.QDialog):
             return
         if len(text) > 128000:
             raise ValueError("单条消息超过128000字符，请分段或缩短。")
-        if not self.consent:
+        if provider != "local" and not self.consent:
             answer = QtWidgets.QMessageBox.question(self, "确认发送到云端",
                 "文字、上下文和图片将发送到所选服务商，不是本机模型。API计费及数据使用规则由服务商和账号决定。\n\n本次打开客户端后不再重复提示。是否继续？")
             if answer != QtWidgets.QMessageBox.StandardButton.Yes:

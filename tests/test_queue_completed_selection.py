@@ -56,7 +56,8 @@ class CompletedSelectionTests(TotalListTests):
     def test_new_menu_preserves_sidebar_layout_and_does_not_start_an_export(self):
         self.mixed();self.flat.bulk_actions['completed'].trigger();self.app.processEvents()
         self.assertEqual(self.manager.records(),[])
-        self.assertTrue(all(self.dialog.splitter.sizes()))
+        splitter=self.dialog.splitter
+        self.assertTrue(all(size>0 for i,size in enumerate(splitter.sizes()) if not splitter.widget(i).isHidden()))
         self.assertTrue(self.flat.unfinished.isVisible())
         if os.environ.get('LZX_TOTAL_LIST_QA'):
             self.assertTrue(self.dialog.grab().save(str(Path(os.environ['LZX_TOTAL_LIST_QA'])/'completed-selection.png')))

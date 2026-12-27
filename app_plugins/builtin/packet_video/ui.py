@@ -2,6 +2,7 @@ from functools import partial
 from pathlib import Path
 
 from model.MediaStorage import require_media_output
+from model.AppDataStorage import require_managed_file
 from model.SensitiveData import redact_sensitive_text
 from qt_compat import QtCore, QtGui, QtWidgets
 from .client import ssh_arguments
@@ -261,7 +262,7 @@ class PacketDialog(QtWidgets.QDialog):
                 QtWidgets.QMessageBox.StandardButton.No) != QtWidgets.QMessageBox.StandardButton.Yes:
             return
         try:
-            self.plugin.receipt.unlink(missing_ok=True)
+            require_managed_file(self.plugin.receipt).unlink(missing_ok=True)
         except (OSError, ValueError, RuntimeError) as exc:
             self.show_error(str(exc))
         self.refresh()

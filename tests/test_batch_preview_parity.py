@@ -212,11 +212,24 @@ class PreviewParityMediaTests(PreviewParityTests):
                 layers=normalize_layers([layer]+[dict(item,enabled=False) for item in DEFAULT_LAYERS]))
             job = {"id":"j","path":str(path),"title":"","body":"","task_dir":root,"name":"fade"}
             state["jobs"] = [job]
-            for strategy, interpolation in (("loop","repeat"),("slow","blend")):
-                state["settings"].update(duration_strategy=strategy,slow_interpolation=interpolation)
-                out,_ = render_static_text({**job,"name":strategy},state,root)
-                self.assertGreater(self.frame(out)[:,3,:].mean(),40)
-            state["settings"].update(duration_strategy="loop",slow_interpolation="repeat",auto_crop_black_bars=False)
-            out,_ = render_static_text({**job,"name":"preserved"},state,root)
-            self.assertLess(self.frame(out)[:,3,:].mean(),5)
-            self.assertEqual(len(list((Path(root)/"video-cache").glob("*.mp4"))),2)
+            from app_plugins.builtin.batch_text_video import engine
+            original = engine.prepare_cycle
+            cycles = []
+            def capture(*args, **kwargs):
+                result = original(*args, **kwargs)
+                self.assertTrue(result[0].is_file())
+                cycles.append(result[0])
+                return result
+            with patch.object(engine, 'prepare_cycle', side_effect=capture):
+                for strategy, interpolation in (("loop","repeat"),("slow","blend")):
+                    state["settings"].update(duration_strategy=strategy,slow_interpolation=interpolation)
+                    out,_ = render_static_text({**job,"name":strategy},state,root)
+                    self.assertGreater(self.frame(out)[:,3,:].mean(),40)
+                state["settings"].update(duration_strategy="loop",slow_interpolation="repeat",auto_crop_black_bars=False)
+                out,_ = render_static_text({**job,"name":"preserved"},state,root)
+                self.assertLess(self.frame(out)[:,3,:].mean(),5)
+            # Cycles now live only for the consuming batch/export. Assert both
+            # actual creations, with distinct crop cache keys, and cleanup.
+            self.assertEqual(len(cycles), 2)
+            self.assertNotEqual(cycles[0].name, cycles[1].name)
+            self.assertTrue(all(not path.exists() for path in cycles))

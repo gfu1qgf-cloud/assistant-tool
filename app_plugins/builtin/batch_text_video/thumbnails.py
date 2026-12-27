@@ -227,10 +227,11 @@ class _Delegate(QtWidgets.QStyledItemDelegate):
 class VisibleThumbnails(QtCore.QObject):
     def __init__(self, view, *, combo=False):
         super().__init__(view)
-        self.view, self.combo, self.owner = view, combo, uuid.uuid4().hex
+        self.view_ref, self.combo, self.owner = weakref.ref(view), combo, uuid.uuid4().hex
+        self.service = service()
         self.timer = QtCore.QTimer(self); self.timer.setSingleShot(True); self.timer.setInterval(75)
         self.timer.timeout.connect(self.refresh)
-        self.service = service(); self.service.changed.connect(self._ready)
+        self.service.changed.connect(self._ready)
         self.service.owners[self.owner] = weakref.ref(view)
         view.installEventFilter(self)
         if combo:
@@ -245,20 +246,32 @@ class VisibleThumbnails(QtCore.QObject):
         view.model().rowsInserted.connect(self.schedule)
         view.model().rowsRemoved.connect(self.schedule)
 
+    @QtCore.pyqtSlot()
     def schedule(self, *_):
+        # A model can emit as its owning view is being destroyed by Qt.
+        # Such a partially destroyed Python wrapper must not schedule more work.
+        if not hasattr(self, 'view_ref') or self._live_view() is None: return
         # Trailing debounce also prevents decoding every row during fast scrolling.
         self.service.want(self.owner, ())
         self.timer.start()
 
+    def _live_view(self):
+        from qt_compat import is_qobject_deleted
+        view = self.view_ref() if hasattr(self,'view_ref') else None
+        return view if view is not None and not is_qobject_deleted(view) else None
+
     def eventFilter(self, watched, event):
+        if self._live_view() is None: return False
         if event.type() in {QtCore.QEvent.Type.Show, QtCore.QEvent.Type.Resize, QtCore.QEvent.Type.Paint}:
             if not self.timer.isActive(): self.timer.start()
         elif event.type() == QtCore.QEvent.Type.Hide:
             self.timer.stop(); self.service.want(self.owner, ())
         return False
 
+    @QtCore.pyqtSlot()
     def refresh(self):
-        view, indexes = self.view, []
+        view, indexes = self._live_view(), []
+        if view is None: return
         if view.isVisible():
             if self.combo:
                 indexes = [view.model().index(view.currentIndex(), view.modelColumn(), view.rootModelIndex())]
@@ -274,9 +287,11 @@ class VisibleThumbnails(QtCore.QObject):
         payloads = [tuple(index.data(ROLE)) for index in indexes if index.isValid() and index.data(ROLE)]
         self.service.want(self.owner, payloads)
 
+    @QtCore.pyqtSlot(object)
     def _ready(self, key):
-        if key in self.service.wanted.get(self.owner, ()):
-            (self.view if self.combo else self.view.viewport()).update()
+        view = self._live_view()
+        if view is not None and key in self.service.wanted.get(self.owner, ()):
+            (view if self.combo else view.viewport()).update()
 
 
 def attach(view):

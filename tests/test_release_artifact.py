@@ -1,8 +1,9 @@
 import tempfile
 import unittest
+import stat
 from pathlib import Path
 from runpy import run_path
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 release_guard = run_path(
     str(Path(__file__).resolve().parents[1] / "packaging" / "check_release_artifact.py")
@@ -80,6 +81,24 @@ class ReleaseArtifactTests(unittest.TestCase):
         archive = self.make_archive((*REQUIRED, "../private.txt"))
         with self.assertRaisesRegex(ValueError, "private.txt"):
             validate_release_archive(archive)
+
+    def test_windows_path_aliases_and_file_directory_collisions_fail(self):
+        for names in (("README.MD",), ("_internal/data:file",), ("_internal/config.json.",),
+                      ("extra", "extra/child"), ("extra/child", "EXTRA")):
+            with self.subTest(names=names), self.assertRaisesRegex(ValueError, "不安全路径"):
+                validate_release_archive(self.make_archive((*REQUIRED, *names)))
+
+    def test_symlink_fails_and_directory_cannot_stand_in_for_required_file(self):
+        linked = self.make_archive(REQUIRED)
+        info = ZipInfo("link.txt")
+        info.create_system = 3
+        info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        with ZipFile(linked, "a") as archive:
+            archive.writestr(info, "other.txt")
+        with self.assertRaisesRegex(ValueError, "link.txt"):
+            validate_release_archive(linked)
+        with self.assertRaisesRegex(ValueError, "assistanttool.exe"):
+            validate_release_archive(self.make_archive(("AssistantTool.exe/", *REQUIRED[1:])))
 
     def test_missing_executable_fails(self):
         archive = self.make_archive(REQUIRED[1:])

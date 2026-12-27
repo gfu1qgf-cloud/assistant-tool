@@ -42,7 +42,7 @@ class UIActionIntegrityTests(unittest.TestCase):
                 continue
             if type(button).__name__ == '_PluginWidgetDragHandle':
                 continue
-            if button.receivers(button.clicked) + button.receivers(button.toggled) == 0:
+            if button.receivers(QtCore.SIGNAL('clicked(bool)')) + button.receivers(QtCore.SIGNAL('toggled(bool)')) == 0:
                 missing.append((button.objectName(), button.text(), type(button).__name__))
         self.assertEqual(missing, [], 'Buttons with no connected action: ' + repr(missing))
 
@@ -73,7 +73,7 @@ class UIActionIntegrityTests(unittest.TestCase):
                         if action.menu():
                             inspect_menu(action.menu())
                         else:
-                            self.assertGreater(action.receivers(action.triggered), 0, action.text())
+                            self.assertGreater(action.receivers(QtCore.SIGNAL('triggered(bool)')), 0, action.text())
                             checked += 1
                 for action in window.main_menu_bar.actions():
                     if action.menu():
@@ -82,7 +82,7 @@ class UIActionIntegrityTests(unittest.TestCase):
                 task_menu = QtWidgets.QMenu(window)
                 actions = window.plugin_host.populate_task_context_menu(task_menu, [0])
                 self.assertGreater(len(actions), 10)
-                self.assertTrue(all(action.receivers(action.triggered) > 0 for action in actions))
+                self.assertTrue(all(action.receivers(QtCore.SIGNAL('triggered(bool)')) > 0 for action in actions))
             finally:
                 window.config_reload.timer.stop()
                 window.deleteLater()

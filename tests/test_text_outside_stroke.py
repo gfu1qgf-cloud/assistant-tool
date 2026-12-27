@@ -176,7 +176,9 @@ class OutsideStrokeTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('NODE_FFMPEG'),'Requires explicit real FFmpeg')
     def test_native_thick_outline_preserves_real_glyphs_and_matches_qt(self):
-        words=[dict(text='thin',start=0,end=2)]
+        # Include thin stems and rounded/wide glyphs in the same actual render,
+        # so the interior mask contains enough non-edge pixels across font versions.
+        words=[dict(text='thinBO',start=0,end=2)]
         layer=self.layer(font_min=150,font_max=150)
         with tempfile.TemporaryDirectory() as directory:
             folder=Path(directory)

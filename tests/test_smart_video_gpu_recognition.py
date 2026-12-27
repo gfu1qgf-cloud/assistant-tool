@@ -14,7 +14,8 @@ class SmartVideoGpuRecognitionTests(unittest.TestCase):
         values = GlobalValue()
         cpu, cuda = object(), object()
         with patch("globalValue.WhisperModel", side_effect=[cpu, cuda]) as create, \
-             patch("globalValue.is_offline", return_value=False):
+             patch("globalValue.is_offline", return_value=False), \
+             patch("ctranslate2.get_supported_compute_types",return_value={"int8_float32"}):
             self.assertIs(values.get_whisper_model("medium"), cpu)
             self.assertIs(values.get_whisper_model("medium", device="cuda"), cuda)
             self.assertIs(values.get_whisper_model("medium", device="cuda"), cuda)
@@ -24,6 +25,12 @@ class SmartVideoGpuRecognitionTests(unittest.TestCase):
             call("medium", device="cpu", compute_type="int8"),
             call("medium", device="cuda", compute_type="int8_float32", local_files_only=True),
         ])
+
+    def test_cuda_prefers_supported_float16_without_network(self):
+        values=GlobalValue()
+        with patch("globalValue.WhisperModel") as create, patch("ctranslate2.get_supported_compute_types",return_value={"float16","int8_float32"}):
+            values.get_whisper_model("medium",device="cuda")
+        create.assert_called_once_with("medium",device="cuda",compute_type="float16",local_files_only=True)
 
     def test_missing_gpu_falls_back_for_rest_of_analysis(self):
         progress = Mock()

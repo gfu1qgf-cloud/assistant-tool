@@ -75,6 +75,8 @@ class SampleDialogTests(unittest.TestCase):
     def dialog(self, kind):
         dialog = ReviewSheetLexDialog(None, kind)
         dialog.show()
+        dialog.activateWindow()
+        self.app.processEvents()
         self.addCleanup(dialog.close)
         return dialog
 

@@ -38,6 +38,7 @@ class ParallelExportTests(unittest.TestCase):
         self.cancel = threading.Event()
         self.lock = threading.Lock()
         self.active = self.peak = 0
+        self.overlap_barrier = None
         self.prepared, self.published, self.encoding_threads, self.preparing_threads = [], [], [], []
         self.attempts = {}
         self.messages, self.done = [], []
@@ -65,6 +66,8 @@ class ParallelExportTests(unittest.TestCase):
                     outer.active+=1;outer.peak=max(outer.peak,outer.active)
                     outer.encoding_threads.append(threading.get_ident())
                 try:
+                    if outer.overlap_barrier is not None and self.job['id'] in {'job-0','job-1','job-2'}:
+                        outer.overlap_barrier.wait(timeout=20)
                     deadline=time.monotonic()+(.12 if self.job['id']=='job-0' else .055)
                     while time.monotonic()<deadline:
                         if self.token.is_set():raise Cancelled('cancel test')
@@ -103,7 +106,14 @@ class ParallelExportTests(unittest.TestCase):
     def test_encodes_overlap_but_prepare_and_commit_are_ordered_and_match_tasks(self):
         before=copy.deepcopy(self.state)
         main=threading.get_ident()
-        result,state=self.run_batch()
+        # Prove three encoders enter together without relying on 55 ms sleeps
+        # that can expire while another process is scheduled on the same CPU.
+        self.overlap_barrier=threading.Barrier(3)
+        from app_plugins.builtin.batch_text_video import memory_pressure as memory
+        headroom=dict(total_physical=64*memory.GIB,free_physical=48*memory.GIB,
+                      total_commit=64*memory.GIB,free_commit=48*memory.GIB)
+        with patch.object(memory,'read_status',return_value=headroom):
+            result,state=self.run_batch()
         self.assertEqual((result['completed'],result['failed']),(4,0),result)
         self.assertEqual(self.peak,3)
         self.assertEqual(len(set(self.preparing_threads)), 1)

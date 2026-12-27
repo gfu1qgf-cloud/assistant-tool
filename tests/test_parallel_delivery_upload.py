@@ -151,9 +151,10 @@ class DeliveryUploadTests(unittest.TestCase):
               patch.object(ui.QMessageBox, "warning", side_effect=AssertionError("unexpected settings warning"))):
             dialog = ui.MainSettingDialog()
             try:
-                self.assertTrue(dialog.task_result_upload_workers_spin.isEnabled())
-                self.assertEqual(dialog.task_result_upload_workers_spin.value(), 3)
-                dialog.task_result_upload_workers_spin.setValue(5)
+                upload=dialog.background_task_settings.transfer_controls['upload']
+                self.assertTrue(upload.isEnabled())
+                self.assertEqual(upload.value(), 3)
+                upload.setValue(5)
                 dialog.accept()
                 settings = save.call_args.args[1]
                 self.assertEqual(settings[UPLOAD_WORKERS_KEY], 5)

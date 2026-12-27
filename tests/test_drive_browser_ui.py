@@ -38,6 +38,7 @@ class DriveBrowserUiTests(unittest.TestCase):
         self.storage = ApplicationStorage(self.root/'private', guard=Guard(self.root/'private'))
         self.binding = patch('model.AppDataStorage._APPLICATION_STORAGE', self.storage); self.binding.start()
         self.manager = BackgroundTaskManager(); self.context = Context(self.manager)
+        self.context.storage = self.storage.for_plugin('google_drive_browser')
         self.dialog = None
     def tearDown(self):
         if self.dialog: self.dialog.shutdown()
@@ -137,7 +138,7 @@ class DriveBrowserUiTests(unittest.TestCase):
         menus = [action.menu() for action in host.menu.actions() if action.text() == '谷歌网盘助手']
         self.assertEqual(len(menus),1)
         self.assertEqual([action.text() for action in menus[0].actions()],
-                         ['浏览与收藏…','所有权转移／接收…','文件夹克隆…','检查文件夹共享（只读）…','撤销指定文件夹共享…','本地同步与按需文件…'])
+                         ['浏览与收藏…','所有权转移／接收…','文件夹克隆…','检查文件夹共享（只读）…','撤销指定文件夹共享…','本地同步与按需文件…','表格快照…'])
         self.assertIsNone(plugin.dialog); window.deleteLater()
 
     def test_plugin_registration_is_lazy_and_manageable(self):
@@ -145,7 +146,7 @@ class DriveBrowserUiTests(unittest.TestCase):
         self.assertEqual(plugin.plugin_id,'google_drive_browser')
         self.assertEqual(plugin.display_name,'谷歌网盘助手')
         self.assertEqual([item.command_id for item in self.context.commands],
-                         ['open','transfer_ownership','folder_clone','inspect_shares','revoke_shares','cloud_sync'])
+                         ['open','transfer_ownership','folder_clone','inspect_shares','revoke_shares','cloud_sync','sheet_snapshots'])
         self.assertEqual([item.purpose_id for item in self.context.authorizations[:5]],
                          ['ownership','folder_clone','revoke_shares','inspect_shares','independent_sync'])
         self.assertEqual(self.context.authorizations[3].scopes,('https://www.googleapis.com/auth/drive.readonly',))
@@ -176,7 +177,7 @@ class DriveBrowserUiTests(unittest.TestCase):
             with patch.object(sync_ui,'worker_running',return_value=False), patch.object(sync_ui,'launch') as launch:
                 launch.return_value.poll.return_value = None
                 dialog.save_start()
-                launch.assert_called_once_with(self.storage.root)
+                launch.assert_called_once_with(self.storage.root,None)
                 self.assertEqual(dialog.saved['suffixes'], '.mp4, .mkv')
                 self.assertNotIn('offline@example.test', str(dialog.saved))
             with patch.object(sync_ui,'worker_running',return_value=True), patch.object(sync_ui,'launch') as launch:

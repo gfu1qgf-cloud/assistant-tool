@@ -15,7 +15,7 @@ FILE_MODES = {'r', 'rb', 'w', 'wb', 'a', 'ab', 'x', 'xb', 'r+', 'rb+', 'r+b', 'w
 
 def direct_io_calls(source):
     tree = ast.parse(source)
-    aliases, imported, broker_files, broker_directories, broker_io = {}, {}, {'data_file'}, {'data_directory'}, {'data_io'}
+    aliases, imported, broker_files, broker_directories, broker_io = {}, {}, {'data_file', 'require_managed_file'}, {'data_directory'}, {'data_io'}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for name in node.names:
@@ -24,7 +24,7 @@ def direct_io_calls(source):
             for name in node.names:
                 imported[name.asname or name.name] = (node.module, name.name)
                 if node.module == 'model.AppDataStorage':
-                    if name.name == 'data_file': broker_files.add(name.asname or name.name)
+                    if name.name in {'data_file', 'require_managed_file'}: broker_files.add(name.asname or name.name)
                     if name.name == 'data_directory': broker_directories.add(name.asname or name.name)
                     if name.name == 'data_io': broker_io.add(name.asname or name.name)
 

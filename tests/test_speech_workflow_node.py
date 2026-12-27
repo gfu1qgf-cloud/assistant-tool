@@ -152,7 +152,9 @@ class SpeechTests(unittest.TestCase):
     def test_paid_transport_ambiguous_failure_does_not_switch_key(self):
         from model.ElevenLabsKeyPolicy import KeyCandidates
 
-        def transport(_request):
+        requests = []
+        def transport(request):
+            requests.append(request)
             raise httpx.ReadTimeout('private payload must not be displayed')
         with TemporaryDirectory() as directory, httpx.Client(transport=httpx.MockTransport(transport)) as transport:
             client = ElevenLabs(api_key='mock-only', httpx_client=transport)
@@ -163,7 +165,10 @@ class SpeechTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, '未生成音频') as result:
                     speech.build({}, params(directory=directory, text='valid', voice_id='voice'), context)
                 self.assertNotIn('private payload', str(result.exception))
-                initialized.assert_called_once_with(api_key='first-example-key')
+                initialized.assert_called_once()
+                self.assertEqual(initialized.call_args.kwargs['api_key'], 'first-example-key')
+                self.assertFalse(initialized.call_args.kwargs['httpx_client'].follow_redirects)
+                self.assertEqual(len(requests), 1, 'An ambiguous paid request must never be sent twice')
             self.assertEqual(list(Path(directory).iterdir()), [])
 
     def test_timestamps_come_from_same_request_and_are_promoted_with_audio(self):

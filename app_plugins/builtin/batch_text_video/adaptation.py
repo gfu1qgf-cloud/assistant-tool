@@ -85,9 +85,17 @@ def base_filter(width, height, settings, plan, fps):
             f"trim=duration={plan['clip_duration']:.9f},setpts=PTS-STARTPTS")
 
 
+def _cycle_filter_args():
+    # A reusable cycle must not change its pixels when export concurrency changes.
+    # FFmpeg filter slice boundaries can otherwise affect rounding in xfade/scale.
+    threads = str(max(1, min(4, os.cpu_count() or 4)))
+    return ["-filter_threads", threads, "-filter_complex_threads", threads]
+
+
 def prepare_cycle(source, directory, ffmpeg, ffprobe, width, height, settings, plan, fps, cancel, report, *, leases=None):
     info = Path(source).stat()
-    values = ["cycle-v5-sdr709", str(Path(source).resolve()), info.st_size, info.st_mtime_ns,
+    values = ["cycle-v6-sdr709", str(Path(source).resolve()), info.st_size, info.st_mtime_ns,
+              settings.get("video_encoder"), _cycle_filter_args(),
               width, height, settings["fit"], settings["slow_interpolation"],
               settings.get("_background_crop"), settings.get('_source_color_filter', ''),
               {key: plan[key] for key in ("speed", "clip_duration", "fade")}, str(fps)]
@@ -127,8 +135,6 @@ def _prepare_cycle_cached(source, cache, target, ffmpeg, ffprobe, width, height,
     report("准备可复用的叠化循环；不会为每次重复创建一个大型视频。")
     fade, end = plan["fade"], plan["clip_duration"]
     from model.MediaColor import sdr_output_filter, sdr_output_args
-    from model.MediaEncoding import filter_thread_args
-    from .export_preparation import current_encoding_workers
     base = base_filter(width, height, settings, plan, fps)
     # The first concat segment needs the tail before it can output any frames.
     # Splitting one decoder queues the whole middle while waiting for that tail.
@@ -146,7 +152,7 @@ def _prepare_cycle_cached(source, cache, target, ffmpeg, ffprobe, width, height,
         def _encode_cycle(use_nvenc):
             enc = "nvenc" if use_nvenc else "cpu"
             _run([ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
-                  *filter_thread_args(current_encoding_workers()), "-i", source, "-i", source, "-i", source,
+                  *_cycle_filter_args(), "-i", source, "-i", source, "-i", source,
                   filter_file_option(ffmpeg), str(script), "-map", "[out]", "-an",
                   *video_encoding_args(enc, cache=True), "-pix_fmt", video_pixel_format(enc),
                   *sdr_output_args(), str(output)], cancel,

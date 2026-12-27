@@ -126,6 +126,13 @@ def data_file(path):
     return application_storage().file_at(path)
 
 
+def require_managed_file(handle):
+    """Keep the original storage grant when a ManagedFile is passed across a helper boundary."""
+    if not isinstance(handle, ManagedFile):
+        raise TypeError("需要由宿主提供的文件句柄。")
+    return handle
+
+
 def data_directory(path):
     return application_storage().directory_at(path)
 

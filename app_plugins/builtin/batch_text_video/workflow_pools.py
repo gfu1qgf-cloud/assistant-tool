@@ -34,7 +34,10 @@ def prepare_pool(_task, params, services):
     refs = []
     if pool['kind'] in {'image', 'video', 'visual'}:
         from .matting_assets import snapshot_layers
-        frozen = snapshot_layers([dict(kind='image', path='', sequence_items=pool['items'])])[0]
+        # A resource pool has no downstream master-switch state. Freeze the
+        # records here; each consuming layer still decides whether to apply them.
+        frozen = snapshot_layers([dict(kind='image', path='', sequence_items=pool['items'],
+                                       matting_enabled=True)])[0]
         pool['matting'] = frozen.get('_matting_snapshot', {})
         for record in pool['matting'].values():
             if record and not record.get('error'):

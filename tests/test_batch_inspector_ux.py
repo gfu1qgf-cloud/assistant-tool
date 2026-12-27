@@ -106,7 +106,7 @@ class InspectorTests(unittest.TestCase):
             dialog.tabs.setCurrentIndex(dialog.layer_tab_index)
             self.app.processEvents()
             self.assertIs(dialog.left_column.widget(1),dialog.task_text_panel)
-            self.assertIs(dialog.splitter.widget(2),dialog.right_tabs)
+            self.assertGreater(dialog.splitter.indexOf(dialog.right_tabs), dialog.splitter.indexOf(dialog.preview_page))
             self.assertTrue(dialog.task_text_panel.isAncestorOf(dialog.body))
             self.assertTrue(dialog.right_tabs.isAncestorOf(dialog.layer_panel.inspector))
             self.assertTrue(dialog.tabs.isAncestorOf(dialog.layer_panel.list))

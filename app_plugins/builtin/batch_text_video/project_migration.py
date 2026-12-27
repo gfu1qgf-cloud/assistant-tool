@@ -19,11 +19,12 @@ def normalize_project(state, defaults):
     from .export_destination import normalized as normalize_destination
     from .canvas_settings import normalized as normalize_canvas
     from .voice_effects import normalized as normalize_voice
+    from .audio_track_fx import normalized as normalize_audio_track_fx
     from .adaptation import normalize_duration
     from model.MediaEncoding import normalize_export_settings
     from .effects import blur_strength
     from .layers import normalize_layers
-    for normalizer in (normalize_destination, normalize_canvas, normalize_voice, normalize_background):
+    for normalizer in (normalize_destination, normalize_canvas, normalize_voice, normalize_audio_track_fx, normalize_background):
         settings.update(normalizer(settings))
     normalize_duration(settings)
     normalize_export_settings(settings)

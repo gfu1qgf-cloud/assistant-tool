@@ -44,6 +44,7 @@ class TaskLoadWindow(QtWidgets.QDialog, Ui_MainDialog):
 
     chooseTaskPath = MainDialog.chooseTaskPath
     getTodayDir = MainDialog.getTodayDir
+    _ensureTaskLoader = MainDialog._ensureTaskLoader
     def loadTask(self):
         # The public production entry point is asynchronous. Keep these older
         # path-diagnostic assertions synchronous only inside this test adapter.
@@ -60,6 +61,8 @@ class TaskLoadWindow(QtWidgets.QDialog, Ui_MainDialog):
             time.sleep(.002)
         if self.task_loader.busy:
             raise AssertionError('Task path diagnostic did not finish')
+        # The tree refresh is now queued after publishing the task table.
+        QtWidgets.QApplication.processEvents()
     clearLoadedProject = MainDialog.clearLoadedProject
 
     def load_config(self):
@@ -213,7 +216,7 @@ class TaskPathLoadingTests(unittest.TestCase):
         self.assertEqual(reader.call_args.args[0], table)
         self.assertEqual(self.window.task_list, ["new-task"])
         self.assertEqual(self.window.loaded_project_dir, project.resolve())
-        self.window.refreshTaskWidget.assert_called_once_with(languages=['unknown'])
+        self.window.refreshTaskWidget.assert_called_once_with(languages=['unknown'], refresh_badges=False)
         self.window.file_explorer_tree_view.load_directory.assert_called_once_with(project, validated=True)
         self.window.updateGoogleSheetDownloadTarget.assert_called_once_with()
         self.window.startTaskReferenceDownloads.assert_called_once_with(project)

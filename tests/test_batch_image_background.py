@@ -316,7 +316,7 @@ class ImageBackgroundTests(unittest.TestCase):
             voice = Path(directory) / 'voice.wav'
             self.run_ffmpeg('-f', 'lavfi', '-i', 'sine=frequency=440:duration=1.37', voice)
             state = self.state(directory, use_voice=True, background_blur=2, darkness=14,
-                               image_background_motion='none')
+                               image_background_motion='none', video_encoder='cpu')
             for layer in state['settings']['layers']:
                 layer['enabled'] = layer['id'] == 'title'
             job = dict(id='static', path=str(path), name='static', title='Pokoj', body='',

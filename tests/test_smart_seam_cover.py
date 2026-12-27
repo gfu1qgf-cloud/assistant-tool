@@ -109,7 +109,7 @@ class SeamCoverUiTests(unittest.TestCase):
 
     def test_review_preserves_asset_and_duration_when_switching_export_modes(self):
         options = {cover.ENABLED: True, cover.SOURCE: "example.mp4", cover.DURATION: 2000}
-        dialog = SmartVideoReviewDialog({"tasks": [], "summary": {}, "settings": options})
+        dialog = SmartVideoReviewDialog({"tasks": [], "summary": {}, "settings": {**options, "export_mode": "joined"}})
         try:
             controls = dialog.seam_cover_controls
             self.assertTrue(controls.isEnabled())
@@ -117,7 +117,7 @@ class SeamCoverUiTests(unittest.TestCase):
                 dialog.export_mode_combo.setCurrentIndex(dialog.export_mode_combo.findData(mode))
                 self.assertFalse(controls.isEnabled())
                 self.assertEqual({key: dialog.collect()["settings"][key] for key in options}, options)
-            dialog.export_mode_combo.setCurrentIndex(0)
+            dialog.export_mode_combo.setCurrentIndex(dialog.export_mode_combo.findData("joined"))
             self.assertTrue(controls.isEnabled())
             self.assertEqual(controls.selection(), options)
         finally:

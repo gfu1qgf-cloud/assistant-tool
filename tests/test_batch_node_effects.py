@@ -68,7 +68,7 @@ class NodeEffectsTests(unittest.TestCase):
         effect = fx.new_effect(); effect['workflow_id'] = graph['workflow_id']
         state['settings']['layers'] = normalize_layers([dict(v, enabled=False) for v in DEFAULT_LAYERS]+[effect])
         state['settings'].update(music_enabled=False, darkness=0, use_voice=False, ffmpeg_path=FFMPEG,
-            aspect='source', auto_crop_black_bars=False)
+            aspect='source', auto_crop_black_bars=False, video_encoder='cpu')
         return state, effect, graph
 
     def payload_context(self, state):

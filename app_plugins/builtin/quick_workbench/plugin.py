@@ -21,6 +21,7 @@ from .gesture_config import (
     GESTURE_ACTIONS, default_gesture_settings, format_gesture_arrows,
     normalize_gesture_code, normalize_gesture_settings,
 )
+from .galaxy_favorites import FAVORITES_FILE, GalaxyFavoritesStore, ORBIT_SPECS
 from .gesture_dialog import GestureRuleDialog, TextGestureDialog
 from .ipc import (
     WorkbenchHostServer, deserialize_clip, serialize_clip,
@@ -60,6 +61,9 @@ class FileOperation:
     min_files: int = 1
 
     def matches(self, path):
+        is_url = str(path).lower().startswith(("http://", "https://"))
+        if is_url:
+            return self.key == "galaxy_favorite"
         return self.extensions is None or Path(path).suffix.casefold() in self.extensions
 
     def matches_files(self, files):
@@ -79,8 +83,15 @@ def _settings(config):
     limit = value.get("clipboard_limit", DEFAULT_LIMIT)
     limit = max(1, min(MAX_LIMIT, limit)) if type(limit) is int else DEFAULT_LIMIT
     legacy_all = value.get("clipboard_persist") is True and value.get("clipboard_locked_only") is not True
+    raw_speed = value.get("satellite_effects_speed", 1.0)
+    try:
+        vfx_speed = max(0.25, min(2.0, float(raw_speed)))
+    except (TypeError, ValueError):
+        vfx_speed = 1.0
     return {"startup_mode": mode, "show_at_start": value.get("show_at_start") is True,
             "animate": value.get("animate") is not False,
+            "satellite_effects": value.get("satellite_effects") is not False,
+            "satellite_effects_speed": vfx_speed,
             "learn_routes": value.get("learn_routes") is not False,
             "dedupe_permanent_delete": value.get("dedupe_permanent_delete") is True,
             "ball_size": size, "clipboard_capture": value.get("clipboard_capture") is not False,
@@ -131,10 +142,25 @@ class QuickWorkbenchSettings:
         capture_form = QtWidgets.QFormLayout(capture_group)
         self.clipboard_capture = QtWidgets.QCheckBox("悬浮球显示时收集新复制的内容", capture_group)
         self.clipboard_persist = QtWidgets.QCheckBox("也跨重启保留未锁定的小球", capture_group)
+        self.satellite_effects = QtWidgets.QCheckBox("启用小球特效（凝聚生成 / 顶替消散 / 放电入球）", capture_group)
+        speed_row = QtWidgets.QHBoxLayout()
+        self.satellite_effects_speed = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal, capture_group)
+        self.satellite_effects_speed.setRange(25, 200)
+        self.satellite_effects_speed.setSingleStep(5)
+        self.satellite_effects_speed.setPageStep(25)
+        self.satellite_effects_speed_label = QtWidgets.QLabel("1.00x", capture_group)
+        self.satellite_effects_speed.valueChanged.connect(
+            lambda v: self.satellite_effects_speed_label.setText(f"{v / 100.0:.2f}x")
+        )
+        self.satellite_effects.toggled.connect(self.satellite_effects_speed.setEnabled)
+        speed_row.addWidget(self.satellite_effects_speed, 1)
+        speed_row.addWidget(self.satellite_effects_speed_label)
         self.clipboard_limit = QtWidgets.QSpinBox(capture_group)
         self.clipboard_limit.setRange(1, MAX_LIMIT)
         capture_form.addRow(self.clipboard_capture)
         capture_form.addRow(self.clipboard_persist)
+        capture_form.addRow(self.satellite_effects)
+        capture_form.addRow("特效速度：", speed_row)
         capture_form.addRow("最多小球：", self.clipboard_limit)
         note = WrappedHint("锁定后自动在本机加密保存，解锁后默认不跨重启保留。数量不能低于锁定项数。", capture_group)
         note.setWordWrap(True)
@@ -153,6 +179,9 @@ class QuickWorkbenchSettings:
         self.ball_size.setValue(settings["ball_size"])
         self.clipboard_capture.setChecked(settings["clipboard_capture"])
         self.clipboard_persist.setChecked(settings["clipboard_persist_unlocked"])
+        self.satellite_effects.setChecked(settings["satellite_effects"])
+        self.satellite_effects_speed.setValue(int(round(settings["satellite_effects_speed"] * 100)))
+        self.satellite_effects_speed.setEnabled(settings["satellite_effects"])
         self.clipboard_limit.setMinimum(max(1, self.locked_count()))
         self.clipboard_limit.setValue(settings["clipboard_limit"])
         try:
@@ -174,6 +203,8 @@ class QuickWorkbenchSettings:
         entry = dict(config.get(CONFIG_KEY)) if isinstance(config.get(CONFIG_KEY), dict) else {}
         entry.update({"startup_mode": self.startup.currentData(), "show_at_start": self._legacy_show,
                       "animate": self.animation.isChecked(),
+                      "satellite_effects": self.satellite_effects.isChecked(),
+                      "satellite_effects_speed": round(self.satellite_effects_speed.value() / 100.0, 2),
                       "learn_routes": self.learn_routes.isChecked(),
                       "dedupe_permanent_delete": self.dedupe_permanent_delete.isChecked(),
                       "ball_size": self.ball_size.value(),
@@ -802,6 +833,8 @@ class QuickWorkbenchPlugin:
         self._quit_companion_on_stop = False
         self._progress_sync_timer = None
         self._progress_connected = False
+        self._favorites = GalaxyFavoritesStore()
+        self._galaxy_overlay = None
         self.operations = {}
         self.register_operation(FileOperation(
             "image_split", "图片切割", "从中间切成两张 PNG，另存到原图目录，原图保留。",
@@ -835,6 +868,12 @@ class QuickWorkbenchPlugin:
         self.register_operation(FileOperation(
             "dedupe_files", "文件去重", "按大小与首尾哈希初筛并逐字节完整比对，保留首个文件；重复文件默认移入回收站，可在设置中开启永久删除。",
             None, run_file_dedupe, "删除重复文件", glyph="dedupe", kind="io", min_files=2,
+        ))
+        self.register_operation(FileOperation(
+            "galaxy_favorite", "收藏到银河", "将文件、文件夹、快捷方式或网址收藏到银河系轨道。",
+            None, None, "收藏到银河",
+            (("内轨 · 核心", {"orbit": 0}), ("中轨 · 工具", {"orbit": 1}), ("外轨 · 灵感", {"orbit": 2})),
+            glyph="star", kind="io",
         ))
 
     def register_operation(self, operation):
@@ -913,6 +952,7 @@ class QuickWorkbenchPlugin:
             self.clips.configure(self.settings["clipboard_limit"], self.settings["clipboard_persist_unlocked"], initial=True)
         self._read_floating_state()
         self._read_route_history()
+        self._read_favorites()
         mode = self.settings["startup_mode"]
         visible = self._floating.get("visible", self.settings["show_at_start"]) if mode == "remember" else mode == "show"
         if self._companion_mode:
@@ -1041,6 +1081,7 @@ class QuickWorkbenchPlugin:
             "floating": dict(self._floating),
             "visible": self._companion_visible,
             "clips": [serialize_clip(item) for item in self.clipboard_items()],
+            "favorites": self._favorites.to_rows(),
             "route_history": self.history.rows(),
             "progress": self._current_progress_payload(),
         })
@@ -1080,6 +1121,22 @@ class QuickWorkbenchPlugin:
             self._floating["visible"] = visible
             self._save_floating()
             self.context.update_command("toggle_ball", checked=visible)
+        elif msg_type == "set_satellite_effects":
+            self.set_satellite_effects(bool(msg.get("enabled", True)))
+        elif msg_type == "set_satellite_effects_speed":
+            self.set_satellite_effects_speed(msg.get("speed", 1.0))
+        elif msg_type == "favorite_action":
+            self.favorite_action(
+                msg.get("action"),
+                item_id=msg.get("item_id"),
+                target=msg.get("target"),
+                orbit=msg.get("orbit", 0),
+                slot=msg.get("slot"),
+                name=msg.get("name"),
+                args=msg.get("args", ""),
+                icon_path=msg.get("icon_path", ""),
+                app_id=msg.get("app_id", ""),
+            )
         elif msg_type == "clipboard_action":
             self.clipboard_action(msg.get("operation"), msg.get("key"))
         elif msg_type == "clip_captured":
@@ -1145,6 +1202,59 @@ class QuickWorkbenchPlugin:
         except (OSError, RuntimeError, ValueError):
             self.context.log("快捷工作台：常用路径记录暂不可读。")
 
+    def _read_favorites(self):
+        try:
+            rows = self.context.storage.file(FAVORITES_FILE).read_json()
+            self._favorites = GalaxyFavoritesStore(rows if isinstance(rows, list) else [])
+        except FileNotFoundError:
+            self._favorites = GalaxyFavoritesStore()
+        except (OSError, RuntimeError, ValueError):
+            self._favorites = GalaxyFavoritesStore()
+            self.context.log("快捷工作台：银河收藏夹记录暂不可读。")
+
+    def _save_favorites(self):
+        rows = self._favorites.to_rows()
+        try:
+            if getattr(self, "context", None) is not None and hasattr(self.context, "storage"):
+                self.context.storage.file(FAVORITES_FILE).write_json(rows)
+        except (OSError, RuntimeError, ValueError) as error:
+            if getattr(self, "context", None) is not None:
+                self.context.log(f"快捷工作台：无法保存银河收藏夹。{error}")
+        if self._ipc_server is not None and self._ipc_server.has_client():
+            self._ipc_server.send({"type": "favorites_sync", "favorites": rows})
+        if self._galaxy_overlay is not None and self._galaxy_overlay.isVisible():
+            self._galaxy_overlay.refresh_favorites()
+
+    def favorites_store(self):
+        return self._favorites
+
+    def favorite_action(self, action, *, item_id=None, target=None, orbit=0, slot=None, name=None, args="", icon_path="", app_id=""):
+        changed = False
+        if action == "add" and target:
+            item, changed = self._favorites.add_target(
+                target, orbit=orbit, slot=slot, name=name, args=args, icon_path=icon_path, app_id=app_id
+            )
+            changed = changed or (item is not None)
+        elif action == "move" and item_id:
+            changed = self._favorites.move_item(item_id, orbit, slot=slot)
+        elif action == "rename" and item_id:
+            changed = self._favorites.rename_item(item_id, name)
+        elif action == "remove" and item_id:
+            changed = self._favorites.remove_item(item_id)
+        if changed:
+            self._save_favorites()
+        return changed
+
+    def toggle_galaxy_overlay(self, anchor=None):
+        from .galaxy_ui import GalaxyOverlay
+        if self._galaxy_overlay is None:
+            self._galaxy_overlay = GalaxyOverlay(self)
+        if self._galaxy_overlay.isVisible():
+            self._galaxy_overlay.close_galaxy()
+            return
+        origin = anchor if anchor is not None else (self.window.anchor if self.window is not None else None)
+        self._galaxy_overlay.open_from_anchor(origin)
+
     def preferred_route(self, files, actions):
         if not self.settings["learn_routes"]:
             return None
@@ -1167,10 +1277,53 @@ class QuickWorkbenchPlugin:
         if self._ipc_server is not None and self._ipc_server.has_client():
             self._ipc_server.send({"type": "route_history_sync", "rows": self.history.rows()})
 
+    def set_satellite_effects(self, enabled):
+        enabled = bool(enabled)
+        self.settings["satellite_effects"] = enabled
+        if self.window is not None and hasattr(self.window, "set_satellite_effects"):
+            self.window.set_satellite_effects(enabled)
+        try:
+            if self.context is not None and hasattr(self.context, "config"):
+                cfg = self.context.config.get(CONFIG_KEY)
+                entry = dict(cfg) if isinstance(cfg, dict) else {}
+                entry["satellite_effects"] = enabled
+                self.context.config[CONFIG_KEY] = entry
+                if hasattr(self.context, "save_config"):
+                    self.context.save_config()
+        except Exception:
+            pass
+        if self._ipc_server is not None and self._ipc_server.has_client():
+            self._ipc_server.send({"type": "settings_sync", "settings": self.settings})
+
+    def set_satellite_effects_speed(self, speed):
+        try:
+            val = max(0.25, min(2.0, float(speed)))
+        except (TypeError, ValueError):
+            val = 1.0
+        self.settings["satellite_effects_speed"] = val
+        if self.window is not None and hasattr(self.window, "set_satellite_effects_speed"):
+            self.window.set_satellite_effects_speed(val)
+        try:
+            if self.context is not None and hasattr(self.context, "config"):
+                cfg = self.context.config.get(CONFIG_KEY)
+                entry = dict(cfg) if isinstance(cfg, dict) else {}
+                entry["satellite_effects_speed"] = val
+                self.context.config[CONFIG_KEY] = entry
+                if hasattr(self.context, "save_config"):
+                    self.context.save_config()
+        except Exception:
+            pass
+        if self._ipc_server is not None and self._ipc_server.has_client():
+            self._ipc_server.send({"type": "settings_sync", "settings": self.settings})
+
     def apply_settings(self, config):
         self.settings = _settings(config)
         if self.window is not None:
             self.window.set_ball_size(self.settings["ball_size"])
+            if hasattr(self.window, "set_satellite_effects"):
+                self.window.set_satellite_effects(self.settings["satellite_effects"])
+            if hasattr(self.window, "set_satellite_effects_speed"):
+                self.window.set_satellite_effects_speed(self.settings["satellite_effects_speed"])
         if self.clips is not None:
             self.clips.configure(self.settings["clipboard_limit"], self.settings["clipboard_persist_unlocked"])
             if not self._companion_mode:
@@ -1373,6 +1526,24 @@ class QuickWorkbenchPlugin:
             self._ipc_server.send({"type": "busy", "busy": self.handle is not None})
 
     def start_operation(self, key, files, choice):
+        if key == "galaxy_favorite":
+            operation = self.operations.get(key)
+            paths = [path for path in files if path]
+            if not operation or not paths:
+                return False
+            selected = operation.choices[choice][1] if (operation.choices and 0 <= choice < len(operation.choices)) else {}
+            orbit = int(selected.get("orbit", 0))
+            for p in paths:
+                self._favorites.add_target(p, orbit=orbit)
+            self._save_favorites()
+            short = ORBIT_SPECS[max(0, min(len(ORBIT_SPECS) - 1, orbit))]["short"]
+            msg = f"已将 {len(paths)} 项收藏到银河{short}，双击主球即可打开。"
+            if self.window is not None:
+                self.window.set_status(msg, brief=f"已收藏·{short}")
+            if self._ipc_server is not None and self._ipc_server.has_client():
+                self._ipc_server.send({"type": "status", "message": msg, "brief": f"已收藏·{short}"})
+                self._ipc_server.send({"type": "busy", "busy": False})
+            return True
         if self.handle is not None:
             self._notify_ipc_rejected("当前已有快捷工作台任务正在处理中，请稍候。", brief="正在处理中")
             return False
@@ -1496,6 +1667,10 @@ class QuickWorkbenchPlugin:
             self._otp_clipboard.clear_owned()
             self._otp_clipboard.deleteLater()
             self._otp_clipboard = None
+        if self._galaxy_overlay is not None:
+            self._galaxy_overlay.hide()
+            self._galaxy_overlay.deleteLater()
+            self._galaxy_overlay = None
         if self.window is not None:
             self.window.hide()
             self.window.deleteLater()

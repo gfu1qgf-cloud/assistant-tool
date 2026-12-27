@@ -30,7 +30,8 @@ class CompactInspectorTests(unittest.TestCase):
         editor=GeometryEditor(); self.addCleanup(editor.deleteLater)
         editor.bind(fixtures.caption(),QtCore.QSize(1080,1920),'percent')
         form=editor.layout()
-        self.assertEqual(form.rowCount(),7)  # also hidden face status and size mode.
+        self.assertEqual(form.rowCount(),8)  # includes the new snap action row.
+        self.assertGreaterEqual(form.getWidgetPosition(editor.snap_button)[0],0)
         rows=[form.getWidgetPosition(pair)[0] for pair in (editor.anchor_pair,editor.position_pair,editor.size_pair)]
         self.assertEqual(len(set(rows)),3)
         self.assertEqual(form.labelForField(editor.anchor_pair).text(),'基准')
@@ -48,13 +49,15 @@ class CompactInspectorTests(unittest.TestCase):
     def test_rhythm_is_a_child_of_style_not_a_sibling_in_basic(self):
         panel,_=self.panel(); editor=panel.editor
         style=editor.sections['caption']; rhythm=editor.sections['caption_layout']
-        self.assertEqual(rhythm.toggle.text(),'分组与节奏')
-        self.assertTrue(style.content.isAncestorOf(rhythm))
+        self.assertEqual(rhythm.toggle.text(),'字幕显示与换行')
+        self.assertGreaterEqual(editor.pages.page_index(rhythm),0)
+        self.assertNotEqual(editor.pages.page_index(style),editor.pages.page_index(rhythm))
         for key in ('caption_words','caption_per_line','caption_hold_ms','caption_accumulate'):
             self.assertTrue(rhythm.content.isAncestorOf(panel.caption_properties.controls[key]))
         self.assertIs(editor.targets['position'],editor.geometry_editor)
         self.assertIs(editor.targets['timing'],panel.caption_properties.basic_widget)
-        self.assertTrue(editor.sections['basic'].content.isAncestorOf(editor.geometry_editor))
+        self.assertGreaterEqual(editor.pages.page_index(editor.geometry_editor),0)
+        self.assertNotEqual(editor.pages.page_index(editor.sections['basic']),editor.pages.page_index(editor.geometry_editor))
 
     def test_basic_font_fields_are_contiguous_before_any_folded_detail(self):
         panel,_=self.panel(); text=panel.text_properties; form=text.font_size_form
@@ -107,6 +110,7 @@ class CompactInspectorTests(unittest.TestCase):
         scroll.resize(380,1000); scroll.show(); self.app.processEvents()
         self.assertEqual(scroll.horizontalScrollBar().maximum(),0)
         geometry=panel.editor.geometry_editor
+        panel.editor.pages.reveal(geometry); self.app.processEvents()
         for pair in (geometry.anchor_pair,geometry.position_pair,geometry.size_pair):
             children=[pair.layout().itemAt(i).widget() for i in range(pair.layout().count())]
             self.assertTrue(all(child.geometry().left()>=0 and child.geometry().right()<pair.width() for child in children))

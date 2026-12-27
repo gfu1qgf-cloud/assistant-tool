@@ -9,6 +9,7 @@ import shutil
 import subprocess
 from uuid import uuid4
 from urllib.parse import urlencode
+from model.AppDataStorage import data_directory, data_file, require_managed_file
 
 from .gpu import LAUNCH_OPTIONS, PacketRejected, RELEASED, _request, check_key, clean, instance_id, instances, management_job
 from .ltx_models import ModelAccessError, verify_access
@@ -118,7 +119,7 @@ def _pod_key(launch_id):
     if not executable:
         raise RuntimeError("未找到本机 OpenSSH 的 ssh-keygen，未提交开机。")
     directory = Path.home() / ".ssh" / "packet-video"
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    data_directory(directory).ensure(mode=0o700, parents=True, exist_ok=True)
     identity = directory / launch_id
     if identity.exists() or identity.with_suffix(".pub").exists():
         raise RuntimeError("专用 SSH 文件已存在，未覆盖、未提交开机。")
@@ -126,7 +127,7 @@ def _pod_key(launch_id):
         subprocess.run([executable, "-q", "-t", "ed25519", "-N", "", "-C", launch_id, "-f", str(identity)],
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=12, check=True)
-        public = identity.with_suffix(".pub").read_text(encoding="ascii")
+        public = data_file(identity.with_suffix(".pub")).read_text(encoding="ascii")
     except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
         raise RuntimeError("无法生成专用 SSH 密钥，未提交开机。") from exc
     return str(identity), public
@@ -168,6 +169,7 @@ def reconcile(rows, receipt):
 
 
 def boot_5090(key, payload, ctx, journal, *, model_token=None):
+    journal = require_managed_file(journal)
     check_key(key)
     if payload.get("confirmed") is not True:
         raise ValueError("未确认本次开机，未提交。")

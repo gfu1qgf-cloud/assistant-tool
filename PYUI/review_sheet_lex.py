@@ -4,6 +4,7 @@ import io
 import json
 
 from qt_compat import QtCore, QtGui, QtWidgets
+from model.QtThreadLifecycle import connect_thread_finished
 from PYUI.wrapped_hint import WrappedHint
 from model.ReviewSheetLex import DEFAULT_CODE, DEFAULT_RANGE, checked_range, load_rule, save_rule
 from model import TableRuleLex as table_rules
@@ -352,7 +353,7 @@ class ReviewSheetLexDialog(QtWidgets.QDialog):
         self.trial = RuleTrial(self.source, sample, self.kind, self.source_combo.currentData(),
                                request, self.trial_area, self)
         self.trial.result.connect(self.show_trial)
-        self.trial.finished.connect(self.finish_trial)
+        connect_thread_finished(self.trial, self, "trial", self.finish_trial)
         self.trial.start()
 
     def show_trial(self, result, error):
@@ -387,8 +388,8 @@ class ReviewSheetLexDialog(QtWidgets.QDialog):
                     self.preview.setCurrentCell(*changed[0])
 
     def finish_trial(self):
-        task, self.trial = self.trial, None
-        task.deleteLater()
+        # The lifecycle gate has joined this exact native thread, and owns deletion.
+        self.trial = None
         self.run.setEnabled(self.source_valid)
         self.restore.setEnabled(True)
         self.area.setEnabled(True)

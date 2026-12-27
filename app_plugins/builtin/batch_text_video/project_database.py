@@ -5,7 +5,7 @@ import json
 import os
 import uuid
 
-from model.AppDataStorage import data_directory, data_file
+from model.AppDataStorage import data_directory, data_file, data_io
 from .pools import RESOURCE_KEYS
 
 DATABASE_NAME = 'projects.sqlite3'
@@ -82,9 +82,9 @@ def import_json(directory, state):
         try:
             # Neither operation may overwrite a competing successful import.
             if os.name == 'nt':
-                os.rename(temporary.path, destination.path)
+                data_io.rename(temporary.path, destination.path)
             else:
-                os.link(temporary.path, destination.path)
+                data_io.link(temporary.path, destination.path)
         except FileExistsError:
             with project_transaction(destination) as db:
                 ProjectTransaction(db).header()

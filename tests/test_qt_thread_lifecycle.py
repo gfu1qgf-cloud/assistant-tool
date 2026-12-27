@@ -306,11 +306,15 @@ class ThreadLifecycleTests(unittest.TestCase):
             'app_plugins/builtin/audio_splitter.py': {'handle.finished.connect'},
             'app_plugins/builtin/batch_text_video/ui.py': {'handle.finished.connect'},
             'app_plugins/builtin/video_stitch/ui.py': {'worker.finished.connect'},
+            # StyleDialog checks for the host's BackgroundTaskHandle (not a
+            # native QThread), whose completion is emitted after the host joins.
+            'app_plugins/builtin/video_style/ui.py': {'handle.finished.connect'},
             # box is the GUI-owned, nonmodal material-error QMessageBox.
             'PYUI/utility_managers_pyui.py': {'handle.finished.connect','box.finished.connect'},
             # Account login and Agent submission/copy use host task handles,
             # not plugin-owned QThreads; their native joins belong to the host.
-            'PYUI/google_accounts_pyui.py': {'self.handle.finished.connect'},
+            # setup_box is a QDialog (created in the GUI thread), not a QThread.
+            'PYUI/google_accounts_pyui.py': {'self.handle.finished.connect', 'self.setup_box.finished.connect'},
             'app_plugins/builtin/ai_agent_assistant/plugin.py': {'self.handle.finished.connect'},
             # Receipt scheduler likewise owns a BackgroundTaskHandle QObject,
             # not a QThread; cancellation/close/identity cleanup have receipt tests.
@@ -327,7 +331,7 @@ class ThreadLifecycleTests(unittest.TestCase):
             # host joins native workers before emitting their handle.finished.
             # Preview dialogs are GUI-owned QDialogs, also not QThreads.
             'PYUI/node_workspace.py': {'self.handle.finished.connect','handle.finished.connect',
-                                      'self.preview_handle.finished.connect','dialog.finished.connect'},
+                                      'self.preview_handle.finished.connect','dialog.finished.connect','window.finished.connect'},
             # _manager.submit returns a host-owned BackgroundTaskHandle, not QThread.
             'PYUI/firefox_containers_pyui.py': {'self._handle.finished.connect'},
             # QDialog.finished, released by the GUI-thread details owner.
@@ -351,6 +355,24 @@ class ThreadLifecycleTests(unittest.TestCase):
             'app_plugins/builtin/task_delivery_controller.py': {'thread.finished.connect', 'handle.finished.connect'},
             # Selection submit is a BackgroundTaskManager network handle.
             'app_plugins/builtin/task_delivery_quantity_selection.py': {'self.handle.finished.connect'},
+            # Reviewed non-QThread registrations: these callers use the host's
+            # submit_background_task/BackgroundTaskManager handle. LexStudio and
+            # QRDialog/window are QDialogs; cloud subtitle refresh is QRunnable
+            # with a separate QObject signal delivered via QueuedConnection.
+            'PYUI/lex_studio.py': {'handle.finished.connect'},
+            'app_plugins/builtin/image_batch_ui.py': {'self.job.finished.connect'},
+            'app_plugins/builtin/batch_text_video/cloud_subtitle_gallery.py': {'worker.signals.finished.connect'},
+            'app_plugins/builtin/google_drive_browser/folder_clone_ui.py': {'handle.finished.connect'},
+            'app_plugins/builtin/google_drive_browser/ownership_ui.py': {'handle.finished.connect'},
+            'app_plugins/builtin/google_drive_browser/revoke_shares_ui.py': {'handle.finished.connect'},
+            'app_plugins/builtin/google_drive_browser/snapshot_ui.py': {'handle.finished.connect'},
+            'app_plugins/builtin/packet_video/gpu_ui.py': {'self.handle.finished.connect'},
+            'app_plugins/builtin/packet_video/plugin.py': {'self.task.finished.connect'},
+            'app_plugins/builtin/qr_tools/ui.py': {'self.finished.connect', 'handle.finished.connect'},
+            'app_plugins/builtin/quick_workbench/plugin.py': {'self.handle.finished.connect'},
+            'app_plugins/builtin/smart_video_editor/advanced_editor_ui.py': {'handle.finished.connect'},
+            'app_plugins/builtin/smart_video_editor/preview_drop.py': {'self.handle.finished.connect'},
+            'app_plugins/builtin/video_sorter/task_ui.py': {'self.job.finished.connect'},
             'model/BackgroundTasks.py': {'worker.finished.connect'},
             'model/QtThreadLifecycle.py': {'thread.finished.connect'},
             # Native QProcess lifetimes, not QThread completion. Process tests

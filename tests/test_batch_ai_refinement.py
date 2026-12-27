@@ -49,6 +49,8 @@ class AiRefinementTests(unittest.TestCase):
         panel.set_layer(normalize_layers([dict(id='p', kind='image', path='source.png', use_saved_matte=False)])[0])
         panel.controls['key_method'].setCurrentIndex(panel.controls['key_method'].findData('ai'))
         self.assertEqual(panel.layer['key_method'], 'ai')
+        self.assertFalse(panel.controls['key_protect_inside'].isEnabled())
+        panel.controls['matting_enabled'].setChecked(True)
         self.assertTrue(panel.controls['key_protect_inside'].isEnabled())
         self.assertTrue(panel.controls['key_cleanup'].isEnabled())
         self.assertTrue(panel.matte_levels.isEnabled())

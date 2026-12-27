@@ -11,7 +11,7 @@ from .prompts import DEFAULT_REWRITE_MODEL
 class ImageRemixPlugin(QtCore.QObject):
     plugin_id = 'image_remix'
     display_name = 'GPT 图片翻版'
-    version = '0.6.0'
+    version = '0.6.2'
     submission_api_version = 9
     required_api_version = 1
 

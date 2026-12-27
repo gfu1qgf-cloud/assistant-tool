@@ -1,6 +1,6 @@
 from pathlib import Path
 from qt_compat import QtCore, QtGui, QtWidgets
-from model.BackgroundTasks import directory_resource
+from model.BackgroundTasks import BackgroundTaskHandle, directory_resource
 from model.node_workflow.artistic_lut import PRESETS
 from .engine import run_job, MODEL
 
@@ -87,11 +87,14 @@ class StyleDialog(QtWidgets.QDialog):
             self.status.setText("请添加视频并选择已存在的输出目录。");return
         payload={"sources":sources,"directory":directory,"mode":self.mode.currentData(),"strength":self.strength.value()/100,"protect":self.protect.isChecked()}
         try:
-            self.worker=self.context.submit_background_task(title="视频风格化 · "+str(len(sources))+"个文件",runner=run_job,payload=payload,kind="media",resources=[directory_resource(directory)])
+            handle=self.context.submit_background_task(title="视频风格化 · "+str(len(sources))+"个文件",runner=run_job,payload=payload,kind="media",resources=[directory_resource(directory)])
+            if not isinstance(handle, BackgroundTaskHandle):
+                raise TypeError("后台任务没有返回可用的任务句柄。")
+            self.worker=handle
             self.worker.progressChanged.connect(self.progress_changed)
             self.worker.completed.connect(self.completed)
             self.worker.failed.connect(self.failed)
-            self.worker.finished.connect(self.finished)
+            handle.finished.connect(self._task_finished)
             self.run.setEnabled(False);self.cancel.setEnabled(True);self.progress.setValue(0)
             self.status.setText("已提交后台任务，可关闭窗口。")
         except Exception as e:
@@ -103,7 +106,7 @@ class StyleDialog(QtWidgets.QDialog):
         self.status.setText(f"已完成：{len(result.get('paths',[]))} 个视频。")
         self.progress.setValue(100)
     def failed(self,message):self.status.setText(str(message))
-    def finished(self):
+    def _task_finished(self):
         self.worker=None;self.run.setEnabled(True);self.cancel.setEnabled(False)
     def cancel_work(self):
         if self.worker is not None:self.worker.requestInterruption();self.status.setText("正在取消…")

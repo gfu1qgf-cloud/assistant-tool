@@ -343,6 +343,10 @@ class ColorPaletteTests(unittest.TestCase):
 
     @unittest.skipUnless(FF,'Explicit FFmpeg required')
     def test_actual_native_preview_and_converted_node_have_same_colour_and_retries(self):
+        # Prepare the same font database that the real GUI initializes before
+        # either native or node rendering; avoid fallback-face ordering effects.
+        from app_plugins.builtin.batch_text_video.layout import ensure_fonts
+        ensure_fonts()
         import numpy as np
         from app_plugins.builtin.batch_text_video import engine
         from app_plugins.builtin.batch_text_video.component_nodes import component_graph

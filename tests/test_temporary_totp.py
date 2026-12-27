@@ -214,8 +214,14 @@ class TotpPluginTests(unittest.TestCase):
         tree=ast.parse(Path(main.__file__).read_text(encoding='utf-8-sig'))
         installs=[node for node in ast.walk(tree) if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute)
             and node.func.attr=='install' and node.args and isinstance(node.args[0],ast.Call)
-            and isinstance(node.args[0].func,ast.Name) and node.args[0].func.id=='TemporaryTotpPlugin']
+            and isinstance(node.args[0].func,ast.Name) and node.args[0].func.id=='QuickWorkbenchPlugin']
         self.assertEqual(len(installs),1)
+        from app_plugins.builtin.quick_workbench.plugin import QuickWorkbenchPlugin
+        context=Mock(); plugin=QuickWorkbenchPlugin(); plugin.register(context)
+        commands=[call.args[0] for call in context.register_command.call_args_list]
+        totp=[command for command in commands if command.command_id=='totp_tool']
+        self.assertEqual(len(totp),1)
+        self.assertIn('tools_menu',totp[0].locations)
 
 
 if __name__=='__main__':unittest.main()

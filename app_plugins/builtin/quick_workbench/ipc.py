@@ -48,6 +48,9 @@ class RemoteFileOperation:
     animate_cut: bool = False
 
     def matches(self, path):
+        is_url = str(path).lower().startswith(("http://", "https://"))
+        if is_url:
+            return self.key == "galaxy_favorite"
         if self.extensions is None:
             return True
         return Path(path).suffix.casefold() in self.extensions

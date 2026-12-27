@@ -141,8 +141,10 @@ class ProtectedIntegrationTests(unittest.TestCase):
         self.provider.mounted=lambda:[self.provider.volume]
         chooser=StorageChooser(self.old,{'storage_id':'a'*32,'volume_id':self.marker['volume_id']},self.provider)
         self.assertEqual(chooser.volumes.count(),1)
-        with patch.object(QtWidgets.QMessageBox,'warning') as alert:
-            chooser.use_existing();alert.assert_called_once()
+        self.assertFalse(chooser.use_button.isEnabled(), 'The mismatched identity must not be selectable')
+        with patch('PYUI.protected_storage_pyui.select_existing_storage') as select:
+            chooser.use_existing()
+            select.assert_not_called()
         self.assertIsNone(chooser.selection)
         chooser.deleteLater();self.app.processEvents()
 

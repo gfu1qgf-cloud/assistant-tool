@@ -176,10 +176,13 @@ class SmartTimelineQt6EventTests(unittest.TestCase):
         widget.clipInclusionRequested.connect(
             lambda index, included: requested.append((index, included))
         )
-        with mock.patch.object(
-            QtWidgets.QMenu, "exec", lambda menu, *_args: next(
-                action for action in menu.actions() if action.text().startswith("删除整个原始片段"))
-        ):
+        # Use a QMenu subclass; PySide's native overloaded exec can bypass
+        # a class-level monkeypatch and enter a nested offscreen modal loop.
+        class SelectionMenu(QtWidgets.QMenu):
+            def exec(self, *_args):
+                return next(action for action in self.actions()
+                            if action.text().startswith("删除整个原始片段"))
+        with mock.patch.object(QtWidgets, "QMenu", SelectionMenu):
             widget.contextMenuEvent(event)
         self.assertEqual(requested, [(2, False)])
         widget.close()
@@ -350,7 +353,7 @@ class SmartVideoEditorTests(unittest.TestCase):
                     review.mark_delete_start_button.text(), "记删除起点"
                 )
                 self.assertEqual(
-                    review.restore_removed_button.text(), "恢复当前灰色区"
+                    review.restore_removed_button.text(), "恢复灰段"
                 )
                 self.assertIn(
                     "裁剪后：00:02.50",

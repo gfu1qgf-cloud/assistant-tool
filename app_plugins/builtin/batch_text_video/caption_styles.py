@@ -41,7 +41,7 @@ def uses_style_renderer(layer):
     if enabled(layer): return True
     from .caption_effect_controls import GROUPS
     style=effects(layer)
-    if style['styled_layout']:
+    if style['styled_layout'] or any(style[key] for key in ('row_palette','row_glow','row_scales')):
         return True
     mode=style['anim_in_type']
     if mode not in {'none','pop'} or style['anim_out_type'] != 'none' or style['rotation'] != 0:

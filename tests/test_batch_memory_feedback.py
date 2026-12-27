@@ -60,7 +60,12 @@ class MemoryUiTests(TotalListTests):
         self.assertEqual(self.flat.table.item(0,3).text(),'—')
         self.assertEqual(self.flat.table.item(0,2).text(),'需处理')
         self.assertIn('降低渲染并发',self.flat.detail.text())
-        self.assertEqual(self.flat.table.item(0,2).foreground().color().name(),'#b91c1c')
+        # The current delegate paints the theme-aware status colour.
+        rect = self.flat.table.visualItemRect(self.flat.table.item(0,2))
+        image = self.flat.table.viewport().grab(rect).toImage()
+        self.assertTrue(any(image.pixelColor(x,y).red()-image.pixelColor(x,y).green() > 40
+                            for y in range(image.height()) for x in range(image.width())),
+                        'Actionable error must remain visibly red')
 
     def test_old_blank_ai_error_is_explained_without_guessing_cause(self):
         state=self.store.load();state['jobs'][0].update(status='需处理',error='内存AI抠像失败：')

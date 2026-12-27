@@ -5,6 +5,7 @@ import json
 import math
 from pathlib import Path
 import re
+from model.AppDataStorage import data_file
 
 from .caption_style_catalog import STYLE_DEFAULTS
 
@@ -304,7 +305,7 @@ def compile_style(row):
 
 @lru_cache(maxsize=1)
 def catalog():
-    data = json.loads(CATALOG_FILE.read_text(encoding='utf-8'))
+    data = json.loads(data_file(CATALOG_FILE).read_text(encoding='utf-8'))
     records = data['items']
     result = {normalize_code(row['id']): row for row in records}
     if len(result) != len(records) or '' in result:

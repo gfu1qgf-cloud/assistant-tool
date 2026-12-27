@@ -187,7 +187,7 @@ class LoadHost(QtWidgets.QDialog):
         self.startTaskReferenceDownloads = Mock()
         self.updateGoogleSheetDownloadTarget = Mock()
 
-    def refreshTaskWidget(self, languages=None):
+    def refreshTaskWidget(self, languages=None, *, refresh_badges=True):
         self.rendered.append([value.task_id for value in self.task_list])
         self._task_language_by_row = dict(enumerate(languages))
         self.task_table_widget.clearSelection()
@@ -434,7 +434,7 @@ class IntegrationDetailsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             host = LoadHost(folder)
             try:
-                for name in ('refreshTaskWidget', '_fillTaskWidget', 'markTaskLanguages',
+                for name in ('refreshTaskWidget', '_fillTaskWidget', 'batchTaskTableUpdate', '_populateTaskRow', 'markTaskLanguages',
                              'getTaskLanguageColor', 'getTaskLanguageName'):
                     setattr(host, name, types.MethodType(getattr(MainDialog, name), host))
                 host.task_language_colors = MainDialog.task_language_colors
@@ -482,6 +482,7 @@ class IntegrationDetailsTests(unittest.TestCase):
             host = LoadHost(folder)
             try:
                 host.task_loader = Mock()
+                host._ensureTaskLoader = types.MethodType(MainDialog._ensureTaskLoader, host)
                 host.config_name = 'config.json'
                 host.load_config = Mock(side_effect=AssertionError('GUI config read forbidden'))
                 host.getTodayDir = Mock(side_effect=AssertionError('GUI stat forbidden'))

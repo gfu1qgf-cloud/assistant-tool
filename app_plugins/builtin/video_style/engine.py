@@ -18,6 +18,7 @@ from app_plugins.builtin.video_stitch.engine import resolve_tools, probe, signat
 
 MODEL = APP_ROOT / "PluginData" / "video_style" / "mosaic-9.onnx"
 MODEL_SHA256 = "fa646dedade881243f8d5a2ceb7de2b93675b21fc24f7482894ac4851a9a0a47"
+MODEL_BYTES = 6_728_029
 AI_MODES = {"ai_keyframe", "ai_frame"}
 
 def green_mask(frame):
@@ -46,8 +47,12 @@ class NativeStylizer:
         import cv2
         import numpy as np
         self.cv=cv2
-        blob=model.read_bytes() if model.is_file() else b""
-        if hashlib.sha256(blob).hexdigest()!=MODEL_SHA256:
+        try:
+            with data_file(model).open("rb") as stream:
+                blob=stream.read(MODEL_BYTES+1)
+        except FileNotFoundError:
+            blob=b""
+        if len(blob)!=MODEL_BYTES or hashlib.sha256(blob).hexdigest()!=MODEL_SHA256:
             raise ValueError("本地Mosaic模型未安装或校验失败；LUT功能不需要此模型。")
         self.net=cv2.dnn.readNetFromONNX(np.frombuffer(blob,dtype=np.uint8))
         self.net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)

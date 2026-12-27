@@ -12,6 +12,7 @@ import tempfile
 import time
 from urllib.parse import urlencode
 from uuid import UUID, uuid4
+from model.AppDataStorage import data_file, data_io
 
 
 class ComfyError(RuntimeError):
@@ -77,7 +78,7 @@ def ssh_failure(log):
 
 
 def _read_log(path):
-    with path.open("rb") as stream:
+    with data_file(path).open("rb") as stream:
         return stream.read(32768)
 
 
@@ -90,9 +91,9 @@ def tunnel(profile, ctx):
         local.bind(("127.0.0.1", 0))
         local_port = local.getsockname()[1]
     ctx.report("正在建立 SSH 隧道")
-    with tempfile.TemporaryDirectory(prefix="packet-ssh-") as scratch:
+    with data_io.TemporaryDirectory(prefix="packet-ssh-") as scratch:
         log = Path(scratch) / "ssh.log"
-        with log.open("wb") as writer:
+        with data_file(log).open("wb") as writer:
             proc = subprocess.Popen([executable, *ssh_arguments(profile, local_port)], stdin=subprocess.DEVNULL,
                                     stdout=subprocess.DEVNULL, stderr=writer,
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -173,7 +174,7 @@ class ComfyClient:
         extension = path.suffix.casefold()
         if extension not in {".png", ".jpg", ".jpeg", ".webp"}:
             raise ValueError("参考图仅支持 PNG、JPEG、WebP。")
-        with path.open("rb") as stream:
+        with data_file(path).open("rb") as stream:
             image = stream.read(24 * 1024 * 1024 + 1)
         if not 0 < len(image) <= 24 * 1024 * 1024:
             raise ValueError("参考图为空或超过 24 MB。")

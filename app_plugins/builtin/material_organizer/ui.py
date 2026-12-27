@@ -4,6 +4,7 @@ from model.AppDataStorage import data_file
 import json
 import logging
 import os
+import sqlite3
 from pathlib import Path
 
 from qt_compat import QtCore, QtGui, QtWidgets
@@ -303,7 +304,14 @@ class MaterialOrganizerDialog(QtWidgets.QDialog):
         # Recover records left pending or without a thumbnail by an older
         # analyzer.  Valid error thumbnails are retained and are not retried
         # on every open.
-        QtCore.QTimer.singleShot(0, self.repair_incomplete_assets)
+        self._repair_timer = QtCore.QTimer(self)
+        self._repair_timer.setSingleShot(True)
+        self._repair_timer.timeout.connect(self.repair_incomplete_assets)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not thread_is_active(self.worker):
+            self._repair_timer.start(0)
 
     def _build_ui(self):
         root = QtWidgets.QVBoxLayout(self)
@@ -531,10 +539,16 @@ class MaterialOrganizerDialog(QtWidgets.QDialog):
         self.start_analysis(paths, force=True)
 
     def repair_incomplete_assets(self):
-        if thread_is_active(self.worker):
+        if not self.isVisible() or thread_is_active(self.worker):
             return
         paths = []
-        for asset in self.store.list_assets():
+        try:
+            assets = self.store.list_assets()
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
+            self.status_label.setText(f"无法检查素材索引：{error}")
+            self.logger(f"[素材整理] 无法检查素材索引：{error}")
+            return
+        for asset in assets:
             source = Path(str(asset.get("path") or ""))
             thumbnail = Path(str(asset.get("thumbnail_path") or ""))
             if not source.is_file():
@@ -688,12 +702,14 @@ class MaterialOrganizerDialog(QtWidgets.QDialog):
         event.acceptProposedAction()
 
     def can_close(self):
+        self._repair_timer.stop()
         if not thread_is_active(self.worker):
             return True
         self.worker.requestInterruption()
         return False
 
     def closeEvent(self, event):
+        self._repair_timer.stop()
         # Keep the database browser and its selection alive for fast reopening.
         self.hide()
         event.ignore()

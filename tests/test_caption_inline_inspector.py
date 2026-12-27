@@ -34,15 +34,15 @@ class InlineCaptionInspectorTests(unittest.TestCase):
 
     def test_caption_sections_are_inline_and_no_effect_dialog_exists(self):
         panel,_=self.panel(); editor=panel.editor; basic=editor.sections['basic']
-        self.assertEqual(editor.body.count(),5)
-        self.assertIs(editor.body.itemAt(0).widget(),editor.content_editor)
-        self.assertIs(editor.body.itemAt(1).widget(),editor.sections['rotation'])
-        self.assertIs(editor.body.itemAt(2).widget(),basic)
-        for child in (editor.caption_identity,editor.geometry_editor,editor.caption_properties):
-            self.assertTrue(basic.content.isAncestorOf(child))
-        for key in ('caption','caption_layout'):
-            self.assertTrue(basic.content.isAncestorOf(editor.sections[key]))
-        self.assertTrue(basic.content.isAncestorOf(editor.targets['timing']))
+        pages=editor.pages
+        self.assertEqual(editor.body.count(),1)
+        self.assertIs(editor.body.itemAt(0).widget(),pages)
+        for child in (editor.content_editor,basic,editor.sections['rotation'],editor.caption_identity,editor.geometry_editor,editor.sections['caption'],editor.sections['caption_layout']):
+            self.assertGreaterEqual(pages.page_index(child),0)
+        self.assertEqual(pages.page_index(editor.content_editor),pages.page_index(basic))
+        self.assertNotEqual(pages.page_index(editor.geometry_editor),pages.page_index(basic))
+        self.assertNotEqual(pages.page_index(editor.sections['caption']),pages.page_index(basic))
+        self.assertGreaterEqual(pages.page_index(editor.targets['timing']),0)
         self.assertIs(editor.targets['position'],editor.geometry_editor)
         self.assertNotIn('source',editor.sections)
         properties=editor.caption_properties
@@ -121,7 +121,8 @@ class InlineCaptionInspectorTests(unittest.TestCase):
         caption=panel.editor.sections['caption']
         basic.set_expanded(False); caption.set_expanded(False)
         panel.reveal_property('caption')
-        self.assertTrue(basic.toggle.isChecked()); self.assertTrue(caption.toggle.isChecked())
+        self.assertEqual(panel.editor.pages.stack.currentIndex(),panel.editor.pages.page_index(caption))
+        self.assertTrue(caption.toggle.isChecked())
 
 
 class PresetParameterContractTests(unittest.TestCase):

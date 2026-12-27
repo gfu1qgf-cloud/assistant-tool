@@ -260,7 +260,11 @@ class SmartPostprocessTests(unittest.TestCase):
 
     def test_actual_plugin_registration_publishes_type_to_enabled_host_registry(self):
         from app_plugins.host import PluginHost
-        host = PluginHost(SimpleNamespace(load_config=lambda: {}))
+        window=QtWidgets.QWidget()
+        window.load_config=lambda: {}
+        host=PluginHost(window)
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(host._menu_usage_timer.stop)
         host.install(SmartVideoEditorPlugin())
         available = host.available_nodes()
         self.assertIn(workflow.TYPE_ID, available.workflow_types)

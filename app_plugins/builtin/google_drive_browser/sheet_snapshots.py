@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from app_plugins.api import NodeDefinition, NodeParameter, NodePort, load_google_service
 from model.AIProviderKeys import _dpapi
+from model.AppDataStorage import require_managed_file
 from model.node_workflow.python_values import PythonValue, unpack, validate_data
 from .google_node_ops import MAX_CELLS, _letters, google_id, sheet_cells, sheet_range
 from .ownership import _execute
@@ -120,7 +121,7 @@ class SnapshotStore:
         return self.directory.file(key+'.snapshot')
 
     def read(self,key):
-        handle=self._file(key)
+        handle=require_managed_file(self._file(key))
         with self.lock:
             if key in self.memory:
                 return copy.deepcopy(self.memory[key])
@@ -140,7 +141,7 @@ class SnapshotStore:
             raise ValueError('本地快照损坏、过大或不是由当前 Windows 用户保存。') from None
 
     def save(self,key):
-        handle=self._file(key)
+        handle=require_managed_file(self._file(key))
         snapshot=self.read(key)
         raw=base64.b64encode(_dpapi(encoded(snapshot)))
         handle.write_bytes(raw)

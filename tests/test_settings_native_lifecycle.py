@@ -43,7 +43,12 @@ class SettingsNativeLifecycleTests(unittest.TestCase):
                 assert window.task_delivery_plugin.context.gemini_keys is window.gemini_keys
                 assert window.video_prompt_assistant_plugin.context.gemini_keys is window.gemini_keys
                 assert window.cooking_assistant_plugin.context.gemini_keys is window.gemini_keys
-                assert any('生活助手' in action.text() for action in window.plugin_host.menu.actions())
+                def menu_actions(menu):
+                    for action in menu.actions():
+                        yield action
+                        if action.menu() is not None:
+                            yield from menu_actions(action.menu())
+                assert any('生活助手' in action.text() for action in menu_actions(window.plugin_host.menu))
                 assert window.cooking_assistant_plugin is window.waste_reminder_plugin.cooking
                 window.gemini_keys.apply_config({'gemini_api_keys': ['test-key']})
                 worker = threading.Thread(target=lambda: window.gemini_keys.report_failure('test-key', 'test-model', 429))

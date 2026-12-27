@@ -9,6 +9,7 @@ import subprocess
 
 from model.AppDataStorage import data_directory, data_file, data_io
 from model.MediaStorage import CACHE_DIRECTORY, require_media_output
+from model.MediaEncoding import filter_file_option
 from model.node_workflow.render import resolve_tools
 from .advanced_timeline import (MEDIA_TYPES, MIN_ITEM_MS, MIN_SOURCE_MS, MAX_MS, MAX_ITEMS, PROJECT_KEY,
                                 _pack, active_tracks, main_spans, milliseconds, remap_tracks, new_id, Item)
@@ -158,7 +159,7 @@ class TrackCompositor:
     def __init__(self, tracks, directory, ffmpeg, width, height, fps, cancelled):
         self.tracks, self.directory = tracks, Path(directory)
         self.width, self.height, self.fps = width, height, fps
-        self.ffprobe = resolve_tools(ffmpeg)[1]
+        self.ffmpeg, self.ffprobe = resolve_tools(ffmpeg)
         self.cancelled = cancelled
         self.tiles, self.sources = {}, {}
         self.intervals = tuple((track.kind, sorted(track.items, key=lambda item: item.at))
@@ -257,8 +258,8 @@ class TrackCompositor:
             raise ValueError("同一切段内的媒体输入过多；请减少重叠素材后再渲染。")
         filter_path = self.directory / "layers.ffgraph"
         data_file(filter_path).write_text(";\n".join(filters), encoding="utf-8")
-        # Keep working with the older FFmpeg installations used by the editor.
-        return extra, ["-filter_complex_threads", "2", "-filter_complex_script", str(filter_path),
+        # FFmpeg 9 removed the legacy script flag; share the compatibility gate.
+        return extra, ["-filter_complex_threads", "2", filter_file_option(self.ffmpeg), str(filter_path),
                        "-map", video, "-map", audio]
 
 

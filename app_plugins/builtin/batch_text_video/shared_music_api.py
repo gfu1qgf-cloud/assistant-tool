@@ -57,7 +57,7 @@ def select_music_segment(pool_id, duration_seconds, *, avoid_item_ids=()):
             if not stat.S_ISREG(initial.st_mode) or initial.st_size == 0:
                 continue
             # A valid cache entry can't tell us if access to the original was lost.
-            with path.open('rb') as source:
+            with data_file(path).open('rb') as source:
                 if not source.read(1):
                     continue
             duration = _known_duration(path, directory, settings)

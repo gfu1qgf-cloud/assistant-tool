@@ -168,7 +168,10 @@ class CaptionDisplayTests(unittest.TestCase):
         self.assertEqual(panel.current()['caption_first_line_scale'],1.55)
         self.assertTrue(panel.current()['caption_accumulate'])
         self.assertTrue(panel.caption_properties.controls['caption_words'].isEnabled())
-        self.assertTrue(panel.caption_properties.controls['caption_cursor'].isVisibleTo(panel.caption_properties))
+        cursor=panel.caption_properties.controls['caption_cursor']
+        editor.pages.reveal(cursor)
+        self.assertEqual(editor.pages.stack.currentIndex(),editor.pages.page_index(cursor))
+        self.assertTrue(cursor.isVisibleTo(editor.pages.stack.currentWidget()))
         properties.controls['caption_first_line_emphasis'].setChecked(False)
         self.assertEqual(panel.current()['caption_first_line_scale'],1.55)
         self.assertTrue(properties.controls['caption_first_line_scale'].isEnabled())
@@ -203,6 +206,19 @@ class CaptionDisplayTests(unittest.TestCase):
 
 
 class EffectCoverageTests(unittest.TestCase):
+    def test_row_style_controls_validate_and_enable_style_renderer(self):
+        from app_plugins.builtin.batch_text_video.caption_styles import uses_style_renderer
+        layer=caption('appear'); dialog=CaptionEffectEditor(layer); self.addCleanup(dialog.deleteLater)
+        dialog.controls['row_palette'].setText('#ff0000,#00ff00'); dialog.edit()
+        dialog.controls['row_glow'].setText('#ffffff'); dialog.edit()
+        dialog.controls['row_scales'].setText('1.2,0.8'); dialog.edit()
+        self.assertEqual(effects(dialog.layer)['row_palette'],['#ff0000','#00ff00'])
+        self.assertEqual(effects(dialog.layer)['row_glow'],['#ffffff'])
+        self.assertEqual(effects(dialog.layer)['row_scales'],[1.2,.8])
+        self.assertTrue(uses_style_renderer(dialog.layer))
+        dialog.controls['row_scales'].setText('9'); dialog.edit()
+        self.assertFalse(dialog.error.isHidden())
+        self.assertEqual(effects(dialog.layer)['row_scales'],[1.2,.8])
     @classmethod
     def setUpClass(cls):
         cls.app=QtWidgets.QApplication.instance() or QtWidgets.QApplication([])

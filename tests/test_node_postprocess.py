@@ -93,11 +93,15 @@ class PostprocessTests(unittest.TestCase):
         owner = SimpleNamespace(graph=graph, registry=value)
         self.assertFalse(NodeWorkspace.can_preview_node(owner, preview_node))
         with self.assertRaisesRegex(ValueError, '尚未提供预览模拟'):
-            run_preview({'graph': graph}, self.c, registry=value)
+            run_preview({'graph': graph, 'preview_node': preview_node['id']}, self.c, registry=value)
 
     def test_failed_plugin_registration_rolls_back_types_and_can_retry(self):
         from app_plugins.host import PluginHost
-        host = PluginHost(SimpleNamespace(load_config=lambda: {}))
+        window = QtWidgets.QWidget()
+        window.load_config = lambda: {}
+        host = PluginHost(window)
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(host._menu_usage_timer.stop)
         original = set(host.node_registry.definitions)
         def broken(context):
             register(context)

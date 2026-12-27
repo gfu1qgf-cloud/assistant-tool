@@ -67,10 +67,10 @@ class DocumentFormatterGuiTests(unittest.TestCase):
         dialog = self.dialog(); dialog.resize(1150, 800); dialog.show(); self.app.processEvents()
         for button in dialog.findChildren(QtWidgets.QAbstractButton):
             if button.isVisible() and isinstance(button, (QtWidgets.QPushButton, QtWidgets.QCheckBox)):
-                self.assertGreater(button.receivers(button.clicked) + button.receivers(button.toggled), 0, button.text())
+                self.assertGreater(button.receivers(QtCore.SIGNAL('clicked(bool)')) + button.receivers(QtCore.SIGNAL('toggled(bool)')), 0, button.text())
         for top in dialog.menu.actions():
             for action in top.menu().actions():
-                if not action.isSeparator(): self.assertGreater(action.receivers(action.triggered), 0, action.text())
+                if not action.isSeparator(): self.assertGreater(action.receivers(QtCore.SIGNAL('triggered(bool)')), 0, action.text())
         self.assertLessEqual(dialog.minimumSizeHint().width(), 1150); self.assertLessEqual(dialog.minimumSizeHint().height(), 800)
         if os.environ.get('FORMATTER_QA'):
             font_id = QtGui.QFontDatabase.addApplicationFont(r'C:\Windows\Fonts\msyh.ttc')

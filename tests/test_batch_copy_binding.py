@@ -105,7 +105,7 @@ class CopyBindingTests(unittest.TestCase):
         try:
             layer = source_layer(); editor.set_layer(layer)
             self.assertEqual(editor.copy_binding.currentData(), 'task')
-            self.assertIn('同一条', editor.note.text())
+            self.assertIn('原文案', editor.note.text())
             changed = []; editor.changed.connect(changed.append)
             editor.copy_binding.setCurrentIndex(editor.copy_binding.findData('rotate'))
             self.assertEqual(changed[-1]['copy_binding'], 'rotate')
