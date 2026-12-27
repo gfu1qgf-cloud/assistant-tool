@@ -21,7 +21,23 @@ def test_environment(root=None):
         ffmpeg = root / 'runtime/ffmpeg/ffmpeg.exe'
         if ffmpeg.is_file():
             environment.setdefault('NODE_FFMPEG', str(ffmpeg))
-            environment['PATH'] = str(ffmpeg.parent) + os.pathsep + environment.get('PATH', '')
+            media_paths = [str(ffmpeg.parent)]
+            if environment.get('ASSISTANTTOOL_VERIFIED_MEDIA') == '1':
+                qt_media = root / 'runtime/qt-ffmpeg'
+                from runpy import run_path
+                pins = run_path(str(root/'packaging/prepare_verified_media.py'))['PINNED']['qt_media']['files']
+                check = run_path(str(root/'packaging/media_provenance.py'))['directory_mismatches']
+                errors = check(qt_media, {n:(v['size'],v['sha256']) for n,v in pins.items()})
+                if errors:
+                    raise RuntimeError('Verified Qt LGPL test runtime is incomplete: ' + ', '.join(errors))
+                media_paths.insert(0,str(qt_media))
+            # A bounded test environment still needs the standard Windows
+            # PowerShell executable for junction/reparse-point fixtures.
+            if os.name == 'nt' and environment.get('SystemRoot'):
+                powershell = Path(environment['SystemRoot'])/'System32/WindowsPowerShell/v1.0'
+                if (powershell/'powershell.exe').is_file():
+                    media_paths.append(str(powershell))
+            environment['PATH'] = os.pathsep.join(media_paths+[environment.get('PATH','')])
     return environment
 
 
