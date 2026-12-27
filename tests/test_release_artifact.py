@@ -1,3 +1,4 @@
+import hashlib
 import tempfile
 import unittest
 import stat
@@ -102,6 +103,19 @@ class ReleaseArtifactTests(unittest.TestCase):
             archive = self.make_archive([name for name in REQUIRED if not name.endswith(missing)])
             with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "av"):
                 validate_release_archive(archive)
+
+    def test_media_guard_rejects_replaced_binary_even_when_names_are_present(self):
+        archive = self.make_archive(REQUIRED)
+        with self.assertRaisesRegex(ValueError, "PyAV 固定媒体文件字节校验失败"):
+            validate_release_archive(archive,verify_media=True)
+        media=run_path(str(Path(__file__).resolve().parents[1]/"packaging/media_provenance.py"))
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/"media.zip"
+            expected={"av/x.dll":(4,hashlib.sha256(b"good").hexdigest())}
+            with ZipFile(path,"w") as z: z.writestr("_internal/av/x.dll",b"good")
+            with ZipFile(path) as z: self.assertEqual(media["archive_mismatches"](z,expected),[])
+            with ZipFile(path,"w") as z: z.writestr("_internal/av/x.dll",b"evil")
+            with ZipFile(path) as z: self.assertEqual(media["archive_mismatches"](z,expected),["av/x.dll"])
 
     def test_retired_flow_extension_cannot_leak_into_release(self):
         archive = self.make_archive((*REQUIRED, "browser_extensions/flow_bridge/manifest.json"))

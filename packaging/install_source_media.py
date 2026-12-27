@@ -6,6 +6,7 @@ import hashlib
 import io
 import os
 from pathlib import Path, PurePosixPath
+from runpy import run_path
 import platform
 import subprocess
 import sys
@@ -28,6 +29,7 @@ DIST = "av-17.1.0.dist-info"
 WHEEL = "av-17.1.0-cp314-cp314-win_amd64.whl"
 FF_DIR = "av/_assistant_ffmpeg"
 MAX_DOWNLOAD = 110 * 1024 * 1024
+media_mismatches = run_path(str(Path(__file__).with_name("media_provenance.py")))["directory_mismatches"]
 OMIT_METADATA = {"RECORD", "direct_url.json", "INSTALLER", "REQUESTED"}
 
 DLL_LOADER = b"""# Added by AssistantTool: use only this PyAV's version-matched FFmpeg DLLs.
@@ -67,6 +69,7 @@ flags = set(text('avcodec_configuration').split())
 assert license_text.startswith('LGPL'), license_text
 assert not flags.intersection(('--enable-gpl', '--enable-nonfree', '--enable-libx264', '--enable-libx265'))
 assert av.__version__ == '17.1.0', av.__version__
+assert '945159fc5b' in av.ffmpeg_version_info, av.ffmpeg_version_info
 assert av.library_versions['libavcodec'][0] == 62
 assert {'aac', 'mp3', 'pcm_s16le'}.issubset(av.codecs_available)
 print(f'PyAV {av.__version__} / FFmpeg {av.ffmpeg_version_info} / {license_text}')
@@ -157,6 +160,11 @@ def main():
         raise SystemExit("必须使用独立虚拟环境；不会改系统 Python。")
     with tempfile.TemporaryDirectory(prefix="source-pyav-probe-") as temp:
         def verify(location=""):
+            site=Path(location) if location else Path(sys.prefix)/"Lib"/"site-packages"
+            mismatches=media_mismatches(site)
+            if mismatches:
+                print("PyAV 固定媒体文件校验失败：" + "、".join(mismatches), file=sys.stderr)
+                return False
             return subprocess.run([sys.executable, "-I", "-c", PROBE, location], check=False,
                                   cwd=temp, timeout=45).returncode == 0
 

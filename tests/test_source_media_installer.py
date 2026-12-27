@@ -64,6 +64,20 @@ class SourceMediaInstallerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "异常路径"):
                 TOOL["av_files"](path)
 
+    def test_pinned_media_rejects_same_length_replacement_and_missing_license(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            expected = {"av/data.dll": (4,hashlib.sha256(b"good").hexdigest()),
+                        "av/license.txt": (2,hashlib.sha256(b"ok").hexdigest())}
+            media = run_path(str(Path(__file__).resolve().parents[1] / "packaging/media_provenance.py"))
+            (root/"av").mkdir()
+            (root/"av/data.dll").write_bytes(b"good")
+            (root/"av/license.txt").write_bytes(b"ok")
+            self.assertEqual(media["directory_mismatches"](root,expected),[])
+            (root/"av/data.dll").write_bytes(b"evil")
+            (root/"av/license.txt").unlink()
+            self.assertEqual(media["directory_mismatches"](root,expected),list(expected))
+
     def test_bad_download_does_not_replace_cache(self):
         with tempfile.TemporaryDirectory() as directory:
             cache = Path(directory)

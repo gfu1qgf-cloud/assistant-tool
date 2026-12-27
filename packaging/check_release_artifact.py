@@ -6,8 +6,11 @@ import sys
 import re
 import stat
 from pathlib import Path
+from runpy import run_path
 from zipfile import BadZipFile, ZipFile
 
+
+verify_archive_media = run_path(str(Path(__file__).with_name("media_provenance.py")))["archive_mismatches"]
 
 REQUIRED_FILES = {
     "assistanttool.exe",
@@ -126,7 +129,7 @@ def public_release_blockers(normalized_entries):
     return blockers
 
 
-def validate_release_archive(path: str | Path, *, public=False) -> int:
+def validate_release_archive(path: str | Path, *, public=False, verify_media=False) -> int:
     """Return the entry count or raise ValueError without showing file data."""
     archive_path = Path(path)
     if not archive_path.is_file():
@@ -200,10 +203,19 @@ def validate_release_archive(path: str | Path, *, public=False) -> int:
         if violations:
             details.append("发现私有数据、仅供源码的开发文档或不安全路径：" + "、".join(violations[:10]))
         raise ValueError("；".join(details))
-    if public:
-        blockers = public_release_blockers(seen)
-        if blockers:
+    blockers = public_release_blockers(seen) if public else []
+    if public or verify_media:
+        try:
+            with ZipFile(archive_path) as archive:
+                mismatches = verify_archive_media(archive)
+        except BadZipFile as error:
+            raise ValueError("发布包媒体校验失败：ZIP 文件损坏。") from error
+        if mismatches:
+            blockers.append("PyAV 固定媒体文件字节校验失败：" + "、".join(mismatches))
+    if blockers:
+        if public:
             raise ValueError("此包仅供本机测试，禁止发布：\n- " + "\n- ".join(blockers))
+        raise ValueError("；".join(blockers))
     return len(entries)
 
 
@@ -212,9 +224,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive")
     parser.add_argument("--public", action="store_true", help="另外检查闭源对外发行的授权阻断项")
+    parser.add_argument("--verify-media", action="store_true", help="检查已固定 PyAV 媒体字节，不等同于发行许可放行")
     args = parser.parse_args()
     try:
-        count = validate_release_archive(args.archive, public=args.public)
+        count = validate_release_archive(args.archive, public=args.public, verify_media=args.verify_media)
     except (OSError, ValueError) as error:
         print(f"发布包检查失败：{error}", file=sys.stderr)
         return 1
