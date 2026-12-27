@@ -6,6 +6,7 @@ _OPTIONAL_TREES = (
     ("qml", "qtcharts"),
     ("qml", "qtdatavisualization"),
     ("qml", "qtgraphs"),
+    ("qml", "qtgraphs2d"),
     ("qml", "qtquick", "timeline"),
     ("qml", "qtquick", "virtualkeyboard"),
     ("qml", "qtquick3d"),
