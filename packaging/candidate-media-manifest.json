@@ -1,0 +1,1170 @@
+{
+  "cli": {
+    "archive_name": "MSYS2-FFmpeg-9.1-4-CANDIDATE-VERIFIED-INPUT.zip",
+    "archive_sha256": "dfc8e7c7db1d71f796aae4ad094959c519a6652f507dafaf1c24adbe1b395dd6",
+    "files": {
+      "runtime/ffmpeg/BUILD_INFO.txt": {
+        "sha256": "b5549e378b9b5f23effc9983508d66e704de8bffa84bac00a0b36ff4e2f606eb",
+        "size": 357
+      },
+      "runtime/ffmpeg/LICENSE": {
+        "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+        "size": 35147
+      },
+      "runtime/ffmpeg/README.txt": {
+        "sha256": "5e80b2a080d53bf4e58dfe027e3f33e44dc37086bf435ffac65f217a12b599c3",
+        "size": 490
+      },
+      "runtime/ffmpeg/SDL2.dll": {
+        "sha256": "7fa24ddb2eb8a5a456456b503e0615618074a5f644baff489590e8a9e48eec38",
+        "size": 380332
+      },
+      "runtime/ffmpeg/SDL3.dll": {
+        "sha256": "14999b0289da085915de5f3932cee1970d239440a9bf76b665feea75d8772258",
+        "size": 4033450
+      },
+      "runtime/ffmpeg/avcodec-63.dll": {
+        "sha256": "7d5db837fac13a2ccede88e511849bf299b380198b451e6f8dfc77ab3bf69606",
+        "size": 21373931
+      },
+      "runtime/ffmpeg/avdevice-63.dll": {
+        "sha256": "34ad5c03f27402873ba3a7b64d8d97d064b2120d06cc804567c22e6547f29993",
+        "size": 171801
+      },
+      "runtime/ffmpeg/avfilter-12.dll": {
+        "sha256": "c826e2d7edde5a17b293ea6c0bac6ba1c6493d125256d99b899dd2ca01fae589",
+        "size": 6879856
+      },
+      "runtime/ffmpeg/avformat-63.dll": {
+        "sha256": "2d10c216f27f5f1c07d728c75253cab4fbefa27da6ccfe35200ec39e545e7808",
+        "size": 3036334
+      },
+      "runtime/ffmpeg/avutil-61.dll": {
+        "sha256": "3ac230cbd1ac80ca81f1ce4fce8a3a45c2ccbe308696cb4aef0e3890617e9020",
+        "size": 1299701
+      },
+      "runtime/ffmpeg/ffmpeg.exe": {
+        "sha256": "a8d48732642baff9373254f7e53de3144f3fcab6499dcdb376c8c892010a0a45",
+        "size": 516604
+      },
+      "runtime/ffmpeg/ffplay.exe": {
+        "sha256": "83f479c697d5e60f5454825399fa6a91b821aebbad43623d44acbf0659983d6c",
+        "size": 247621
+      },
+      "runtime/ffmpeg/ffprobe.exe": {
+        "sha256": "97222f3df0812a393ce6381f3ff2a29fde910726a66516770b7a0b7532f3df64",
+        "size": 239604
+      },
+      "runtime/ffmpeg/ggml-1.dll": {
+        "sha256": "9c162bed400026837b892d0baa18de46ae67c66342235fb5733201a9f9909836",
+        "size": 55918
+      },
+      "runtime/ffmpeg/ggml-base-1.dll": {
+        "sha256": "cec3bcb8ec28f6dc04bc2930e20e1aae279acc68b6d91b2580c8dea23c1b491a",
+        "size": 981629
+      },
+      "runtime/ffmpeg/libLerc.dll": {
+        "sha256": "38c23821711894afa4fa25e83b5000dbac0c486a41c1fe1e22da3d314b16a1d4",
+        "size": 811432
+      },
+      "runtime/ffmpeg/libSvtAv1Enc-4.dll": {
+        "sha256": "47cce3ebe92893cd5ea12f478d1aff6d250119b26a7a7c13648c25714544b4a0",
+        "size": 8108766
+      },
+      "runtime/ffmpeg/libaom.dll": {
+        "sha256": "9b2bf9122f924b9ad7f9c2be31133758331fd7a7fd33261a63a6d620b31f1883",
+        "size": 9682038
+      },
+      "runtime/ffmpeg/libass-9.dll": {
+        "sha256": "cb2b46133b3bd9630384148bd7229e987af9703208d4329fc2215f4170b8dc6b",
+        "size": 345174
+      },
+      "runtime/ffmpeg/libbluray-4.dll": {
+        "sha256": "24870a1b32ff8b36cfa94479d802dfabc55a12e7bbde8584606f7e2d44d3c6dd",
+        "size": 373421
+      },
+      "runtime/ffmpeg/libbrotlicommon.dll": {
+        "sha256": "6b8455686657435bdc1f254f90fe3b9bb49b89063cb91948e06482f989ed17a7",
+        "size": 139131
+      },
+      "runtime/ffmpeg/libbrotlidec.dll": {
+        "sha256": "ae012261a83bb52fc12fc661ac40f5daf87929e28267fe906228ce8bec1b9174",
+        "size": 59682
+      },
+      "runtime/ffmpeg/libbrotlienc.dll": {
+        "sha256": "254144311d3ce702d5341d9c21211fd9ed156fb39028be856e48ebbaeab015fc",
+        "size": 785231
+      },
+      "runtime/ffmpeg/libbz2-1.dll": {
+        "sha256": "1790bf6473c9d48db14c1f0ee8124142327556d281299ea2a72ee361118ee01a",
+        "size": 107741
+      },
+      "runtime/ffmpeg/libcaca-0.dll": {
+        "sha256": "4ab7b69e156b77a76776237ad37054dc9558f18dc2cd4a9c2a4287a8811002b2",
+        "size": 859225
+      },
+      "runtime/ffmpeg/libcairo-2.dll": {
+        "sha256": "be391428fd305983f888becae10ebab9d8009637e7805383e822740043e95849",
+        "size": 1244446
+      },
+      "runtime/ffmpeg/libcairo-gobject-2.dll": {
+        "sha256": "060e586a23bc07d81cf9c9c2a3927dc2d61168fcc89b13601e98afdffffbfeb6",
+        "size": 31536
+      },
+      "runtime/ffmpeg/libcrypto-4-x64.dll": {
+        "sha256": "650a87d86fd91240dcb6582837a7c3751ee1500fd101e38fa722547364071f6c",
+        "size": 5676360
+      },
+      "runtime/ffmpeg/libdatrie-1.dll": {
+        "sha256": "40aee3ae9a62a77454dfe8419fe21b54c54d969e0471c9e817b65d4502a9949f",
+        "size": 35223
+      },
+      "runtime/ffmpeg/libdav1d-7.dll": {
+        "sha256": "4f58c005ecc51dd689fca1670ed7fbcc090abc6c424babc30ca3a186e699b960",
+        "size": 1928165
+      },
+      "runtime/ffmpeg/libdeflate.dll": {
+        "sha256": "b6b66b02993dcf887fdfaed71e04281247f6fea9664d7bbe646e79f3c784b1ac",
+        "size": 107294
+      },
+      "runtime/ffmpeg/libdovi.dll": {
+        "sha256": "255dfd14064465c5ec0b209e5b76d71dc38baeb123b9ea03600c5848474d70e2",
+        "size": 1435027
+      },
+      "runtime/ffmpeg/libexpat-1.dll": {
+        "sha256": "97819cb50d47da017db6eae9b91587ad0a8faedb261d0aaa6863bf7dceee1db5",
+        "size": 246931
+      },
+      "runtime/ffmpeg/libffi-8.dll": {
+        "sha256": "cc8050cde71033bfd04709ed58721da296dfbfd8986ae1f9a0d8af3aa315c661",
+        "size": 33622
+      },
+      "runtime/ffmpeg/libfontconfig-1.dll": {
+        "sha256": "d3c21c68a989e738e23516c3460f73db7c21e03c9a3a022457a0c49db1b2ea7d",
+        "size": 505218
+      },
+      "runtime/ffmpeg/libfreetype-6.dll": {
+        "sha256": "19604dde573cbb8a13053fc231eee99b91cd972e0e9a3e1465f44ad6985e83ee",
+        "size": 808305
+      },
+      "runtime/ffmpeg/libfribidi-0.dll": {
+        "sha256": "4c775e98b38991c93affaf71f088306b37fd2c0d94ff8a90c4906db4669746c9",
+        "size": 153053
+      },
+      "runtime/ffmpeg/libgcc_s_seh-1.dll": {
+        "sha256": "8f02112916a37b44dd19d9d4be0dbc226525a2692b77910ea087bc2a4c300cbb",
+        "size": 142827
+      },
+      "runtime/ffmpeg/libgdk_pixbuf-2.0-0.dll": {
+        "sha256": "f8238e5a0eb737df7f69bc62a5f83d8b52c55159ab734e89a573ab154a4f2d48",
+        "size": 353012
+      },
+      "runtime/ffmpeg/libgio-2.0-0.dll": {
+        "sha256": "884d901944d8756d8dc16627329fe8de1baa0ed48eac6f480a7bb1267c9326d4",
+        "size": 1909324
+      },
+      "runtime/ffmpeg/libglib-2.0-0.dll": {
+        "sha256": "841a02e44d6ae50f052f1f5540a7180988affe0deae0be7f2cb496cbc51d830e",
+        "size": 1562972
+      },
+      "runtime/ffmpeg/libgme.dll": {
+        "sha256": "9c5663ee1aaeb6c7c538d3a3485bc8893ba777c1003d9390b45c4f4329d29188",
+        "size": 411078
+      },
+      "runtime/ffmpeg/libgmodule-2.0-0.dll": {
+        "sha256": "ccdfff304917e4d50c2bf98fca19604c05e5b62344c36d635d61a74d7c92c36e",
+        "size": 22386
+      },
+      "runtime/ffmpeg/libgmp-10.dll": {
+        "sha256": "657e6dabb425b8a745a4b820c8408c7bc1ef0fc0251b3271d6927c9c36e27897",
+        "size": 670620
+      },
+      "runtime/ffmpeg/libgnutls-30.dll": {
+        "sha256": "2244ffbd522b9646b6a110c9e5d085b1de662a727741580ad40198c9ac55497e",
+        "size": 2312195
+      },
+      "runtime/ffmpeg/libgobject-2.0-0.dll": {
+        "sha256": "a21f9f2711ed71796c60065dedeb568d6f195b0d47c2746363608cce9ccc87fc",
+        "size": 355069
+      },
+      "runtime/ffmpeg/libgomp-1.dll": {
+        "sha256": "bbfe323b7f713b92c95916ddedd0e69f5e9b6c3db5680e0ac6f4d29d45f99a6c",
+        "size": 323872
+      },
+      "runtime/ffmpeg/libgraphite2.dll": {
+        "sha256": "93953e4744bcfce9a7bc439b956544bc213095cb1349c3602a58370f32b25c18",
+        "size": 167857
+      },
+      "runtime/ffmpeg/libgsm.dll": {
+        "sha256": "b3446b547f8894bcabf0aa98a78146c60b1cf6dba7ab55e6a726fb3739276bf4",
+        "size": 56666
+      },
+      "runtime/ffmpeg/libharfbuzz-0.dll": {
+        "sha256": "e228d8fe0c5afe204032f2d9a3bb948893ce9734ac55c4255b73c428ceace7c5",
+        "size": 1945209
+      },
+      "runtime/ffmpeg/libhogweed-7.dll": {
+        "sha256": "b48e33181b78d715ba310581f4c72376c959854638bf635e1703e5fc1b783498",
+        "size": 276571
+      },
+      "runtime/ffmpeg/libhwy.dll": {
+        "sha256": "9ba0ac7bad82c4c88e9bb8d6ca8c6a83877adc1f71cc48590c65b8d26108a41c",
+        "size": 87628
+      },
+      "runtime/ffmpeg/libiconv-2.dll": {
+        "sha256": "9824e9f78e76ad513e5ba0d697c60de2fb24a21c20922bc2f918c86998a08cab",
+        "size": 1139262
+      },
+      "runtime/ffmpeg/libidn2-0.dll": {
+        "sha256": "1103631c9f063083407d05d6baeacd564c774f6803ba54421ee53dfb3e25c1b9",
+        "size": 244380
+      },
+      "runtime/ffmpeg/libintl-8.dll": {
+        "sha256": "0e5a178731e6be6d115442a6ade3df7f03265cd1fc4338f8b6f86a8001cbf582",
+        "size": 298164
+      },
+      "runtime/ffmpeg/libjbig-0.dll": {
+        "sha256": "d0702c79ed9339846de2020e5923d761f37df91bdc6b927c33601463ab13f930",
+        "size": 60704
+      },
+      "runtime/ffmpeg/libjpeg-8.dll": {
+        "sha256": "145477b54db87abb511ab0c6793c607c3e1671e012efd4f4257b8f451f7817cd",
+        "size": 958351
+      },
+      "runtime/ffmpeg/libjxl.dll": {
+        "sha256": "660b185250366602e4fec1cdff06255f531024828ee9f803d54f5fac9398ff47",
+        "size": 6307766
+      },
+      "runtime/ffmpeg/libjxl_cms.dll": {
+        "sha256": "e9f89bef2a785ff168acb3ecc851fc177b08d8902a22bb5ce7eff293729e1e07",
+        "size": 141365
+      },
+      "runtime/ffmpeg/libjxl_threads.dll": {
+        "sha256": "63f2629c23632e25c02fa1a6f9f8295dea8e5a564433ebe4724e4ec62cf398c2",
+        "size": 23033
+      },
+      "runtime/ffmpeg/liblc3-1.dll": {
+        "sha256": "970f6d805e215cc17df962c64e21449af3da97e09cb4a14a5f943bbd0e9c0329",
+        "size": 165946
+      },
+      "runtime/ffmpeg/liblcms2-2.dll": {
+        "sha256": "54ce5a43219a39a52eafd10f40180f75b659dda59c40204795d9be13350055a2",
+        "size": 451042
+      },
+      "runtime/ffmpeg/libleancrypto-1.9.dll": {
+        "sha256": "f6e49c174662bad39a5197d09f70a9aa64915b61e4506dca75f2f118ab57198a",
+        "size": 2963968
+      },
+      "runtime/ffmpeg/liblzma-5.dll": {
+        "sha256": "90c5bf14d5d4effd1539807758553e0cf6cb843ef496f067dba05a216fc9980d",
+        "size": 190842
+      },
+      "runtime/ffmpeg/libmodplug-1.dll": {
+        "sha256": "dd5c7f806b2a706c81746f0ec7f9dc610efd25ff5b357ff2d6ac81844aa577f7",
+        "size": 401460
+      },
+      "runtime/ffmpeg/libmp3lame-0.dll": {
+        "sha256": "5aa031caa26fbd87340bd0d60feb298680088a6ba10f617143ea7cf74a13ad0e",
+        "size": 284953
+      },
+      "runtime/ffmpeg/libmpg123-0.dll": {
+        "sha256": "26e1e244aaf8b2b0bf0a4693c6ee59272330bd74d15310b364868ceb46f64a60",
+        "size": 448659
+      },
+      "runtime/ffmpeg/libnettle-9.dll": {
+        "sha256": "9b9f8bffca94d3cca7d1afb77d9deb0fa34427eaa05f1832037f46bc9e3dc134",
+        "size": 359138
+      },
+      "runtime/ffmpeg/libogg-0.dll": {
+        "sha256": "2f102fba6f2a49516be85cb2643f6a9ba394dc5657aedb3ea235b6603c12d3d2",
+        "size": 41748
+      },
+      "runtime/ffmpeg/libopenal-1.dll": {
+        "sha256": "cb33f3a9505f38b4a82510bf303547e5e66c525eff591085c752e3d81dfc51cb",
+        "size": 2719658
+      },
+      "runtime/ffmpeg/libopencore-amrnb-0.dll": {
+        "sha256": "9d36d5661fd002f8889d90e0a53f2c5d693c641c075ef55c26ade85d958d1369",
+        "size": 178308
+      },
+      "runtime/ffmpeg/libopencore-amrwb-0.dll": {
+        "sha256": "54341e49eab692d77e0ff8534a40a3cce6d0d58b9cd157ed69c817c4b852bbdb",
+        "size": 95876
+      },
+      "runtime/ffmpeg/libopenjp2-7.dll": {
+        "sha256": "94f9507828d391cf96d700d34918114f1c1e03f91dd1243a19275e0435690925",
+        "size": 517286
+      },
+      "runtime/ffmpeg/libopus-0.dll": {
+        "sha256": "e747edad6bf02cf5cdcce417b95be3b7ba108f93df1b024778be5d73fa6dae39",
+        "size": 491630
+      },
+      "runtime/ffmpeg/libp11-kit-0.dll": {
+        "sha256": "55b2acce88372d68d00e95bde8c6155ec7aac55b4e4a401de38100902666f5c6",
+        "size": 1629937
+      },
+      "runtime/ffmpeg/libpango-1.0-0.dll": {
+        "sha256": "4923540155c3dd85b32f8f635a2f30d02474e6f73ab6b761ae5ee5f8cc741ea5",
+        "size": 450774
+      },
+      "runtime/ffmpeg/libpangocairo-1.0-0.dll": {
+        "sha256": "0742e894085c2a5861ce04ab21bd55d9ba5d52deab0a400400f243bfc2a7fb04",
+        "size": 81250
+      },
+      "runtime/ffmpeg/libpangoft2-1.0-0.dll": {
+        "sha256": "6caf2551982be2899a1884529c1bc7215f1c6232096f282fe362fbb4c08e8266",
+        "size": 110022
+      },
+      "runtime/ffmpeg/libpangowin32-1.0-0.dll": {
+        "sha256": "95d797946a33f847649499627d17a4fe728a1300b4ab8714571ed5be573500e5",
+        "size": 108778
+      },
+      "runtime/ffmpeg/libpcre2-8-0.dll": {
+        "sha256": "941418215175856c45d835207d5b87615a0b6ba1c356b521b4a25eb7b92c67a4",
+        "size": 687048
+      },
+      "runtime/ffmpeg/libpixman-1-0.dll": {
+        "sha256": "12e693d94829f013e0bd7c042b30998b20e91ece7b6f4d5f075ddbb58b373c92",
+        "size": 737775
+      },
+      "runtime/ffmpeg/libplacebo-387.dll": {
+        "sha256": "ebdc2d898ee396db8f342427f77a0af59b0823f853001eedefc801f05bd791b3",
+        "size": 1328772
+      },
+      "runtime/ffmpeg/libpng16-16.dll": {
+        "sha256": "28db7a8c6fcc579ce621729d27f1952324cd3a2b4e24da121611bb586346e732",
+        "size": 254777
+      },
+      "runtime/ffmpeg/librav1e.dll": {
+        "sha256": "bc549e2178589f371469d1bd23544859ff118e48218eae2bfca7126654988779",
+        "size": 3522560
+      },
+      "runtime/ffmpeg/librsvg-2-2.dll": {
+        "sha256": "417787083873fb6ee8e1bee63b6bbbc240b47f8deae7346fdb8fe3a3ee387f81",
+        "size": 10991198
+      },
+      "runtime/ffmpeg/librtmp-1.dll": {
+        "sha256": "f9fecc5ce88e647cdc5960f125a91d9ed2e66f1ff812ee4160da69b0d416e5e2",
+        "size": 117122
+      },
+      "runtime/ffmpeg/libshaderc_shared.dll": {
+        "sha256": "9b8531fb116297ecbd0113499c4df4821682f76ccd9381fd4e9e900802ad9a18",
+        "size": 10764694
+      },
+      "runtime/ffmpeg/libsharpyuv-0.dll": {
+        "sha256": "d29380c7056383f3e7a80bf9e150f0b8c425c1cf2568d1336e88979ddc2307af",
+        "size": 48938
+      },
+      "runtime/ffmpeg/libsoxr.dll": {
+        "sha256": "47f6a0fbaa08f7ba38b051de741ebc7a2613bfb3ed276ebbe6fbafb6ee47b445",
+        "size": 344576
+      },
+      "runtime/ffmpeg/libspeex-1.dll": {
+        "sha256": "70517dd82e962c0956f0e8d3bb700cd7ecc62b8c08741b35d71f2e95d601621d",
+        "size": 139325
+      },
+      "runtime/ffmpeg/libspirv-cross-c-shared.dll": {
+        "sha256": "a800139851d816a992dd2f39362e909674e9eeeeff37df3a40005dbc0c481a1d",
+        "size": 3576628
+      },
+      "runtime/ffmpeg/libsrt.dll": {
+        "sha256": "bb353ded77b16734b7a3ef937f47d4c792a272b3b081895adcdc2bc9f7e912c4",
+        "size": 852228
+      },
+      "runtime/ffmpeg/libssh.dll": {
+        "sha256": "d3c50d4779bdb4d9aafce8f72ee4d15797a9fcd43ab35523513ab87c2720966b",
+        "size": 620221
+      },
+      "runtime/ffmpeg/libstdc++-6.dll": {
+        "sha256": "e12f2abdad21cd8af39b2fd18c7b4a4965cb3359576761b4515a09456157971e",
+        "size": 2659194
+      },
+      "runtime/ffmpeg/libtasn1-6.dll": {
+        "sha256": "d32d726c2a2068f5f9a9111da399163b288b1e50b5e3cf1a1b26bb02070d97b5",
+        "size": 110365
+      },
+      "runtime/ffmpeg/libthai-0.dll": {
+        "sha256": "d8d8b87e9089a811e088f6a01da57c19ed54d2b6613bb85697f1958473f63666",
+        "size": 71780
+      },
+      "runtime/ffmpeg/libtheoradec-2.dll": {
+        "sha256": "48340135fe8b243852277a89af5a8f06eccd729792e17197b9a59baeae68a148",
+        "size": 95581
+      },
+      "runtime/ffmpeg/libtheoraenc-2.dll": {
+        "sha256": "7a5d446c27846462d5152238377a29654634def737434b2b4af8708f03d25098",
+        "size": 245550
+      },
+      "runtime/ffmpeg/libtiff-6.dll": {
+        "sha256": "d047260c3d456f84a2f9cd801d3b57bee0357cade32724caf16006c64c5fe8ff",
+        "size": 614318
+      },
+      "runtime/ffmpeg/libunibreak-7.dll": {
+        "sha256": "f1f4bb5b5bb3dbf8d142df3012f13e4b5b0246565496d43718a6f33321e96283",
+        "size": 141442
+      },
+      "runtime/ffmpeg/libunistring-5.dll": {
+        "sha256": "dfa746de2174d9471be54dd64c8ac478f981abf434d3c95c0e6b500ef78e63e7",
+        "size": 2291262
+      },
+      "runtime/ffmpeg/libva.dll": {
+        "sha256": "20591e45edfcbf7f4b5735f9096b19be9796b0f61d1ab041f39d2732357593ae",
+        "size": 285777
+      },
+      "runtime/ffmpeg/libva_win32.dll": {
+        "sha256": "2721e9c28099699b6d723d3d56671ca46db21a5bdb9e2c41df516da17d6539b7",
+        "size": 17779
+      },
+      "runtime/ffmpeg/libvidstab.dll": {
+        "sha256": "6980084b957f32cf13248d8b0160a698d75e1148f6b35af85f57f559242fb623",
+        "size": 150415
+      },
+      "runtime/ffmpeg/libvorbis-0.dll": {
+        "sha256": "d1b40d7f33171ccb8cd2a238bea36c01176c54de5bf22afae332fb33f26a008f",
+        "size": 179630
+      },
+      "runtime/ffmpeg/libvorbisenc-2.dll": {
+        "sha256": "971cfa7c8866653aae9760a317dc3838e821f3911d9c6a8a8ef90f4a13de798f",
+        "size": 577914
+      },
+      "runtime/ffmpeg/libvpl-2.dll": {
+        "sha256": "88bd6fece68ebad05d3e78581455bb902cc1d3930018931d0830616097e74d73",
+        "size": 480527
+      },
+      "runtime/ffmpeg/libvpx-1.dll": {
+        "sha256": "759bb95b0cd6c75bfce910f003b26a2d95ed3c94ef1a20dcfd4c89a0569f2016",
+        "size": 4405542
+      },
+      "runtime/ffmpeg/libwebp-7.dll": {
+        "sha256": "8dfe40c4e0abc90ddf18f080898987e01253d099b2b2d6daf7db521e55c00446",
+        "size": 746378
+      },
+      "runtime/ffmpeg/libwebpmux-3.dll": {
+        "sha256": "9bd85116a22923d648d6b0ad09f21d08df7bd3d8860b24a5b4a6d4ac788b7340",
+        "size": 78875
+      },
+      "runtime/ffmpeg/libwhisper-1.dll": {
+        "sha256": "913fd9755a344cbd44cc2e71ea729677c0c17280e2869e817a97eafa3ccc4dce",
+        "size": 500322
+      },
+      "runtime/ffmpeg/libwinpthread-1.dll": {
+        "sha256": "8aea76a1541fa76faf73b2c44eeb718dacd988d05c5c6970761a5c4ef94b776c",
+        "size": 73341
+      },
+      "runtime/ffmpeg/libx264-165.dll": {
+        "sha256": "a58995b5af6d0fcf5d17f354bfa54bb05d99056ed167eec9c8e86a3a63478ec1",
+        "size": 2017572
+      },
+      "runtime/ffmpeg/libx265-224.dll": {
+        "sha256": "5759e82d335e3d95f69fdcfcee6f174dab45750b965263d95dae5e1e3018303f",
+        "size": 23065238
+      },
+      "runtime/ffmpeg/libxml2-16.dll": {
+        "sha256": "2c971559c9bedb5459b35043de25886c9b36fc07536b6d84dfb84d938c46d5a4",
+        "size": 1246528
+      },
+      "runtime/ffmpeg/libz-1.dll": {
+        "sha256": "95cff90b9096e42749ba2b3394aa33d7d8ad49e02f467b8c4e741c6406bb291d",
+        "size": 147130
+      },
+      "runtime/ffmpeg/libzimg-2.dll": {
+        "sha256": "99625f39de8de654a90077362aafaa4e565c97908b39c0e9614562f9dfb57200",
+        "size": 631148
+      },
+      "runtime/ffmpeg/libzstd.dll": {
+        "sha256": "c9385b280b42360556b7f343be97615f02ab247a13131fbc5010940da1ed5f42",
+        "size": 914722
+      },
+      "runtime/ffmpeg/libzvbi-0.dll": {
+        "sha256": "8389bdf0a8b482cb6b80e4fe131d49c75779659db3f4afb259f5d6fff0b80e08",
+        "size": 443711
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-aom/aom/LICENSE": {
+        "sha256": "4764a286d8b2faeaf42f4418e7d7a28d58fc8fd4d00a3d0a7f44b0a4099de7f2",
+        "size": 1316
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-aom/aom/PATENTS": {
+        "sha256": "661fb8e504744e95587b556b94a58343448300606a41bea8c7a9b97125696e61",
+        "size": 5701
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-brotli/brotli/LICENSE": {
+        "sha256": "3d180008e36922a4e8daec11c34c7af264fed5962d07924aea928c38e8663c94",
+        "size": 1084
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-bzip2/bzip2/LICENSE": {
+        "sha256": "c6dbbf828498be844a89eaa3b84adbab3199e342eb5cb2ed2f0d4ba7ec0f38a3",
+        "size": 1896
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-cairo/cairo/COPYING": {
+        "sha256": "67228a9f7c5f9b67c58f556f1be178f62da4d9e2e6285318d8c74d567255abdf",
+        "size": 1576
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-cairo/cairo/COPYING-LGPL-2.1": {
+        "sha256": "9e9e8608c4cdda51a78cc3a385f4ec9a2e4c96d5ecad74ac8bca5fca3e563b7d",
+        "size": 26533
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-cairo/cairo/COPYING-MPL-1.1": {
+        "sha256": "53692a2ed6c6a2c6ec9b32dd0b820dfae91e0a1fcdf625ca9ed0bdf8705fcc4f",
+        "size": 25755
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-dav1d/dav1d/COPYING": {
+        "sha256": "dd92c3c2247c5651606fc23a5e2d6a1ebc5ace9a3e49cbde0e12f05ad1cb1ee5",
+        "size": 1317
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-dav1d/dav1d/PATENTS": {
+        "sha256": "335eca574598bf4ca181b12f708d6669e5a5e78c8e1513e5b35fa1f03901484b",
+        "size": 5730
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-expat/expat/COPYING": {
+        "sha256": "31b15de82aa19a845156169a17a5488bf597e561b2c318d159ed583139b25e87",
+        "size": 1144
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-ffmpeg/upstream-source-notices/COPYING.GPLv2": {
+        "sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+        "size": 18092
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-ffmpeg/upstream-source-notices/COPYING.GPLv3": {
+        "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+        "size": 35147
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-ffmpeg/upstream-source-notices/COPYING.LGPLv2.1": {
+        "sha256": "246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30",
+        "size": 26517
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-ffmpeg/upstream-source-notices/COPYING.LGPLv3": {
+        "sha256": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768",
+        "size": 7651
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-ffmpeg/upstream-source-notices/LICENSE.md": {
+        "sha256": "e6dc72d5665a1ebd6dcc841de59278dad4ca77ecc47b03f1064a55c3e9ea8bb8",
+        "size": 4352
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-fontconfig/fontconfig/COPYING": {
+        "sha256": "51a51aa9823704fd90bccc616cdd17ebabb5b2b3e9cbde886ca02c7002288067",
+        "size": 8616
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-freetype/freetype/FTL.TXT": {
+        "sha256": "5a5ee54c5001bbad1cdc1a57cc3dd4c42199b2da09d39c7ee41fab002d02967f",
+        "size": 6743
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-freetype/freetype/GPLv2.TXT": {
+        "sha256": "c4120c6752c910c299e3bd9cb3a46ff262c268303ca2069b61f92f10a5656c18",
+        "size": 17994
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-fribidi/fribidi/COPYING": {
+        "sha256": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95",
+        "size": 26419
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-gdk-pixbuf2/gdk-pixbuf2/COPYING": {
+        "sha256": "dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551",
+        "size": 26530
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-gettext-runtime/gettext-runtime/COPYING": {
+        "sha256": "7ef2cdfe58e0c0460657b6598b49af29d4e03c1e41cbaf0e1da1eb8ad74b95d0",
+        "size": 495
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-gettext-runtime/gettext-runtime/intl/COPYING.LIB": {
+        "sha256": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95",
+        "size": 26419
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-gettext-runtime/gettext-runtime/libasprintf/COPYING": {
+        "sha256": "03133addae5b99a6148c538300e6d97074453089be1423b741bd081f18e2b298",
+        "size": 65
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-gettext-runtime/gettext-runtime/libasprintf/COPYING.LIB": {
+        "sha256": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95",
+        "size": 26419
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-ggml/ggml/LICENSE": {
+        "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",
+        "size": 1078
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-glib2/glib2/COPYING": {
+        "sha256": "fa6f36630bb1e0c571d34b2bbdf188d08495c9dbf58f28cac112f303fc1f58fb",
+        "size": 25967
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-gmp/upstream-source-notices/COPYING": {
+        "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+        "size": 35147
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-gmp/upstream-source-notices/COPYING.LESSERv3": {
+        "sha256": "a853c2ffec17057872340eee242ae4d96cbf2b520ae27d903e1b2fef1a5f9d1c",
+        "size": 7639
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-gnutls/upstream-source-notices/COPYING": {
+        "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+        "size": 35149
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-gnutls/upstream-source-notices/COPYING.LESSERv2": {
+        "sha256": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95",
+        "size": 26419
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-graphite2/graphite2/COPYING": {
+        "sha256": "2c272829ff23f182c8bf7ea12fedea69b0ae148663123ed5240c117cb129c9c1",
+        "size": 1235
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-graphite2/graphite2/LICENSE": {
+        "sha256": "cab46cd45adbfea4b1d0f14b033c70062c73074fa0b56532c2f351576ddf455e",
+        "size": 29228
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-gsm/gsm/license.txt": {
+        "sha256": "81c68a3374937ed9b5e4929c709e81a2c4b35b5d1f450ecf8c473e2daea46ff6",
+        "size": 1450
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-harfbuzz/harfbuzz/COPYING": {
+        "sha256": "ba8f810f2455c2f08e2d56bb49b72f37fcf68f1f4fade38977cfd7372050ad64",
+        "size": 1971
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-highway/highway/LICENSE": {
+        "sha256": "e340270d4f64384569a91d546acb5b094d69ce47f0c015db77abb74dc6f815af",
+        "size": 20785
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-jbigkit/jbigkit/COPYING": {
+        "sha256": "91df39d1816bfb17a4dda2d3d2c83b1f6f2d38d53e53e41e8f97ad5ac46a0cad",
+        "size": 17982
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-lame/upstream-source-notices/COPYING": {
+        "sha256": "e64f9c5a18f56828c10a575df13ade641aa3af4512a7afe6c411256943b57aaf",
+        "size": 25281
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-lame/upstream-source-notices/LICENSE": {
+        "sha256": "5c1f8d44f1eacbea3e1c31ff6ee11a4e1690ccbed4ee4af16de3b6eb61dc69a8",
+        "size": 503
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-lame/upstream-source-notices/debian__copyright": {
+        "sha256": "eb2efb4511f3c5d5e4747b6f3a0da1dd5649975082284e12889b6892ededd53d",
+        "size": 2317
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-lcms2/lcms2/LICENSE": {
+        "sha256": "6dbd60437f8ef91d8de1f08ad75882547fd4931bfcc3566a0735f28db1484d31",
+        "size": 1080
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-lcms2/lcms2/LICENSE-fast_float": {
+        "sha256": "c53a65c2fd561c87eaabf1072ef5dcab8653042bc15308465f52413585eb6271",
+        "size": 35146
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-leancrypto/leancrypto/LICENSE": {
+        "sha256": "6eace59ee3c3e03069b2f5bd2c18e61a555c48bd38ae0930f73cfebe513b24cb",
+        "size": 25655
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-leancrypto/leancrypto/LICENSE.bsd": {
+        "sha256": "13aa749a5b0a454917a944ed8fffc530b784f5ead522b1aacaf4ec8aa55a6239",
+        "size": 1382
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-leancrypto/leancrypto/LICENSE.gplv2": {
+        "sha256": "e6d6a009505e345fe949e1310334fcb0747f28dae2856759de102ab66b722cb4",
+        "size": 18011
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-lerc/lerc/LICENSE": {
+        "sha256": "77a8b761727c75e2167b15bfdf61b2c0bcf8792271228bebe80779106ad00671",
+        "size": 9198
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libass/upstream-source-notices/COPYING": {
+        "sha256": "f7e30699d02798351e7f839e3d3bfeb29ce65e44efa7735c225464c4fd7dfe9c",
+        "size": 755
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libbluray/libbluray/COPYING": {
+        "sha256": "b3aa400aca6d2ba1f0bd03bd98d03d1fe7489a3bbb26969d72016360af8a5c9d",
+        "size": 24478
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libcaca/upstream-source-notices/COPYING": {
+        "sha256": "d20ad7990610153b563c52681da860b8302afcf0778f75237f8815c07d05141f",
+        "size": 466
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libcaca/upstream-source-notices/COPYING.GPL": {
+        "sha256": "c38aee9e3c8c4d5d594ff548a1be05453023016d6286931f6512db215ec1fd42",
+        "size": 17989
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libcaca/upstream-source-notices/COPYING.ISC": {
+        "sha256": "7de62d31df6e3d2dacc9e8a6fcdcfc189035493c28a99f717f73a367dc6e1934",
+        "size": 763
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libcaca/upstream-source-notices/COPYING.LGPL": {
+        "sha256": "d80c9d084ebfb50ea1ed91bfbc2410d6ce542097a32c43b00781b83adcb8c77f",
+        "size": 26528
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libdatrie/libdatrie/COPYING": {
+        "sha256": "a9bdde5616ecdd1e980b44f360600ee8783b1f99b8cc83a2beb163a0a390e861",
+        "size": 26527
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libdeflate/libdeflate/COPYING": {
+        "sha256": "4ad69099cb4374836fd27583d9991e2838cd86b6e4666ab26b2d32582c91e73a",
+        "size": 1078
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libdovi/libdovi/LICENSE": {
+        "sha256": "e9d76c149b1176de4aa0202cfb6a4a266a0c4cb71959f429d670c3a857f95e52",
+        "size": 1066
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libffi/libffi/LICENSE": {
+        "sha256": "17b64dc60f3b6897a60f971e288b973f655c2edcdf08b25f3c3dd5549857881c",
+        "size": 1132
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libgcc/libgcc/COPYING.RUNTIME": {
+        "sha256": "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74",
+        "size": 3324
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libgcc/libgcc/COPYING3": {
+        "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+        "size": 35147
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libgme/libgme/license.txt": {
+        "sha256": "d2efc89fbb7533572a472d34e07964951810a3a4f8d3159ecc2dcaa1452c5c26",
+        "size": 26938
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libgomp/libgomp/COPYING.RUNTIME": {
+        "sha256": "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74",
+        "size": 3324
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libgomp/libgomp/COPYING3": {
+        "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+        "size": 35147
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libiconv/libiconv/COPYING": {
+        "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+        "size": 35147
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libiconv/libiconv/COPYING.LIB": {
+        "sha256": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95",
+        "size": 26419
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libiconv/libiconv/README": {
+        "sha256": "ff0400ffb0c3dace1a64012f4125f292a3fef58c5b8486c7f9ba0c01a0637f3c",
+        "size": 5743
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libiconv/libiconv/libcharset/COPYING.LIB": {
+        "sha256": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95",
+        "size": 26419
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libidn2/upstream-source-notices/COPYING": {
+        "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+        "size": 35149
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libidn2/upstream-source-notices/COPYING.LESSERv3": {
+        "sha256": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118",
+        "size": 7652
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libidn2/upstream-source-notices/COPYING.unicode": {
+        "sha256": "01d621eef165cf4d3d3dbb737aa0699178d94c6f18cf87e9dde6db3ca7790f46",
+        "size": 8782
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libjpeg-turbo/libjpeg-turbo/LICENSE.md": {
+        "sha256": "ba6bceebcba0fdd35488477c2cca8c4632ce82c74dbfbc87d886ce6fc4433579",
+        "size": 6077
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libjpeg-turbo/libjpeg-turbo/README.ijg": {
+        "sha256": "357a81da5557c265bee5306722ca22836ce79b1e0a6486c58023873fa6ce7233",
+        "size": 12806
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libjpeg-turbo/libjpeg-turbo/README.md": {
+        "sha256": "e1e42b12d37ab9b55ac574fd418018817478e6ab86a8133bc6d4c8db3c5bb6e2",
+        "size": 17829
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libjpeg-turbo/libjpeg-turbo/simd/jsimdext.inc": {
+        "sha256": "68c5d236785edf75344cebe8b9bec36568bd35c96eb72cc67ffecd66c17dbd74",
+        "size": 15563
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libjxl/libjxl/LICENSE": {
+        "sha256": "8405932022a556380c2d8c272eff154a923feb197233f348ce5f7334fb0a5ede",
+        "size": 1508
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-liblc3/liblc3/LICENSE": {
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "size": 11358
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libmodplug/libmodplug/LICENSE": {
+        "sha256": "49942e7b3b175f549e751feb08b5270ca6f6c5fb7a1be9f9517db275ec32c92e",
+        "size": 57
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libogg/libogg/COPYING": {
+        "sha256": "d2ab5758336489da61c12cc5bb757da5339c4ae9001f9bb0562b4370249af814",
+        "size": 1466
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libplacebo/libplacebo/LICENSE": {
+        "sha256": "b3aa400aca6d2ba1f0bd03bd98d03d1fe7489a3bbb26969d72016360af8a5c9d",
+        "size": 24478
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libpng/libpng/LICENSE": {
+        "sha256": "bdb0a645ea18c60507d0368379b1ac5474b92255fcc2d115e07486a7672ba526",
+        "size": 5345
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-librsvg/librsvg/COPYING.LIB": {
+        "sha256": "dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551",
+        "size": 26530
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libsoxr/libsoxr/COPYING.LGPL": {
+        "sha256": "f2f118b9029ec1871b953639ecc46651b2fc7b62e295e6cf3ef2ac4c9a058b33",
+        "size": 26432
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libsoxr/libsoxr/LICENSE": {
+        "sha256": "dc98676341fdcd29d9f279c9679d6a75288785b174ded8d1b2e316c366166135",
+        "size": 1024
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libsoxr/libsoxr/LICENSE-PFFFT": {
+        "sha256": "a9f3d236f3c14a41a1293f176d4c7c46d85404403417fcb8df6d6c9707104e42",
+        "size": 2122
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libssh/upstream-source-notices/COPYING": {
+        "sha256": "1656186e951db1c010a8485481fa94587f7e53a26d24976bef97945ad0c4df5a",
+        "size": 25008
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libstdc++/libstdc++/COPYING.RUNTIME": {
+        "sha256": "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74",
+        "size": 3324
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libstdc++/libstdc++/COPYING3": {
+        "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+        "size": 35147
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libtasn1/libtasn1/COPYING": {
+        "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+        "size": 35149
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libtasn1/libtasn1/COPYING.LESSERv2": {
+        "sha256": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95",
+        "size": 26419
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libthai/libthai/COPYING": {
+        "sha256": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95",
+        "size": 26419
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libtheora/upstream-source-notices/COPYING": {
+        "sha256": "8417fad7da775735564e209484a2e011e0fa201e94f01fdbee6e4977e478e6fc",
+        "size": 1470
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libtheora/upstream-source-notices/LICENSE": {
+        "sha256": "2c902950c73a63cd285dc0c36573de9c5fefe66d49312949c51d941f33e92932",
+        "size": 960
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libtiff/libtiff/LICENSE.md": {
+        "sha256": "0e27c2382d7b8147972bbb746e04059a1152c8d0fda9d03ef1399d1a433c4ade",
+        "size": 2416
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libunibreak/libunibreak/LICENCE": {
+        "sha256": "0c57e2ec42ece17791a75d2f9b2f8e0663181be008667a507f765b3ef22522db",
+        "size": 1045
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libunistring/libunistring/LICENSE": {
+        "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+        "size": 35149
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libunistring/libunistring/LICENSE.LIB": {
+        "sha256": "a853c2ffec17057872340eee242ae4d96cbf2b520ae27d903e1b2fef1a5f9d1c",
+        "size": 7639
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libva/libva/COPYING": {
+        "sha256": "c86a782ee845b52472dae9b9d79fb915d333628ac0efe49cdce63644814931de",
+        "size": 1130
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libvorbis/upstream-source-notices/COPYING": {
+        "sha256": "ec1815db59fcd302846df949d7424876cb2e2dc5ed1606c5fb0b36787b1cf43a",
+        "size": 1470
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libvpl/libvpl/LICENSE": {
+        "sha256": "bf1cfac2e2792b6e1e995ce103d70796aecaf2ec7e4c5fe5474f7acec7b4a677",
+        "size": 1074
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libvpx/upstream-source-notices/LICENSE": {
+        "sha256": "8267348d5af1262c11d1a08de2f5afc77457755f1ac658627dd9acf71011d615",
+        "size": 1537
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libvpx/upstream-source-notices/PATENTS": {
+        "sha256": "cc3273e0694ea5896145e0677699b53471b03ea43021ddc50e7923fbb9f5023c",
+        "size": 1436
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libwebp/libwebp/COPYING": {
+        "sha256": "5aec868f669e384a22372a4e8a1a6cd7d44c64cd451f960ca69cc170d1e13acf",
+        "size": 1496
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libwinpthread/libwinpthread/COPYING": {
+        "sha256": "63263614cdd29f2f93cba85e992f041b31f9fc7b4033692f31269489a8a1b177",
+        "size": 2883
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libx264/upstream-source-notices/COPYING": {
+        "sha256": "32b1062f7da84967e7019d01ab805935caa7ab7321a7ced0e30ebe75e5df1670",
+        "size": 17992
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-libxml2/libxml2/COPYING": {
+        "sha256": "5d4873884a890122a4b9b20ad56ac6f7da1d796a5bfcf04a427970ac96217626",
+        "size": 1314
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-mpg123/mpg123/COPYING": {
+        "sha256": "c22482728a634a8dfdb4ff72a96d4c1ed64cd8f3e79335c401751ac591609366",
+        "size": 40718
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-nettle/upstream-source-notices/COPYING.LESSERv3": {
+        "sha256": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118",
+        "size": 7652
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-openal/upstream-source-notices/COPYING": {
+        "sha256": "d808ce217e5b611854da622b57ec29fe545584c48bc5352fae72a4b6e5074a15",
+        "size": 23330
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-openal/upstream-source-notices/LICENSE-pffft": {
+        "sha256": "64056328b3e7bc104e24ef96accc1a7abead156f0c02d1b87c97e3f3a28030de",
+        "size": 1669
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-openal/upstream-source-notices/fmt-11.2.0__LICENSE": {
+        "sha256": "07580f2a3b35709ce703d523f447b242f6dfec7582a8c0df102c7fa2849375f8",
+        "size": 1431
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-openal/upstream-source-notices/gsl__LICENSE": {
+        "sha256": "4c21dc82a1c7186ea754fd59d504c00947953a3401fe8e24eaa44109ef8e2555",
+        "size": 1157
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-opencore-amr/upstream-source-notices/LICENSE": {
+        "sha256": "8b3f1762349248d444ab9acbafe73941254e36e1064954da56bb9ddbd5873ddb",
+        "size": 10271
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-opencore-amr/upstream-source-notices/opencore__NOTICE": {
+        "sha256": "d106802b5e406073c1d10fbe9f638234c6973ebce37df71773179642085eb489",
+        "size": 12498
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-openjpeg2/openjpeg/LICENSE": {
+        "sha256": "a6af136f3e15038a666b61f376612a07d9a4e48cb7c01adbf3e33b3f14ab49b6",
+        "size": 2112
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-openssl/openssl/LICENSE": {
+        "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+        "size": 10175
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-opus/opus/COPYING": {
+        "sha256": "01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551",
+        "size": 1945
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-p11-kit/upstream-source-notices/COPYING": {
+        "sha256": "2e1ba993904df807a10c3eda1e5c272338edc35674b679773a8b3ad460731054",
+        "size": 1447
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-pango/pango/COPYING": {
+        "sha256": "d245807f90032872d1438d741ed21e2490e1175dc8aa3afa5ddb6c8e529b58e5",
+        "size": 25292
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-pcre2/pcre2/LICENSE.md": {
+        "sha256": "197d8a73ffee0d6b09adba2f9c677b5f5aede24edf89258a68e48248d010d811",
+        "size": 4011
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-pixman/pixman/COPYING": {
+        "sha256": "fac9270f0987b96ff4533fca3548c633e02083cbba4a0172a3b149b2e4019793",
+        "size": 2087
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-rav1e/rav1e/LICENSE": {
+        "sha256": "2dd0a109751e939dec3f80ddcfbc1ba91553f18c574399e85c159632182a2c0a",
+        "size": 1332
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-rav1e/rav1e/PATENTS": {
+        "sha256": "7b14a70c194b19dbd0625e7eac839a63200f67484521ce5e8d8244b127e8907a",
+        "size": 5702
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-rtmpdump/upstream-source-notices/COPYING": {
+        "sha256": "ab15fd526bd8dd18a9e77ebc139656bf4d33e97fc7238cd11bf60e2b9b8666c6",
+        "size": 17987
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-rtmpdump/upstream-source-notices/librtmp__COPYING": {
+        "sha256": "03fe7ca91cc28e99b4003d5b3bd4ce3b084d4c475fdf9975cf0e7fdf4dc739cd",
+        "size": 26528
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-sdl2-compat/sdl2-compat/LICENSE.txt": {
+        "sha256": "0164aec3168ca9606c1f6066e879b4e8c7f2e46a838391f284348ab0aa1eabf2",
+        "size": 875
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-sdl3/SDL3/LICENSE.txt": {
+        "sha256": "1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd",
+        "size": 884
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-shaderc/shaderc/LICENSE": {
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "size": 11357
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-speex/speex/LICENSE": {
+        "sha256": "2654a4264b2bfe298dedc508748d140111840c315cc8eb646a3a68c13fa75b01",
+        "size": 1773
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-spirv-cross/spirv-cross/LICENSE": {
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "size": 11358
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-srt/srt/LICENSE": {
+        "sha256": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85",
+        "size": 16726
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-svt-av1/svt-av1/LICENSE": {
+        "sha256": "0acc2fcb27472bdc9aaf8b71f37055bbdac4f54671b7d922f241bd7fcd0dd3e6",
+        "size": 1709
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-svt-av1/svt-av1/PATENTS.md": {
+        "sha256": "20678ab10402659106dc4c147c97b2a6e94b5c0695415e15a8f195ebc3547922",
+        "size": 5767
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-vid.stab/vid.stab/LICENSE": {
+        "sha256": "03f095c5c70ea18ffb2b89dd58e4ee57e4f613d04632993f90c890f4cc125b99",
+        "size": 1135
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-vulkan-loader/vulkan-loader/LICENSE": {
+        "sha256": "43c0a37e6a0fa7ff3c843b3ec5a4fac84b712558ddac103fbd4c1649662a9ece",
+        "size": 11661
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-whisper.cpp/whisper.cpp/LICENSE": {
+        "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",
+        "size": 1078
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-x265/upstream-source-notices/COPYING": {
+        "sha256": "d8afb1bcc7a2cfc603683b168d6987ef0a48e59e0da3693bf55c5d33b67e2b49",
+        "size": 18120
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-xvidcore/upstream-source-notices/LICENSE": {
+        "sha256": "2ab06d2335f9781f1a485c78a557e6c61b6c24e118caad4d4210c46426bbce95",
+        "size": 17987
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-xvidcore/upstream-source-notices/vfw__LICENSE": {
+        "sha256": "40a8c1ea469c6813413443df59115ecc781421cc7d184839ccc7c9f54057a283",
+        "size": 18327
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-xz/xz/COPYING": {
+        "sha256": "616a3ad264ce29b8f1cb97e53037b139d406899ca8d1f799651e17bfa09830b8",
+        "size": 3119
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-xz/xz/COPYING.0BSD": {
+        "sha256": "0b01625d853911cd0e2e088dcfb743261034a091bb379246cb25a14cc4c74bf1",
+        "size": 607
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-xz/xz/COPYING.GPLv2": {
+        "sha256": "edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6",
+        "size": 17984
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-xz/xz/COPYING.GPLv3": {
+        "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+        "size": 35149
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-xz/xz/COPYING.LGPLv2.1": {
+        "sha256": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95",
+        "size": 26419
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-zimg/upstream-source-notices/COPYING": {
+        "sha256": "7637386b5f81e8a719ca336233149005e5fa28b5e6054ea7b67de49355b0ad40",
+        "size": 484
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-zlib/zlib/LICENSE": {
+        "sha256": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2",
+        "size": 1002
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-zstd/zstd/LICENSE": {
+        "sha256": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8",
+        "size": 1549
+      },
+      "runtime/ffmpeg/licenses/mingw-w64-ucrt-x86_64-zvbi/zvbi/COPYING.md": {
+        "sha256": "6d679539253897582d38fcd1eabfa670c01c0ece73d8cd3dc97869fcf723f106",
+        "size": 78695
+      },
+      "runtime/ffmpeg/provenance/msys2-signature-check.json": {
+        "sha256": "91c3d5271bd37b36df36f745092b36c3779662085cf48cdce993a05b0dcd8314",
+        "size": 26112
+      },
+      "runtime/ffmpeg/provenance/msys2-source-closure-index.json": {
+        "sha256": "0ff427e1304107e142f45ae3624c4875c4fbfae273544b6659ca5d43bbdb280f",
+        "size": 12999
+      },
+      "runtime/ffmpeg/provenance/msys2-source-correspondence.json": {
+        "sha256": "7ce05a34bd094a8de68fcc5f1e66adc1d70722f0b1c1943a6fe3a55bd4cc9c6f",
+        "size": 49629
+      },
+      "runtime/ffmpeg/provenance/msys2-supplemental-notices-manifest.json": {
+        "sha256": "aa42c45e1aa759ae1d78909d1ff58ba8e96f2d724afae496fbf7c01e5f94155c",
+        "size": 13513
+      },
+      "runtime/ffmpeg/provenance/runtime-binary-manifest.json": {
+        "sha256": "3ac44edb79afbeb9cda34614e4700fdc83371167b579caca8705100d4140ec4f",
+        "size": 29789
+      },
+      "runtime/ffmpeg/swresample-7.dll": {
+        "sha256": "bc03e8f11495f9caca81ae73cb7320cbd3c22c74b1e31104fd8374ab147b3e93",
+        "size": 187956
+      },
+      "runtime/ffmpeg/swscale-10.dll": {
+        "sha256": "3de612ff61ed093efc9334f4883f531ab2ca28abcb208d55ed3a84e076efe1ba",
+        "size": 2202695
+      },
+      "runtime/ffmpeg/vulkan-1.dll": {
+        "sha256": "b475e2b0f4ab0e15b9c3098feb433da68b27f1d898e1b47e049611f9ddf19c9e",
+        "size": 631694
+      },
+      "runtime/ffmpeg/xvidcore.dll": {
+        "sha256": "5107ab029f4f06a5a360ac769c20a150d4bd1a1922575517b9054768ff219611",
+        "size": 779670
+      },
+      "runtime/ffmpeg/zlib1.dll": {
+        "sha256": "768ea55978163ba5bbdf311e7d8a4bb88c1c268109a969121a62897f10a40dfe",
+        "size": 189299
+      }
+    }
+  },
+  "opencv": {
+    "files": {
+      "cv2/opencv_videoio_ffmpeg4140_64.dll": {
+        "sha256": "131d7657a173f659de69e1e331916e4a9c0d8cf7bde7201a6988af6056b94853",
+        "size": 30518784
+      }
+    }
+  },
+  "pyav": {
+    "archive_name": "PyAV-FFmpeg-8.1.4-LGPL-PRIVATE-TEST-ONLY.zip",
+    "archive_sha256": "1b850e647d2e10fb14ced42ee6177e35d059f58ef58e60fe7448feab650bfbac",
+    "files": {
+      "av-17.1.0.dist-info/licenses/FFmpeg-GPLv3.txt": {
+        "archive_member": "licenses/FFmpeg-COPYING.GPLv3",
+        "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+        "size": 35147
+      },
+      "av-17.1.0.dist-info/licenses/FFmpeg-LICENSE.md": {
+        "archive_member": "licenses/FFmpeg-LICENSE.md",
+        "sha256": "2e1d16c72fd74e12063776371da757322f8b77589386532f4fd8634bde7de1af",
+        "size": 4346
+      },
+      "av-17.1.0.dist-info/licenses/FFmpeg-LICENSE.txt": {
+        "archive_member": "licenses/FFmpeg-COPYING.LGPLv3",
+        "sha256": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768",
+        "size": 7651
+      },
+      "av-17.1.0.dist-info/licenses/LLVM-Mingw-LICENSE.txt": {
+        "archive_member": "licenses/llvm-mingw-LICENSE.TXT",
+        "sha256": "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee",
+        "size": 15141
+      },
+      "av/_assistant_ffmpeg/avcodec-62.dll": {
+        "archive_member": "bin/avcodec-62.dll",
+        "sha256": "0a6caa8e78cf103dee5645e92a36ffc3c0fda76e0d397539e02acbe638d6a812",
+        "size": 16161792
+      },
+      "av/_assistant_ffmpeg/avdevice-62.dll": {
+        "archive_member": "bin/avdevice-62.dll",
+        "sha256": "54518e72d8d6a37322425f0bdfae822919d2e2515dd726771cd8563c1a97c835",
+        "size": 136192
+      },
+      "av/_assistant_ffmpeg/avfilter-11.dll": {
+        "archive_member": "bin/avfilter-11.dll",
+        "sha256": "203a346d154ee7a5356419a376615efd4e4466074f5b17e448e1e9e05cc5b6a9",
+        "size": 4823040
+      },
+      "av/_assistant_ffmpeg/avformat-62.dll": {
+        "archive_member": "bin/avformat-62.dll",
+        "sha256": "c379c301d546b9d8d152dff8e37d8cfc11e22b0d767ab0d6250849844356be86",
+        "size": 2595840
+      },
+      "av/_assistant_ffmpeg/avutil-60.dll": {
+        "archive_member": "bin/avutil-60.dll",
+        "sha256": "0b2a7439fb99d647c6871ad7eb08b5fdea7dc81769ca5d2022e223c54b98113a",
+        "size": 872448
+      },
+      "av/_assistant_ffmpeg/swresample-6.dll": {
+        "archive_member": "bin/swresample-6.dll",
+        "sha256": "5e0d82630d90ab802a021bcf336f922984922830c3c5c97203244710155cec0a",
+        "size": 143360
+      },
+      "av/_assistant_ffmpeg/swscale-9.dll": {
+        "archive_member": "bin/swscale-9.dll",
+        "sha256": "a07a35e35c96c4d0cdc4192e4e671deebcd07a63337dda3dd4fc106b9ee9dca4",
+        "size": 1703936
+      }
+    }
+  },
+  "schema": 1
+}

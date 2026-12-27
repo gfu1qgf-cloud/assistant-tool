@@ -17,7 +17,8 @@ opencv_contrib_python==4.14.0.94
 Pillow==13.0.0
 pypdf==7.2.0
 pydub==0.25.1
-PySide6==6.11.2
+PySide6==6.12.1
+PySide6-WebEngine==6.12.1.140
 psutil==7.1.0
 py7zr==1.1.4
 pycaw==20251023

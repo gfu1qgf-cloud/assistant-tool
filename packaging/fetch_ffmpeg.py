@@ -52,6 +52,14 @@ def install_archive(archive_path, output_dir):
 
 def main():
     output = Path(__file__).resolve().parents[1] / "runtime" / "ffmpeg"
+    if os.environ.get("ASSISTANTTOOL_VERIFIED_MEDIA") == "1":
+        from prepare_verified_media import stage_cli
+        archive = os.environ.get("ASSISTANTTOOL_FFMPEG_CANDIDATE_ZIP")
+        if not archive:
+            raise SystemExit("Provide the exact verified candidate FFmpeg ZIP; do not fall back to Gyan.")
+        stage_cli(archive, output)
+        print("Verified candidate FFmpeg input staged.")
+        return
     with tempfile.TemporaryDirectory(prefix="ffmpeg-download-") as folder:
         archive = Path(folder) / "ffmpeg.zip"
         print(f"下载 FFmpeg {VERSION}，校验后安装到 {output}", flush=True)

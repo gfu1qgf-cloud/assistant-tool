@@ -93,10 +93,11 @@ pyinstaller==6.22.3
 pyparsing==3.3.3
 pypdf==7.2.0
 pyppmd==1.3.1
-pyside6==6.11.2
-pyside6-addons==6.11.2
-pyside6-essentials==6.11.2
-shiboken6==6.11.2
+pyside6==6.12.1
+pyside6-addons==6.12.1
+pyside6-essentials==6.12.1
+pyside6-webengine==6.12.1.140
+shiboken6==6.12.1
 python-dotenv==1.2.2
 pywin32-ctypes==0.2.3
 pyyaml==6.0.3

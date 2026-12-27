@@ -69,7 +69,10 @@ flags = set(text('avcodec_configuration').split())
 assert license_text.startswith('LGPL'), license_text
 assert not flags.intersection(('--enable-gpl', '--enable-nonfree', '--enable-libx264', '--enable-libx265'))
 assert av.__version__ == '17.1.0', av.__version__
-assert '945159fc5b' in av.ffmpeg_version_info, av.ffmpeg_version_info
+if __import__('os').environ.get('ASSISTANTTOOL_VERIFIED_MEDIA') == '1':
+    assert av.ffmpeg_version_info == '8.1.4-dot-lgpl-private-20261227', av.ffmpeg_version_info
+else:
+    assert '945159fc5b' in av.ffmpeg_version_info, av.ffmpeg_version_info
 assert av.library_versions['libavcodec'][0] == 62
 assert {'aac', 'mp3', 'pcm_s16le'}.issubset(av.codecs_available)
 print(f'PyAV {av.__version__} / FFmpeg {av.ffmpeg_version_info} / {license_text}')
@@ -175,9 +178,16 @@ def main():
         cache = Path(__file__).resolve().parents[1] / "runtime" / "av-source-eval"
         cache.mkdir(parents=True, exist_ok=True)
         av = checked_download(cache, AV_URL, AV_SHA)
-        ffmpeg = checked_download(cache, FF_URL, FF_SHA)
         wheel = Path(temp) / WHEEL
-        build_wheel(av, ffmpeg, wheel)
+        if os.environ.get("ASSISTANTTOOL_VERIFIED_MEDIA") == "1":
+            from prepare_verified_media import build_candidate_wheel
+            ffmpeg = os.environ.get("ASSISTANTTOOL_PYAV_CANDIDATE_ZIP")
+            if not ffmpeg:
+                raise SystemExit("Provide the exact verified PyAV LGPL candidate ZIP; no fallback.")
+            build_candidate_wheel(av, ffmpeg, wheel)
+        else:
+            ffmpeg = checked_download(cache, FF_URL, FF_SHA)
+            build_wheel(av, ffmpeg, wheel)
         staged = Path(temp) / "staged"
         with ZipFile(wheel) as archive:
             archive.extractall(staged)

@@ -4,6 +4,8 @@ This does not establish redistribution clearance; it proves the final media
 bytes match the reviewed archive instead of merely having familiar names.
 """
 import hashlib
+import json
+import os
 from pathlib import Path
 
 FFMPEG_FILES = {
@@ -29,6 +31,16 @@ CLI_FILES = {
     "runtime/ffmpeg/LICENSE": (35147, "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"),
     "runtime/ffmpeg/README.txt": (41577, "0342de6bb39dd421cbec2c00d89ad274b640d75ad3f2cab09ffd647ce2d8f949"),
 }
+# The new verified media is explicit until the release review is complete.
+# Do not silently fall back or accept arbitrary user-supplied manifests.
+if os.environ.get("ASSISTANTTOOL_VERIFIED_MEDIA") == "1":
+    _manifest = json.loads(Path(__file__).with_name("candidate-media-manifest.json").read_text("utf-8"))
+    if _manifest.get("schema") != 1:
+        raise ValueError("Unknown pinned media candidate schema")
+    def _pins(group):
+        return {name: (item["size"], item["sha256"])
+                for name, item in _manifest[group]["files"].items()}
+    FFMPEG_FILES, CLI_FILES, OPENCV_FILES = (_pins(group) for group in ("pyav", "cli", "opencv"))
 RELEASE_MEDIA_FILES = {**FFMPEG_FILES, **OPENCV_FILES, **CLI_FILES}
 
 def directory_mismatches(root, expected=None):

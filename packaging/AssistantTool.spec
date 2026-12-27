@@ -142,8 +142,18 @@ missing_ffmpeg_files = [name for name in required_ffmpeg_files if not (ffmpeg_ru
 if missing_ffmpeg_files:
     raise SystemExit("Missing pinned FFmpeg runtime: " + ", ".join(missing_ffmpeg_files)
                      + ". Run: python packaging/fetch_ffmpeg.py")
-for runtime_name in required_ffmpeg_files:
-    datas.append((str(ffmpeg_runtime / runtime_name), "runtime/ffmpeg"))
+if os.environ.get("ASSISTANTTOOL_VERIFIED_MEDIA") == "1":
+    _media = run_path(str(project_root / "packaging/media_provenance.py"))
+    _expected_cli = _media["CLI_FILES"]
+    _errors = _media["directory_mismatches"](project_root, _expected_cli)
+    if _errors:
+        raise SystemExit("Verified FFmpeg candidate bytes do not match: " + ", ".join(_errors))
+    for _relative in _expected_cli:
+        _file = Path(_relative)
+        datas.append((str(project_root / _file), str(_file.parent).replace(chr(92), "/")))
+else:
+    for runtime_name in required_ffmpeg_files:
+        datas.append((str(ffmpeg_runtime / runtime_name), "runtime/ffmpeg"))
 
 # Native DNxHR alpha decoder and complete source/licence provenance.
 dnx_runtime = project_root / "app_plugins" / "builtin" / "batch_text_video" / "native"
