@@ -1,5 +1,15 @@
 # Qt Windows 正式发行专项验收
 
+## 正式打包路径的独立验收产物
+
+- 使用 `ff2241b` 的程序和构建配置、`9e6ce4c` 的打包通知，当前源码环境预检 136 项依赖/资源通过，PyInstaller 完成正式路径构建。既没有 `LOCAL-TEST-ONLY.txt` 文件，也没有嵌入 `local_media_smoke` 启动钩子。
+- 在独立测试配置目录，以正式 EXE 的正常 `--offline` 首次启动入口运行。原装和同版 SDK 替换两轮均进入真实「辅助小工具 · 配置向导」，Windows 模块清单证实实际使用的 Qt6Core DLL，关闭后正常退出。未选择、读取或改写用户的加密数据配置。打包前按原哈希恢复全部替换文件。
+- 本地候选 `AssistantTool-Windows-FORMAL-PATH-QA.zip`（构建信息提交 `9e6ce4c95891b4e1d1247b4c71434da84cb120d0`）SHA-256：`530ebca37a03f3ee87b3a607e41dd6a6cca953e8b56230bac9c2d835c4ab8999`。本地压缩包布局、媒体字节及隐私检查通过（12,307 个文件）；`--public` 仍返回 1。测试入口已不再是失败项；Qt、独立 CLI、OpenCV、PyAV 的公开材料审查门槛未被更改。
+- 配套的本地材料包 `Qt-6.11.2-corresponding-source-QA.zip` SHA-256：`faa0ed237dc2ecb11741af2ac97c186a079b8eef26e4c1352c8395db3dc5d157`。含 Qt/PySide 源码、Qt Multimedia 所用 FFmpeg 及 zlib 源码、签名、对应 COIN 构建脚本和基础许可证。没有上传，也不替代 WebEngine 完整组件声明的审核。
+- 33 项定向测试通过（Qt 通知、发行包检查、版本说明）。PyInstaller 报告自动收集可选模块的警告，包括 Numba 的可选 TBB 线程后端缺 DLL；项目主代码中没找到显式选择 TBB 或使用该后端的路径，不能据此宣称完整的冷机业务验收已结束。
+
+## 验收范围
+
 基线：`ff2241b29117190d0c9b204898ff50697aaea0d8`。复用已完成的 554 模块回归，不改变业务代码、已验证媒体组件、授权门槛或用户日常安装。
 
 ## Qt DLL：同版本、不同字节的实测通过
