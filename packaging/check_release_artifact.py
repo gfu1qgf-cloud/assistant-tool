@@ -130,6 +130,17 @@ def public_release_blockers(normalized_entries):
     return blockers
 
 
+def missing_required_files(seen):
+    # PyInstaller 6.22 with newer PySide6 puts the Qt runtime DLLs at the
+    # internal root; plugins remain under PySide6. Older packages put both
+    # libraries under PySide6. Accept the complete pair, not mixed locations.
+    missing = REQUIRED_FILES - seen
+    relocated = {"_internal/pyside6/qt6core.dll", "_internal/pyside6/qt6multimedia.dll"}
+    if {"_internal/qt6core.dll", "_internal/qt6multimedia.dll"} <= seen:
+        missing -= relocated
+    return missing
+
+
 def validate_release_archive(path: str | Path, *, public=False, verify_media=False) -> int:
     """Return the entry count or raise ValueError without showing file data."""
     archive_path = Path(path)
@@ -194,12 +205,12 @@ def validate_release_archive(path: str | Path, *, public=False, verify_media=Fal
                         and parts[0][6:-5].isdigit() and parts[0].endswith('.json'))
                 ):
                     violations.append(name)
-            if (public or verify_media) and not violations and not (REQUIRED_FILES - seen):
+            if (public or verify_media) and not violations and not missing_required_files(seen):
                 mismatches = verify_archive_media(archive)
     except BadZipFile as error:
         raise ValueError("发布包不是有效的 ZIP 文件或媒体条目损坏") from error
 
-    missing = sorted(REQUIRED_FILES - seen)
+    missing = sorted(missing_required_files(seen))
     if missing or violations:
         details = []
         if missing:
@@ -218,6 +229,9 @@ def validate_release_archive(path: str | Path, *, public=False, verify_media=Fal
         cli = [name for name in mismatches if name.startswith("runtime/ffmpeg/")]
         if cli:
             blockers.append("独立 FFmpeg 固定文件字节校验失败：" + "、".join(cli))
+        other = [name for name in mismatches if name not in set(pyav + opencv + cli)]
+        if other:
+            blockers.append("Qt/media isolation or other pinned bytes verification failed: " + ", ".join(other))
     if blockers:
         if public:
             raise ValueError("此包仅供本机测试，禁止发布：\n- " + "\n- ".join(blockers))

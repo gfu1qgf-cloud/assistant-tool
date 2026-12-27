@@ -105,6 +105,22 @@ class ReleaseArtifactTests(unittest.TestCase):
             with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "av"):
                 validate_release_archive(archive)
 
+    def test_modern_qt_root_layout_is_accepted_only_as_a_complete_pair(self):
+        moved = tuple(name.replace("_internal/PySide6/Qt6", "_internal/Qt6")
+                      if name in ("_internal/PySide6/Qt6Core.dll", "_internal/PySide6/Qt6Multimedia.dll") else name
+                      for name in REQUIRED)
+        validate_release_archive(self.make_archive(moved))
+        mixed = tuple(name.replace("_internal/Qt6Multimedia.dll", "_internal/PySide6/Qt6Multimedia.dll") for name in moved)
+        with self.assertRaises(ValueError):
+            validate_release_archive(self.make_archive(mixed))
+
+    def test_media_guard_rejects_uncategorized_isolation_and_qt_hash_failures(self):
+        from unittest.mock import patch
+        for entry in ("GPL CLI dependency outside runtime/ffmpeg: _internal/libx264.dll", "swscale-10.dll", "licenses/qt-ffmpeg/LICENSE.md"):
+            with self.subTest(entry=entry), patch.dict(validate_release_archive.__globals__, verify_archive_media=lambda _:[entry]):
+                with self.assertRaisesRegex(ValueError, "Qt/media isolation"):
+                    validate_release_archive(self.make_archive(REQUIRED), verify_media=True)
+
     def test_media_guard_rejects_replaced_binary_even_when_names_are_present(self):
         archive = self.make_archive(REQUIRED)
         with self.assertRaisesRegex(ValueError, "PyAV 固定媒体文件字节校验失败"):
