@@ -49,6 +49,7 @@
 
 # Standard FFmpeg runtime is downloaded and checksum-verified at build time.
 /runtime/ffmpeg/
+/runtime/qt-ffmpeg/
 /runtime/av-source-eval/
 /CookingAssistant/
 /AIModelClient/

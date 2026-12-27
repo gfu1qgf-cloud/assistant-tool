@@ -148,6 +148,19 @@ if os.environ.get("ASSISTANTTOOL_VERIFIED_MEDIA") == "1":
     _errors = _media["directory_mismatches"](project_root, _expected_cli)
     if _errors:
         raise SystemExit("Verified FFmpeg candidate bytes do not match: " + ", ".join(_errors))
+    _prepare = run_path(str(project_root / "packaging/prepare_verified_media.py"))
+    _qt_archive = os.environ.get("ASSISTANTTOOL_QT_MEDIA_CANDIDATE_ZIP")
+    if not _qt_archive:
+        raise SystemExit("Verified Qt LGPL media ZIP is required")
+    _qt_media = _prepare["stage_qt_media"](_qt_archive, project_root / "runtime/qt-ffmpeg")
+    # Ensure the dependency scanner resolves Qt against LGPL, not the GPL CLI.
+    os.environ["PATH"] = str(_qt_media) + os.pathsep + os.environ.get("PATH", "")
+    for _name in _prepare["PINNED"]["qt_media"]["files"]:
+        _source = _qt_media / _name
+        if _name.lower().endswith(".dll"):
+            binaries.append((str(_source), "."))
+        else:
+            datas.append((str(_source), Path(_name).parent.as_posix()))
     for _relative in _expected_cli:
         _file = Path(_relative)
         datas.append((str(project_root / _file), str(_file.parent).replace(chr(92), "/")))
@@ -226,6 +239,9 @@ a = Analysis(
 # use. Keep Qt Multimedia, Quick/Quick Controls, and WebEngine intact.
 prune_qt = run_path(str(project_root / "packaging/prune_qt.py"))["prune_qt"]
 a.binaries, a.datas = prune_qt(a.binaries, a.datas)
+if os.environ.get("ASSISTANTTOOL_VERIFIED_MEDIA") == "1":
+    a.binaries = _prepare["isolate_cli_toc"](a.binaries, ffmpeg_runtime, _qt_media, binary_entries=True)
+    a.datas = _prepare["isolate_cli_toc"](a.datas, ffmpeg_runtime, _qt_media)
 
 pyz = PYZ(a.pure)
 

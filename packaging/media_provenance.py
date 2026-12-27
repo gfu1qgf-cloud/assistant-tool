@@ -41,7 +41,8 @@ if os.environ.get("ASSISTANTTOOL_VERIFIED_MEDIA") == "1":
         return {name: (item["size"], item["sha256"])
                 for name, item in _manifest[group]["files"].items()}
     FFMPEG_FILES, CLI_FILES, OPENCV_FILES = (_pins(group) for group in ("pyav", "cli", "opencv"))
-RELEASE_MEDIA_FILES = {**FFMPEG_FILES, **OPENCV_FILES, **CLI_FILES}
+QT_MEDIA_FILES = _pins("qt_media") if os.environ.get("ASSISTANTTOOL_VERIFIED_MEDIA") == "1" else {}
+RELEASE_MEDIA_FILES = {**FFMPEG_FILES, **OPENCV_FILES, **CLI_FILES, **QT_MEDIA_FILES}
 
 def directory_mismatches(root, expected=None):
     expected = FFMPEG_FILES if expected is None else expected
@@ -61,6 +62,7 @@ def directory_mismatches(root, expected=None):
     return mismatches
 
 def archive_mismatches(archive, expected=None):
+    verify_isolation = expected is None and bool(QT_MEDIA_FILES)
     expected = RELEASE_MEDIA_FILES if expected is None else expected
     index={info.filename.replace(chr(92),"/").casefold(): info for info in archive.infolist() if not info.is_dir()}
     duplicate_names=set()
@@ -78,4 +80,14 @@ def archive_mismatches(archive, expected=None):
         with archive.open(info) as reader:
             if hashlib.file_digest(reader,"sha256").hexdigest()!=digest:
                 mismatches.append(name)
+    if verify_isolation:
+        # GPL CLI DLL bytes may not leak into any in-process dependency location.
+        cli_dlls={digest for name,(size,digest) in CLI_FILES.items() if name.lower().endswith(".dll")}
+        cli_sizes={size for name,(size,digest) in CLI_FILES.items() if name.lower().endswith(".dll")}
+        for key,info in index.items():
+            if key.startswith("_internal/runtime/ffmpeg/") or not key.endswith(".dll") or info.file_size not in cli_sizes:
+                continue
+            with archive.open(info) as reader:
+                if hashlib.file_digest(reader,"sha256").hexdigest() in cli_dlls:
+                    mismatches.append("GPL CLI dependency outside runtime/ffmpeg: " + key)
     return mismatches

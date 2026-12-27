@@ -111,3 +111,44 @@ def build_candidate_wheel(av_archive, ff_archive, output):
             digest=urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
             records.append(f"{name},sha256={digest},{len(data)}\n")
         wheel.writestr(dist+"/RECORD","".join(records)+f"{dist}/RECORD,,\n")
+
+
+def stage_qt_media(archive_path, output):
+    """Materialize only the pinned Qt LGPL runtime and its notices."""
+    output=Path(output).resolve()
+    if output.name != "qt-ffmpeg" or output.parent.name != "runtime":
+        raise ValueError("Expected isolated runtime/qt-ffmpeg")
+    output.parent.mkdir(parents=True,exist_ok=True)
+    files=PINNED["qt_media"]["files"]
+    with open_verified("qt_media",archive_path) as archive:
+        if output.exists():
+            if set(x.relative_to(output).as_posix() for x in output.rglob("*") if x.is_file())==set(files) and all(sha256(output/n)==v["sha256"] for n,v in files.items()):
+                return output
+            raise ValueError("Existing Qt media staging does not match pinned files")
+        with tempfile.TemporaryDirectory(prefix="qt-media-",dir=output.parent) as temp:
+            stage=Path(temp)/"qt-ffmpeg";stage.mkdir()
+            for name,item in files.items():
+                target=stage/name;target.parent.mkdir(parents=True,exist_ok=True)
+                target.write_bytes(verified_member(archive,item["archive_member"],item))
+            os.replace(stage,output)
+    return output
+
+
+def isolate_cli_toc(entries, cli_directory, qt_media_directory, *, binary_entries=False):
+    """Keep separate-process GPL CLI assets out of in-process root DLLs."""
+    cli=Path(cli_directory).resolve(); qt=Path(qt_media_directory).resolve()
+    pinned=PINNED["qt_media"]["files"]
+    wanted={n.casefold():n for n in pinned if n.lower().endswith(".dll")}
+    result=[]
+    for dest,src,kind in entries:
+        norm=str(dest).replace(chr(92),"/").casefold(); source=Path(src).resolve()
+        # Only the explicit independent CLI subdirectory may contain CLI inputs.
+        if source.is_relative_to(cli) and not norm.startswith("runtime/ffmpeg/"):
+            continue
+        # Prefer only pinned LGPL files for Qt Multimedia root dependencies.
+        if norm in wanted:
+            continue
+        result.append((dest,src,kind))
+    if binary_entries:
+        result.extend((n,str(qt/n),"BINARY") for n in wanted.values())
+    return result

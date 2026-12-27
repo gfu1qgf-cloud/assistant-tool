@@ -1166,5 +1166,61 @@
       }
     }
   },
+  "qt_media": {
+    "archive_name": "QtMultimedia-FFmpeg-9.1-LGPL-QA.zip",
+    "archive_sha256": "7253802d7e94b668dd70f69fc8d0eda1a7ae544251b82e9b9583ef40975a7166",
+    "files": {
+      "avcodec-63.dll": {
+        "archive_member": "bin/avcodec-63.dll",
+        "sha256": "689368f8c45ce4fa7c9c971c0e356f696d70e2e01640e0a1c0a919d625539e26",
+        "size": 16457728
+      },
+      "avformat-63.dll": {
+        "archive_member": "bin/avformat-63.dll",
+        "sha256": "c8208969f869185ed9b2a49909bae168ebfe7a459e1e7fcb893da541cdd62a42",
+        "size": 2692608
+      },
+      "avutil-61.dll": {
+        "archive_member": "bin/avutil-61.dll",
+        "sha256": "99272e6b9ad60b195b9fc23770ff4ddca3224f454cea35b2d8a3546635b5afc4",
+        "size": 906752
+      },
+      "licenses/qt-ffmpeg/COPYING.GPLv2": {
+        "archive_member": "licenses/COPYING.GPLv2",
+        "sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+        "size": 18092
+      },
+      "licenses/qt-ffmpeg/COPYING.GPLv3": {
+        "archive_member": "licenses/COPYING.GPLv3",
+        "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+        "size": 35147
+      },
+      "licenses/qt-ffmpeg/COPYING.LGPLv2.1": {
+        "archive_member": "licenses/COPYING.LGPLv2.1",
+        "sha256": "246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30",
+        "size": 26517
+      },
+      "licenses/qt-ffmpeg/COPYING.LGPLv3": {
+        "archive_member": "licenses/COPYING.LGPLv3",
+        "sha256": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768",
+        "size": 7651
+      },
+      "licenses/qt-ffmpeg/LICENSE.md": {
+        "archive_member": "licenses/LICENSE.md",
+        "sha256": "e6dc72d5665a1ebd6dcc841de59278dad4ca77ecc47b03f1064a55c3e9ea8bb8",
+        "size": 4352
+      },
+      "swresample-7.dll": {
+        "archive_member": "bin/swresample-7.dll",
+        "sha256": "93201ae66d9860a659bc2cbab51cc439ce98041e9e7ebfd540098fb6c80bbefc",
+        "size": 148992
+      },
+      "swscale-10.dll": {
+        "archive_member": "bin/swscale-10.dll",
+        "sha256": "4b1fd8b8d6eaec018091094f054caa174062d6cf0bb81025d7133033cc3753a8",
+        "size": 1837568
+      }
+    }
+  },
   "schema": 1
 }
