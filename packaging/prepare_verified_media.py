@@ -152,3 +152,21 @@ def isolate_cli_toc(entries, cli_directory, qt_media_directory, *, binary_entrie
     if binary_entries:
         result.extend((n,str(qt/n),"BINARY") for n in wanted.values())
     return result
+
+
+def python_runtime_entries(base_prefix):
+    """Use the pinned official CPython runtime, never same-named CLI DLLs."""
+    base=Path(base_prefix).resolve()
+    binaries=[]; datas=[]
+    for name,item in PINNED["python_runtime"]["files"].items():
+        path=base/item["source"]
+        if not path.is_file() or path.stat().st_size!=item["size"] or sha256(path)!=item["sha256"]:
+            raise ValueError("Pinned Python runtime missing or changed: " + name)
+        is_binary=name.endswith(".dll")
+        (binaries if is_binary else datas).append((name,str(path),"BINARY" if is_binary else "DATA"))
+    return binaries,datas
+
+
+def replace_python_runtime_toc(entries, wanted):
+    names={x[0].casefold() for x in wanted}
+    return [x for x in entries if str(x[0]).replace(chr(92),"/").casefold() not in names] + list(wanted)

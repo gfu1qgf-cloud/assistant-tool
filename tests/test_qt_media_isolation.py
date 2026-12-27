@@ -44,3 +44,17 @@ class QtMediaIsolationTests(unittest.TestCase):
                 z.writestr('_internal/runtime/ffmpeg/libgpl.dll',data); z.writestr('_internal/new-name.dll',data)
             with ZipFile(p) as z:
                 self.assertEqual(f(z),['GPL CLI dependency outside runtime/ffmpeg: _internal/new-name.dll'])
+
+    def test_python_runtime_is_verified_and_replaces_cli_name_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td); (root/'DLLs').mkdir(); dll=root/'DLLs/libffi-8.dll'; dll.write_bytes(b'python-owned'); lic=root/'LICENSE.txt'; lic.write_bytes(b'notice')
+            def item(path):
+                data=path.read_bytes();return {'size':len(data),'sha256':hashlib.sha256(data).hexdigest(),'source':path.relative_to(root).as_posix()}
+            pins={'python_runtime':{'files':{'libffi-8.dll':item(dll),'licenses/python-runtime/LICENSE.txt':item(lic)}}}
+            with patch.dict(API['python_runtime_entries'].__globals__,PINNED=pins):
+                binaries,datas=API['python_runtime_entries'](root)
+                prior=[('libffi-8.dll','runtime/ffmpeg/libffi-8.dll','BINARY'),('runtime/ffmpeg/libffi-8.dll','runtime/ffmpeg/libffi-8.dll','DATA')]
+                self.assertEqual(API['replace_python_runtime_toc'](prior,binaries),[prior[1],binaries[0]])
+                self.assertEqual(datas[0][0],'licenses/python-runtime/LICENSE.txt')
+                dll.write_bytes(b'tamper')
+                with self.assertRaises(ValueError):API['python_runtime_entries'](root)

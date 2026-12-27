@@ -1166,6 +1166,26 @@
       }
     }
   },
+  "python_runtime": {
+    "files": {
+      "libffi-8.dll": {
+        "sha256": "eff52743773eb550fcc6ce3efc37c85724502233b6b002a35496d828bd7b280a",
+        "size": 39696,
+        "source": "DLLs/libffi-8.dll"
+      },
+      "licenses/python-runtime/LICENSE.txt": {
+        "sha256": "935cf13e19f8c31b497d20b05d73623431a226b230c3599bc30fa3348979bc68",
+        "size": 35407,
+        "source": "LICENSE.txt"
+      },
+      "zlib1.dll": {
+        "sha256": "f07195206534ebb1fe75093d4ec6c54a7a9227281b0c09d2113465b71da9e900",
+        "size": 102912,
+        "source": "DLLs/zlib1.dll"
+      }
+    },
+    "version": "3.14.10"
+  },
   "qt_media": {
     "archive_name": "QtMultimedia-FFmpeg-9.1-LGPL-QA.zip",
     "archive_sha256": "7253802d7e94b668dd70f69fc8d0eda1a7ae544251b82e9b9583ef40975a7166",

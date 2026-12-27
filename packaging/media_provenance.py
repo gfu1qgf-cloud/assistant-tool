@@ -42,7 +42,8 @@ if os.environ.get("ASSISTANTTOOL_VERIFIED_MEDIA") == "1":
                 for name, item in _manifest[group]["files"].items()}
     FFMPEG_FILES, CLI_FILES, OPENCV_FILES = (_pins(group) for group in ("pyav", "cli", "opencv"))
 QT_MEDIA_FILES = _pins("qt_media") if os.environ.get("ASSISTANTTOOL_VERIFIED_MEDIA") == "1" else {}
-RELEASE_MEDIA_FILES = {**FFMPEG_FILES, **OPENCV_FILES, **CLI_FILES, **QT_MEDIA_FILES}
+PYTHON_RUNTIME_FILES = _pins("python_runtime") if QT_MEDIA_FILES else {}
+RELEASE_MEDIA_FILES = {**FFMPEG_FILES, **OPENCV_FILES, **CLI_FILES, **QT_MEDIA_FILES, **PYTHON_RUNTIME_FILES}
 
 def directory_mismatches(root, expected=None):
     expected = FFMPEG_FILES if expected is None else expected

@@ -242,6 +242,11 @@ a.binaries, a.datas = prune_qt(a.binaries, a.datas)
 if os.environ.get("ASSISTANTTOOL_VERIFIED_MEDIA") == "1":
     a.binaries = _prepare["isolate_cli_toc"](a.binaries, ffmpeg_runtime, _qt_media, binary_entries=True)
     a.datas = _prepare["isolate_cli_toc"](a.datas, ffmpeg_runtime, _qt_media)
+    # Once CLI-origin duplicates are removed, put back only CPython's own
+    # version-pinned libffi and zlib for _ctypes.pyd and Tcl respectively.
+    _python_bins, _python_data = _prepare["python_runtime_entries"](sys.base_prefix)
+    a.binaries = _prepare["replace_python_runtime_toc"](a.binaries, _python_bins)
+    a.datas = _prepare["replace_python_runtime_toc"](a.datas, _python_data)
 
 pyz = PYZ(a.pure)
 
