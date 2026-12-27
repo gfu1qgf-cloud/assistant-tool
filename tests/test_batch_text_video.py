@@ -57,6 +57,24 @@ class BatchTextVideoTests(unittest.TestCase):
             self.assertEqual(filter_file_option("old-test"), "-filter_complex_script")
         filter_file_option.cache_clear()
 
+    def test_ffmpeg_autobuild_and_output_only_thread_queue(self):
+        from model.MediaEncoding import _ffmpeg_full_help, input_thread_queue_args
+        filter_file_option.cache_clear()
+        _ffmpeg_full_help.cache_clear()
+        try:
+            for version in (b"ffmpeg version n9.1-7-gb19b76de55", b"ffmpeg version N-12345-gabcdef\nlibavcodec 63. 2. 1"):
+                with patch("model.MediaEncoding.subprocess.run", return_value=Mock(stdout=version,stderr=b"")):
+                    self.assertEqual(filter_file_option(version.decode()), "-/filter_complex")
+            with patch("model.MediaEncoding.subprocess.run",return_value=Mock(returncode=0,
+                    stdout=b"-thread_queue_size set the maximum number of queued packets from the demuxer",stderr=b"")):
+                self.assertEqual(input_thread_queue_args("old_queue"), ["-thread_queue_size","2"])
+            with patch("model.MediaEncoding.subprocess.run",return_value=Mock(returncode=0,
+                    stdout=b"-thread_queue_size set the maximum number of queued packets per stream on the muxer",stderr=b"")):
+                self.assertEqual(input_thread_queue_args("new_queue"), [])
+        finally:
+            filter_file_option.cache_clear()
+            _ffmpeg_full_help.cache_clear()
+
     def test_short_text_uses_maximum_sizes_and_long_text_adapts_within_bounds(self):
         settings = copy.deepcopy(DEFAULTS)
         image, short = render_overlay("Modlitba", "Pokoj a nádej.", 1080, 1920, settings)

@@ -91,8 +91,9 @@ class StreamInput(str):
         # path here; expand this trusted spec immediately before Popen.
         return ['-i', self]
 
-    def options(self):
-        return ['-thread_queue_size', '2', '-f', 'rawvideo', '-pixel_format', 'rgba', '-video_size', f'{self.width}x{self.height}',
+    def options(self, queue=None):
+        if queue is None: queue = ['-thread_queue_size', '2']
+        return [*queue, '-f', 'rawvideo', '-pixel_format', 'rgba', '-video_size', f'{self.width}x{self.height}',
                 '-framerate', str(self.fps)]
 
 
@@ -228,12 +229,14 @@ class Inputs:
                 elif isinstance(value, AudioInput):
                     if not expanded or expanded.pop() != "-i": raise ValueError("素材音频输入参数无效。")
                     feed = AudioFeed(value); self.feeds.append(feed)
-                    expanded += value.options() + ["-i", feed.pipe.name]
+                    from model.MediaEncoding import input_thread_queue_args
+                    expanded += value.options(input_thread_queue_args(expanded[0])) + ["-i", feed.pipe.name]
                     feed.start()
                 elif isinstance(value, StreamInput):
                     if not expanded or expanded.pop() != '-i': raise ValueError('内存抠像输入参数无效。')
                     feed = Feed(value); self.feeds.append(feed)
-                    expanded += value.options() + ['-i', feed.pipe.name]
+                    from model.MediaEncoding import input_thread_queue_args
+                    expanded += value.options(input_thread_queue_args(expanded[0])) + ['-i', feed.pipe.name]
                     feed.start()
                 else: expanded.append(value)
             self.args = expanded

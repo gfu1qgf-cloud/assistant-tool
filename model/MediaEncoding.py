@@ -31,8 +31,38 @@ def filter_file_option(ffmpeg):
     result = subprocess.run([ffmpeg, "-version"], capture_output=True, timeout=15,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     text = (result.stdout + result.stderr).decode("utf-8", "replace")
-    version = re.search(r"ffmpeg version (\d+)", text)
-    return "-/filter_complex" if version and int(version.group(1)) >= 7 else "-filter_complex_script"
+    # Official Windows autobuilds report n9.1-... instead of 9.1;
+    # master snapshots report N-... plus their libavcodec version.
+    version = re.search(r"ffmpeg version n?(\d+)\.", text, re.IGNORECASE)
+    if version:
+        return "-/filter_complex" if int(version.group(1)) >= 7 else "-filter_complex_script"
+    codec = re.search(r"(?m)^\s*libavcodec\s+(\d+)\s*\.", text)
+    if codec:
+        return "-/filter_complex" if int(codec.group(1)) >= 61 else "-filter_complex_script"
+    help_text = _ffmpeg_full_help(ffmpeg)
+    return "-filter_complex_script" if re.search(r"(?m)^\s*-filter_complex_script\b", help_text) else "-/filter_complex"
+
+
+@lru_cache(maxsize=8)
+def _ffmpeg_full_help(ffmpeg):
+    result = subprocess.run([ffmpeg, "-hide_banner", "-h", "full"], capture_output=True, timeout=15,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if result.returncode:
+        raise RuntimeError("无法读取 FFmpeg 选项清单，请检查所选编码器。")
+    return (result.stdout + result.stderr).decode("utf-8", "replace")
+
+
+def input_thread_queue_args(ffmpeg):
+    """The newer scheduler exposes thread_queue_size for muxers only.
+
+    Keep the original 2-packet cap for versions that support the input form.
+    Never move the old input option to an output: that would change muxing,
+    not the bounded producer pipe.
+    """
+    lines = re.findall(r"(?im)^\s*-thread_queue_size\b[^\r\n]*", _ffmpeg_full_help(ffmpeg))
+    if any(re.search(r"\bdemuxer\b|\binput\b", line, re.IGNORECASE) for line in lines):
+        return ["-thread_queue_size", "2"]
+    return []
 
 
 def normalize_export_settings(settings):

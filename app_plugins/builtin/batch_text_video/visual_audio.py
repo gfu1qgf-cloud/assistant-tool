@@ -19,8 +19,9 @@ class AudioInput(str):
     def __deepcopy__(self, memo):
         return self
 
-    def options(self):
-        return ['-thread_queue_size', '2', '-f', 'f32le', '-ar', str(RATE), '-ac', str(CHANNELS)]
+    def options(self, queue=None):
+        if queue is None: queue = ['-thread_queue_size', '2']
+        return [*queue, '-f', 'f32le', '-ar', str(RATE), '-ac', str(CHANNELS)]
 
 
 from .matting_live import Feed
