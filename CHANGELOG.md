@@ -8,6 +8,7 @@
 - 表格规则、快捷工作台、智能剪辑、Packet 视频和素材管理器同步本轮改动。
 - Windows 包只裁掉未使用的 Qt 图表、图形、3D、QML 调试和虚拟键盘组件；保留播放器、Qt WebEngine 与 LEX。未恢复已移除的 Flow 批量提交及其 Chrome 扩展。
 - Windows 包不再附带独立 FFmpeg 命令行工具。程序可直接启动；需要命令行 FFmpeg 的转换或导出功能，请按 README 安装，原有自定义路径仍可使用。
+- Windows 运行库更新为 Qt / PySide6 6.12.1、Qt WebEngine 6.140.0；版权声明、可替换库说明及相应源码入口与本版一起提供。
 
 <!-- end-release-notes -->
 

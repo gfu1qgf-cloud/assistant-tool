@@ -24,7 +24,7 @@ class SourceEnvironmentTests(unittest.TestCase):
     def test_release_ci_only_verifies_the_pinned_candidate(self):
         workflow=(API["ROOT"]/".github/workflows/release.yml").read_text(encoding="utf8")
         self.assertIn('ASSISTANTTOOL_VERIFIED_MEDIA: "1"',workflow)
-        self.assertLess(workflow.index("--preflight --external-cli"),workflow.index("curl.exe"))
+        self.assertLess(workflow.index("$evidence.source_assets"),workflow.index("curl.exe"))
         self.assertIn("packaging/verify_reviewed_release.py",workflow)
         for command in ("pip install","pyinstaller","fetch_ffmpeg.py","Compress-Archive"):
             self.assertNotIn(command,workflow)

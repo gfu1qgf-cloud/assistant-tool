@@ -1,7 +1,6 @@
 """Verify an existing release ZIP against a reviewed build; never build or publish."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -10,33 +9,22 @@ import sys
 from zipfile import BadZipFile, ZipFile
 
 from check_release_artifact import validate_release_archive
+from release_evidence import FINAL_NOTICES, MANIFEST, QA_NOTICES, file_sha256, payload_sha256
 from release_notes import extract_release_notes
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = ROOT / "packaging/reviewed-release.json"
-QA_NOTICES = "ThirdPartyQt/Qt-6.12.1-WebEngine-6.140.0-Notices-QA.zip"
-FINAL_NOTICES = "ThirdPartyQt/Qt-6.12.1-WebEngine-6.140.0-Notices.zip"
-# Only the explicitly named distribution documents can change after runtime QA.
-PACKAGE_DOCUMENTS = frozenset({
-    "README.md", "CHANGELOG.md", "NOTICE.md", "PACKAGING_QA.json",
-    "ThirdPartyQt/README.md",
-    QA_NOTICES, FINAL_NOTICES,
-})
 RELEASE_ONLY_PATHS = frozenset({
     ".github/workflows/release.yml", ".github/workflows/codeql.yml",
     "CHANGELOG.md", "NOTICE.md", "README.md",
     "packaging/reviewed-release.json", "packaging/verify_reviewed_release.py",
     "packaging/check_release_artifact.py",
+    "packaging/release_evidence.py", "packaging/stage_reviewed_release.py",
     "tests/test_app_icon.py", "tests/test_qt_release_notices.py",
     "tests/test_release_notes.py", "tests/test_security_hardening.py",
     "tests/test_source_environment.py", "tests/test_verify_reviewed_release.py",
+    "tests/test_release_artifact.py",
 })
-
-
-def sha256(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def git(root, *args):
@@ -64,25 +52,8 @@ def check_source(root, source, ref):
         raise ValueError("The tested application/build tree changed: " + ", ".join(unexpected[:8]))
 
 
-def payload_sha256(archive):
-    """Hash names, sizes and uncompressed bytes, independently of ZIP metadata."""
-    files = [info for info in archive.infolist() if not info.is_dir()]
-    names = {info.filename.casefold() for info in files}
-    if len(names) != len(files):
-        raise ValueError("ZIP contains duplicate file names.")
-    manifest = hashlib.sha256(b"AssistantTool reviewed payload v1\n")
-    for info in sorted(files, key=lambda item: item.filename):
-        if info.filename in PACKAGE_DOCUMENTS:
-            continue
-        with archive.open(info) as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        row = [info.filename, info.file_size, digest]
-        manifest.update(json.dumps(row, ensure_ascii=True, separators=(",", ":")).encode("ascii") + b"\n")
-    return manifest.hexdigest()
-
-
 def check_archive(path, expected_sha, evidence, *, qa=False):
-    if not re.fullmatch(r"[a-f0-9]{64}", expected_sha) or sha256(path) != expected_sha:
+    if not re.fullmatch(r"[a-f0-9]{64}", expected_sha) or file_sha256(path) != expected_sha:
         raise ValueError("ZIP SHA-256 does not match the exact approved archive.")
     with ZipFile(path) as archive:
         metadata = json.loads(archive.read("BUILD_INFO.json"))
@@ -105,7 +76,7 @@ def check_archive(path, expected_sha, evidence, *, qa=False):
             if extract_release_notes(notes, version) != extract_release_notes(checked_out, version):
                 raise ValueError("ZIP release notes differ from the checked-out version notes.")
         entries = validate_release_archive(path, public=not qa, verify_media=True)
-        if payload_sha256(archive) != evidence["payload_sha256"]:
+        if qa and payload_sha256(archive) != evidence["payload_sha256"]:
             raise ValueError("ZIP runtime files differ from the reviewed candidate.")
     return entries
 

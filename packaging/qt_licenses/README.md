@@ -1,53 +1,46 @@
-# Qt runtime notices (Windows x64, Qt for Python 6.11.2)
+# v3.5.4 · Third-party media notices and corresponding source
 
-AssistantTool uses shared libraries from Qt 6.11.2 and the PySide6/Shiboken6
-6.11.2 community wheels published by The Qt Company Ltd. and contributors.
-The original AssistantTool source has a separate notice at the root of this
-package. It does not change the terms for these third-party libraries or
-prevent replacing or modifying them, or reverse engineering to debug those
-modifications where the applicable license allows it.
+The Windows x64 package includes Qt / PySide6 / Shiboken 6.12.1, Qt WebEngine
+6.140.0 (PySide6-WebEngine 6.12.1.140), OpenCV contrib 4.14.0.94, and PyAV
+17.1.0. Qt Multimedia uses dynamic LGPL FFmpeg 9.1. PyAV uses separate dynamic
+LGPL FFmpeg 8.1.4. The OpenCV video backend includes FFmpeg 7.1 and is a
+different build. Independent FFmpeg command-line tools are **not distributed**.
 
-The LGPL-covered Qt libraries and bindings are distributed under LGPL v3
-for this package. Their license texts and the relevant GPL v3 terms are
-included here. Qt WebEngine also contains Chromium and other third-party
-software under their respective licenses; see the Qt WebEngine module's
-third-party attributions and the corresponding source for those notices.
-The base Chromium license copied here does not replace those notices.
+`Qt-6.12.1-WebEngine-6.140.0-Notices.zip` alongside this README in the
+distribution contains the applicable notices, original license texts, exact
+WebEngine/Chromium Windows SPDX records and build evidence. The historical
+standalone license files in this source directory are not the notice set used
+to assemble this release.
 
-## Corresponding upstream source
+## Corresponding sources
 
-| Distributed component | Exact upstream archive | SHA-256 |
-| --- | --- | --- |
-| Qt 6.11.2, including the Qt WebEngine source tree | [qt-everywhere-src-6.11.2.tar.xz](https://download.qt.io/archive/qt/6.11/6.11.2/single/qt-everywhere-src-6.11.2.tar.xz) | `6dcfbca271d76a6502741a2c0dc6fc98ef7dd0b7b4cfd0abcebb285a86a26f33` |
-| Qt for Python binding and Shiboken6 6.11.2 | [pyside-setup-everywhere-src-6.11.2.tar.xz](https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.11.2-src/pyside-setup-everywhere-src-6.11.2.tar.xz) | `cba47efbaad1bedd529725cbc14e21f156c7a19366f07b3edfbb076ffd7afdf8` |
-| Qt Multimedia FFmpeg 7.1.5 shared libraries | [ffmpeg-7.1.5.tar.xz](https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz) | `de668509caf9e35e3cd162473441fdb29538c6d96ed080292b3cf9e6fc5d558f` |
-| Qt Multimedia FFmpeg dependency zlib 1.3.1 | [zlib-1.3.1.tar.gz](https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz) | `9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23` |
+These archives provide the source code, applicable modifications and build
+materials for these components. They accompany the Windows binary in the
+[v3.5.4 release](https://github.com/gfu1qgf-cloud/assistant-tool/releases/tag/v3.5.4).
 
-Qt Media's FFmpeg DLLs report LGPL 2.1 or later, shared-library linkage
-and MSVC tooling. They are not the standalone command-line FFmpeg included
-elsewhere in the program or the OpenCV/PyAV FFmpeg builds.
-Qt's exact [Windows FFmpeg build script](https://github.com/qt/qt5/blob/713a36536903d172f9e6737584d428753c119496/coin/provisioning/common/windows/install-ffmpeg.ps1)
-and [zlib build script and build-time adjustments](https://github.com/qt/qt5/blob/713a36536903d172f9e6737584d428753c119496/coin/provisioning/common/windows/zlib.ps1)
-are in the official [Qt 6.11.2 provisioning tree](https://github.com/qt/qt5/tree/713a36536903d172f9e6737584d428753c119496/coin/provisioning).
-The FFmpeg script pins n7.1.5 and zlib's archive matches the digest in the
-Qt script. The version in older Qt Multimedia attribution metadata does
-not identify the specific Windows FFmpeg DLLs.
-See [Qt Multimedia attributions](https://doc.qt.io/qt-6.11/qtmultimedia-attributions.html),
-[Qt WebEngine attributions](https://doc.qt.io/qt-6.11/qtwebengine-attributions.html),
-[Qt licensing](https://doc.qt.io/qt-6.11/licensing.html) and the corresponding
-archive for the remaining module-specific license and copyright information.
+| Download | SHA-256 |
+| --- | --- |
+| [qt-everywhere-src-6.12.1.tar.xz](https://github.com/gfu1qgf-cloud/assistant-tool/releases/download/v3.5.4/qt-everywhere-src-6.12.1.tar.xz) | `cedb7a6dd4aec5d1c9d03df46028a523c9a274869528a6f3041667f47d14966f` |
+| [pyside-setup-everywhere-src-6.12.1.tar.xz](https://github.com/gfu1qgf-cloud/assistant-tool/releases/download/v3.5.4/pyside-setup-everywhere-src-6.12.1.tar.xz) | `0aa1cc6fccad1a3d326c01a793597d2c7cc9c81a9da2c2dd37e5d0bab04f2300` |
+| [qtwebengine-everywhere-src-6.140.0.tar.xz](https://github.com/gfu1qgf-cloud/assistant-tool/releases/download/v3.5.4/qtwebengine-everywhere-src-6.140.0.tar.xz) | `82352854a1d01dfe6abeefaf023554e4722c1d7df48ba3ce0078f6c0a9c7e1a3` |
+| [OpenCV-4.14.0.94-CORRESPONDING-SOURCE-REVIEW.zip](https://github.com/gfu1qgf-cloud/assistant-tool/releases/download/v3.5.4/OpenCV-4.14.0.94-CORRESPONDING-SOURCE-REVIEW.zip) | `ef02ea6b496987fd4982b377a8a946292c75db4f44360c85f6e09a4652123992` |
+| [PyAV-17.1.0-QtMultimedia-FFmpeg-LGPL-SOURCE-QA.zip](https://github.com/gfu1qgf-cloud/assistant-tool/releases/download/v3.5.4/PyAV-17.1.0-QtMultimedia-FFmpeg-LGPL-SOURCE-QA.zip) | `f7560b52e1c2d7c97889eb1ee9dc71b2cd9ace00a3a0aa35cfe2abfa995360ab` |
 
-## Replacing Qt DLLs
+## Replacing compatible libraries
 
-Quit AssistantTool and make a separate copy of the extracted program.
-Use only an ABI-compatible Windows x64 MSVC build of the same Qt version
-with the matching modules and resources. Replace the selected DLLs at the
-same relative paths under `_internal/PySide6/`. Qt platform and media plugins
-are under `_internal/PySide6/plugins/`. In particular, replace the five
-matching Qt Multimedia FFmpeg DLLs as a set rather than mixing library
-versions. Do not touch the PyAV/OpenCV/standalone FFmpeg files when replacing
-Qt Multimedia's FFmpeg. Keep the original extracted folder as a backup.
+The original application's terms do not restrict the library modification,
+replacement or reverse engineering for debugging those modifications allowed
+by applicable third-party licenses. No vendor signature is required by the
+application to run a compatible replacement.
 
-Qt modules relying on Qt private APIs may require a compatible set built from
-the same source and configuration. A different patch-version set is not a
-guaranteed replacement for the existing Python extensions.
+Close the program and keep a backup of the extracted package. Use an
+ABI-compatible Windows x64 build with matching dependent libraries and
+resources. Qt runtime DLLs are under `_internal`, and Qt platform and
+multimedia plugins are under `_internal/PySide6/plugins`. WebEngine requires
+matching helper programs and resources. Replace the targeted library at
+the same relative path; keep tightly coupled Qt modules and the Qt Multimedia
+FFmpeg DLLs in compatible sets. PyAV's FFmpeg DLLs are under
+`_internal/av/_assistant_ffmpeg`; the OpenCV video backend is under
+`_internal/cv2`. Do not mix these three builds or overwrite them with
+binaries from the optional CLI installer. Restore your backup if the
+replacement is incompatible.

@@ -1,7 +1,9 @@
 import hashlib
+import json
 import tempfile
 import unittest
 import stat
+from unittest.mock import patch
 from pathlib import Path
 from runpy import run_path
 from zipfile import ZipFile, ZipInfo
@@ -103,6 +105,66 @@ class ReleaseArtifactTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_release_archive(self.make_archive(names+[leaked]))
         self.assertEqual(len(release_guard["public_release_blockers"]({"external-ffmpeg.txt"})),3)
+
+    def test_exact_distribution_evidence_never_waives_general_public_checks(self):
+        names = [name for name in REQUIRED if not name.startswith("_internal/runtime/ffmpeg/")]
+        names += ["EXTERNAL-FFMPEG.txt"]
+        with patch.dict(validate_release_archive.__globals__, verify_archive_media=lambda *_a, **_k: [],
+                        require_reviewed_distribution=lambda _archive: None):
+            self.assertEqual(validate_release_archive(self.make_archive(names), public=True), len(names))
+            for extra in ("_internal/Qt6Graphs.dll", "LOCAL-TEST-ONLY.txt", "config2.json"):
+                with self.subTest(file=extra), self.assertRaises(ValueError):
+                    validate_release_archive(self.make_archive([*names, extra]), public=True)
+        with self.assertRaisesRegex(ValueError, "Unresolved public distribution holds"):
+            release_guard["check_public_preflight"](external_cli=True)
+
+    def test_reviewed_evidence_pins_exact_notices_identity_and_payload(self):
+        lib = run_path(str(Path(__file__).resolve().parents[1] / "packaging" / "release_evidence.py"))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / "sample.zip"
+            manifest_path = root / "manifest.json"
+            files = {
+                "AssistantTool.exe": b"runtime",
+                "BUILD_INFO.json": b'{"source_commit":"reviewed","version":"v1.0.0"}',
+                "EXTERNAL-FFMPEG.txt": b"external",
+                "ThirdPartyQt/README.md": b"https://example.invalid/source valid-digest",
+                lib["FINAL_NOTICES"]: b"notice",
+            }
+
+            def write_zip(items):
+                with ZipFile(path, "w") as archive:
+                    for name, data in items.items():
+                        archive.writestr(name, data)
+
+            write_zip(files)
+            with ZipFile(path) as archive:
+                evidence = {"build_commit": "reviewed", "version": "v1.0.0",
+                            "payload_sha256": lib["payload_sha256"](archive),
+                            "notices": {"bytes": 6, "sha256": hashlib.sha256(b"notice").hexdigest()},
+                            "source_assets": {"source": {"url": "https://example.invalid/source",
+                                                        "sha256": "valid-digest"}}}
+            manifest_path.write_text(json.dumps(evidence), encoding="utf-8")
+            check = lib["require_reviewed_distribution"]
+            with patch.dict(check.__globals__, MANIFEST=manifest_path):
+                with ZipFile(path) as archive:
+                    check(archive)
+                for name, data, reason in (
+                    (lib["FINAL_NOTICES"], None, "missing"),
+                    (lib["FINAL_NOTICES"], b"alter!", "SHA-256"),
+                    ("AssistantTool.exe", b"changed", "runtime"),
+                    ("BUILD_INFO.json", b'{"source_commit":"elsewhere","version":"v1.0.0"}', "source commit"),
+                    ("ThirdPartyQt/README.md", b"source removed", "link or digest"),
+                    ("PACKAGING_QA.json", b"{}", "Private QA"),
+                ):
+                    variant = dict(files)
+                    if data is None:
+                        del variant[name]
+                    else:
+                        variant[name] = data
+                    write_zip(variant)
+                    with self.subTest(file=name), ZipFile(path) as archive, self.assertRaisesRegex(ValueError, reason):
+                        check(archive)
 
     def test_clean_package_passes(self):
         archive = self.make_archive(REQUIRED)

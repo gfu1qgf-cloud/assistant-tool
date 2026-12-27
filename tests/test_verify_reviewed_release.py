@@ -41,7 +41,7 @@ class VerifyReviewedReleaseTests(unittest.TestCase):
                 archive.writestr(name, value)
 
     def check(self, **kwargs):
-        return verify.check_archive(self.path, verify.sha256(self.path), self.evidence, **kwargs)
+        return verify.check_archive(self.path, verify.file_sha256(self.path), self.evidence, **kwargs)
 
     def test_document_changes_are_allowed_but_changed_runtime_is_not(self):
         self.files["NOTICE.md"] = b"approved notices"

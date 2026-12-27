@@ -11,6 +11,7 @@ from zipfile import BadZipFile, ZipFile
 
 
 verify_archive_media = run_path(str(Path(__file__).with_name("media_provenance.py")))["archive_mismatches"]
+require_reviewed_distribution = run_path(str(Path(__file__).with_name("release_evidence.py")))["require_reviewed_distribution"]
 
 REQUIRED_FILES = {
     "assistanttool.exe",
@@ -102,8 +103,8 @@ PRIVATE_DIRECTORIES = {
     "人脸数据库",
 }
 
-# This migration branch is allowed to produce local test builds only.
-# Remove an item only after documenting reviewed, version-matched evidence.
+# These obligations remain blockers unless an actual ZIP proves exact reviewed
+# source/notice and runtime identity. Static preflight has no such evidence.
 CLI_DISTRIBUTION_HOLD = "独立 FFmpeg CLI 的完整对应源码（含外部编码库及构建材料）未齐。"
 PUBLIC_RELEASE_HOLDS = (
     "尚未确认 Qt/PySide6/Qt Multimedia 对应源码、许可文本和 DLL 替换验证。",
@@ -118,9 +119,10 @@ GPL_QT_DLL_PREFIXES = (
 )
 
 
-def public_release_blockers(normalized_entries):
+def public_release_blockers(normalized_entries, *, reviewed_distribution=False):
     blockers = [hold for hold in PUBLIC_RELEASE_HOLDS
-                if hold != CLI_DISTRIBUTION_HOLD or "external-ffmpeg.txt" not in normalized_entries]
+                if (hold == CLI_DISTRIBUTION_HOLD and "external-ffmpeg.txt" not in normalized_entries)
+                or (hold != CLI_DISTRIBUTION_HOLD and not reviewed_distribution)]
     if "local-test-only.txt" in normalized_entries:
         blockers.append("发行包含隔离测试入口。")
     if any(re.search(r"(?:^|/)av\.libs/(?:lib)?x26[45][^/]*\.dll$", entry) for entry in normalized_entries):
@@ -151,6 +153,8 @@ def validate_release_archive(path: str | Path, *, public=False, verify_media=Fal
     if not archive_path.is_file():
         raise ValueError(f"发布包不存在：{archive_path}")
     mismatches = []
+    evidence_error = None
+    reviewed_distribution = False
     try:
         with ZipFile(archive_path) as archive:
             entries = archive.infolist()
@@ -217,6 +221,13 @@ def validate_release_archive(path: str | Path, *, public=False, verify_media=Fal
             if (public or verify_media) and not violations and not missing_required_files(seen):
                 mismatches = (verify_archive_media(archive, external_cli=True) if external_cli
                               else verify_archive_media(archive))
+                if public and external_cli and not mismatches:
+                    try:
+                        require_reviewed_distribution(archive)
+                    except (KeyError, OSError, ValueError, TypeError, AttributeError) as error:
+                        evidence_error = str(error)
+                    else:
+                        reviewed_distribution = True
     except BadZipFile as error:
         raise ValueError("发布包不是有效的 ZIP 文件或媒体条目损坏") from error
 
@@ -228,7 +239,9 @@ def validate_release_archive(path: str | Path, *, public=False, verify_media=Fal
         if violations:
             details.append("发现私有数据、仅供源码的开发文档或不安全路径：" + "、".join(violations[:10]))
         raise ValueError("；".join(details))
-    blockers = public_release_blockers(seen) if public else []
+    blockers = public_release_blockers(seen, reviewed_distribution=reviewed_distribution) if public else []
+    if evidence_error:
+        blockers.append("发行证据未匹配：" + evidence_error)
     if mismatches:
         pyav = [name for name in mismatches if name.startswith("av")]
         opencv = [name for name in mismatches if name.startswith("cv2/")]

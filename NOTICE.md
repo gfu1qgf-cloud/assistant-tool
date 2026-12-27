@@ -10,8 +10,12 @@ Nothing in this notice limits the rights those licenses grant, including
 modification, replacement, and reverse engineering for debugging modifications
 to LGPL libraries to the extent the applicable license permits.
 
-The Windows distribution includes the Qt runtime notices and replacement
-instructions in `ThirdPartyQt/README.md`. In the source tree, see
-`packaging/qt_licenses/README.md`.
+For Windows v3.5.4, see `ThirdPartyQt/README.md` and its adjacent notices ZIP
+for the Qt / PySide6 / Shiboken, Qt WebEngine / Chromium, OpenCV and FFmpeg
+notices, corresponding source URLs and SHA-256 digests, and instructions
+for replacing compatible LGPL libraries. In the source tree, see
+`packaging/qt_licenses/README.md`. Matching source archives accompany the
+[v3.5.4 release](https://github.com/gfu1qgf-cloud/assistant-tool/releases/tag/v3.5.4).
+The independent FFmpeg command-line tools are not distributed.
 
 Local credentials, API keys, OAuth tokens, customer data, task records, runtime state, and private configuration are intentionally excluded from this repository and its release artifacts.

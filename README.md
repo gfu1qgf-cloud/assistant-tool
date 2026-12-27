@@ -87,27 +87,27 @@ py -3.14 -m venv .venv-py314
 
 ## 发布包
 
-正式发布由 GitHub Actions 在 Windows runner 上使用 PyInstaller 构建。Release 中的 ZIP 由 `github-actions[bot]` 上传，并带有 GitHub Artifact Attestation。
+Windows ZIP 使用 PyInstaller 构建。v3.5.4 发布的是经核验的同一份 Windows 产物；GitHub 的发布核验只验证待发布文件，不通过标签重新打包。
 
 下载后解压整个目录，运行 `AssistantTool.exe` 并完成首次使用向导。保留 `config.example.json` 作为初始化模板；不要只移动 EXE，旁边的 `_internal` 目录是运行所需依赖。
 
 视频风格化的 LUT 模式无需安装模型。要启用本地 AI 风格模式，从 [ONNX Model Zoo 的固定版本](https://huggingface.co/onnxmodelzoo/mosaic-9/tree/9a267ba8540fba8fb12bc78f3770e0fd9c923c56)获取 `mosaic-9.onnx`，放在程序目录下的 `PluginData/video_style/mosaic-9.onnx`（与 EXE 同级开始，不放进 `_internal`）。程序读取前会核对长度和 SHA-256；不上传素材，也不自动下载权重。
 
 视频预览使用 PySide6 自带的 Qt Multimedia，等比显示完整画面，不再嵌入 mpv／FFplay 外部窗口。
-发布包包含 Qt6 媒体模块与解码插件，完整性检查会验证这些文件，不再下载或打包 mpv。
-剪辑导出、字幕渲染和媒体探测继续使用随包提供的标准 FFmpeg 工具。
+v3.5.4 发布包包含 Qt / PySide6 / Shiboken 6.12.1、Qt WebEngine 6.140.0 和内置解码插件，不包含 mpv 或独立 FFmpeg 命令行工具。
+需要命令行 FFmpeg 的剪辑、导出、字幕渲染或媒体探测，请按本页「外部 FFmpeg」安装。
+许可证、对应源码和 DLL 替换说明见发布包的 `ThirdPartyQt/README.md`；对应源码与程序在[同一发行页](https://github.com/gfu1qgf-cloud/assistant-tool/releases/tag/v3.5.4)。
 
 验证发布包来源：
 
 ```powershell
-gh attestation verify AssistantTool-Windows.zip --repo gfu1qgf-cloud/assistant-tool
+Get-FileHash .\AssistantTool-Windows.zip -Algorithm SHA256
 ```
 
-如果从其他仓库下载，请将上面的仓库替换为实际下载来源。
-构建证明必须属于下载来源仓库，不能跨仓库复制证明。
+将结果与该 Release 公布的 SHA-256 对照。
 
 发布包根目录的 `BUILD_INFO.json` 记录版本标签、源码提交和实际依赖版本。
-核对其中的 `source_commit` 与 Release 标签指向的提交，可确认源码和安装包对应。
+其中 `source_commit` 是生成二进制的提交。正式标签可包含之后的许可、更新日志及发布校验改动；发布前会核对其应用及构建输入仍与生成二进制的提交一致。
 v2.0.0 使用通过隔离媒体读取及模型兼容测试的 OpenCV 4.14 / NumPy 2.2；
 不会改动系统 Python 或其他软件环境。原生第三方库不属于 pip 漏洞扫描的完整覆盖范围，
 不能据此宣称零漏洞；基础 Python 迁移仍单独安排。
@@ -116,9 +116,8 @@ v2.0.0 使用通过隔离媒体读取及模型兼容测试的 OpenCV 4.14 / NumP
 
 GitHub 在提交和 Pull Request 上运行 CodeQL（security-extended）；每周继续扫描。
 Dependabot 跟踪依赖与 Actions 更新，仓库启用密钥扫描与推送保护。
-创建新的 `v*` 标签会自动运行完整隔离测试、构建、发布包隐私检查、生成构建证明和发布。
-发布完成后再运行一次 CodeQL，确保扫描结果晚于新 Release 的发布时间。
-不手工上传发布附件，不公开本机配置、Token、日志或模型缓存。
+正式发布前显式核验草稿中的确切 ZIP、源码附件和源码提交；标签不会触发自动重建或发布。
+正式 Release 发布后运行 CodeQL。不公开本机配置、Token、日志或模型缓存。
 
 当前 PyTorch 2.10 配套版本仍有已记录的条件性公告。程序不直接使用公告涉及的
 `.pt2` 加载与 `torch.jit.script`；保留已验证版本，不自动跳过测试或升级不兼容依赖。
@@ -128,7 +127,7 @@ Dependabot 跟踪依赖与 Actions 更新，仓库启用密钥扫描与推送保
 
 在主界面点击“关于 → 更新日志”查看按发布版本整理的功能和修复，也可阅读发布包中的 [CHANGELOG.md](CHANGELOG.md)。仅为修复构建或测试而产生的版本会明确标记。
 
-每次发布前，必须在 `CHANGELOG.md` 为对应标签补充具体改动条目。发布工作流会验证该版本记录，用它作为 GitHub Release 正文，并把完整更新日志放进发布包；缺失或仍含占位文字时停止发布。尚未发布的本地改动不得补算到旧版本。
+每次发布前，必须在 `CHANGELOG.md` 为对应版本补充具体改动条目。发布核验会检查 ZIP 中的更新说明是否与源码一致；缺失或仍含占位文字时停止通过。尚未发布的本地改动不得补算到旧版本。
 
 ## 测试
 
@@ -142,4 +141,4 @@ Dependabot 跟踪依赖与 Actions 更新，仓库启用密钥扫描与推送保
 
 
 ### 外部 FFmpeg（Windows 发行版）
-发行包不附带独立 FFmpeg、FFprobe、FFplay。请从 [FFmpeg 官方下载入口](https://ffmpeg.org/download.html#build-windows) 选择 Windows builds，推荐 Gyan 的 9.1 release essentials ZIP 静态版。把解压后 `bin` 内三个 EXE 放进软件目录 `runtime/ffmpeg`（也支持 `runtime/ffmpeg/bin`），或使用系统 PATH。软件不会代下载或更新；Qt/PyAV/OpenCV 的媒体 DLL 不应替换。
+发行包不附带独立 FFmpeg、FFprobe、FFplay。请从 [FFmpeg 官方下载入口](https://ffmpeg.org/download.html#build-windows) 选择 Windows builds，推荐经过本版兼容性验证的 FFmpeg 9.1 系列静态构建。把解压后 `bin` 内三个 EXE 放进软件目录 `runtime/ffmpeg`（也支持 `runtime/ffmpeg/bin`），或使用系统 PATH。软件不会代下载或更新。不要用这些 EXE 或其配套 DLL 覆盖 `_internal` 下的内置媒体库；兼容库替换另见版权说明。

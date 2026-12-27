@@ -34,3 +34,5 @@ class QtReleaseNoticeTests(unittest.TestCase):
         self.assertNotIn('Compress-Archive', workflow)
         self.assertIn('Final Qt license documents are missing', verifier)
         self.assertIn('ThirdPartyQt/README.md', (ROOT / 'NOTICE.md').read_text(encoding='utf-8'))
+        self.assertIn('qtwebengine-everywhere-src-6.140.0.tar.xz',
+                      (NOTICES / 'README.md').read_text(encoding='utf-8'))

@@ -2,5 +2,36 @@
   "version": "v3.5.4",
   "build_commit": "6fb95288860fd685c38038f42913eaac501aa658",
   "qa_zip_sha256": "a677c414abec3078360703590a569c9fe0146dad95d1dc34430f7fb045d5de1e",
-  "payload_sha256": "5b816315cc6acc1c30d26b9a45189715832b50bf90ae640ed2da5ee2a009b68a"
+  "payload_sha256": "5b816315cc6acc1c30d26b9a45189715832b50bf90ae640ed2da5ee2a009b68a",
+  "notices": {
+    "bytes": 5559125,
+    "sha256": "03cf2ce93c3194c20201b9c9c0540144279511b5fe6bcfe535609fb3d2453694"
+  },
+  "source_assets": {
+    "qt-everywhere-src-6.12.1.tar.xz": {
+      "bytes": 444372928,
+      "sha256": "cedb7a6dd4aec5d1c9d03df46028a523c9a274869528a6f3041667f47d14966f",
+      "url": "https://github.com/gfu1qgf-cloud/assistant-tool/releases/download/v3.5.4/qt-everywhere-src-6.12.1.tar.xz"
+    },
+    "pyside-setup-everywhere-src-6.12.1.tar.xz": {
+      "bytes": 18260624,
+      "sha256": "0aa1cc6fccad1a3d326c01a793597d2c7cc9c81a9da2c2dd37e5d0bab04f2300",
+      "url": "https://github.com/gfu1qgf-cloud/assistant-tool/releases/download/v3.5.4/pyside-setup-everywhere-src-6.12.1.tar.xz"
+    },
+    "qtwebengine-everywhere-src-6.140.0.tar.xz": {
+      "bytes": 582133608,
+      "sha256": "82352854a1d01dfe6abeefaf023554e4722c1d7df48ba3ce0078f6c0a9c7e1a3",
+      "url": "https://github.com/gfu1qgf-cloud/assistant-tool/releases/download/v3.5.4/qtwebengine-everywhere-src-6.140.0.tar.xz"
+    },
+    "OpenCV-4.14.0.94-CORRESPONDING-SOURCE-REVIEW.zip": {
+      "bytes": 276199759,
+      "sha256": "ef02ea6b496987fd4982b377a8a946292c75db4f44360c85f6e09a4652123992",
+      "url": "https://github.com/gfu1qgf-cloud/assistant-tool/releases/download/v3.5.4/OpenCV-4.14.0.94-CORRESPONDING-SOURCE-REVIEW.zip"
+    },
+    "PyAV-17.1.0-QtMultimedia-FFmpeg-LGPL-SOURCE-QA.zip": {
+      "bytes": 30312172,
+      "sha256": "f7560b52e1c2d7c97889eb1ee9dc71b2cd9ace00a3a0aa35cfe2abfa995360ab",
+      "url": "https://github.com/gfu1qgf-cloud/assistant-tool/releases/download/v3.5.4/PyAV-17.1.0-QtMultimedia-FFmpeg-LGPL-SOURCE-QA.zip"
+    }
+  }
 }

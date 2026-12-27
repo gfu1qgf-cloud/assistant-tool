@@ -37,9 +37,6 @@ jobs:
         with:
           python-version: "3.14.10"
 
-      - name: Check distribution holds before downloading anything
-        run: python -B packaging/check_release_artifact.py --preflight --external-cli
-
       - name: Verify version-specific release notes
         run: |
           $evidence = Get-Content -Raw -LiteralPath packaging/reviewed-release.json | ConvertFrom-Json
@@ -66,6 +63,22 @@ jobs:
           if (-not $draft.draft -or $draft.published_at -or $draft.tag_name -ne $evidence.version -or
               $draft.target_commitish -ne $env:GITHUB_SHA) {
             throw 'Expected an unpublished draft for this version targeting the exact checked-out commit.'
+          }
+          foreach ($source in $evidence.source_assets.PSObject.Properties) {
+            $matches = @($draft.assets | Where-Object { $_.name -ceq $source.Name })
+            if ($matches.Count -ne 1 -or $matches[0].state -ne 'uploaded' -or
+                $matches[0].size -ne $source.Value.bytes -or
+                $matches[0].digest -ne "sha256:$($source.Value.sha256)") {
+              throw "Missing or changed corresponding source asset: $($source.Name)"
+            }
+          }
+          $auditName = "SECURITY-AUDIT-$($evidence.version).md"
+          $auditPath = Join-Path 'docs/security' $auditName
+          $auditDigest = (Get-FileHash -LiteralPath $auditPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $reports = @($draft.assets | Where-Object { $_.name -ceq $auditName })
+          if ($reports.Count -ne 1 -or $reports[0].state -ne 'uploaded' -or
+              $reports[0].digest -ne "sha256:$auditDigest") {
+            throw 'The version-matched security audit report is missing or changed.'
           }
           $assets = @($draft.assets | Where-Object { "$($_.id)" -eq $env:ASSET_ID })
           if ($assets.Count -ne 1 -or $assets[0].name -ne 'AssistantTool-Windows.zip' -or
