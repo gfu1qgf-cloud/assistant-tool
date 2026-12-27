@@ -59,5 +59,47 @@ def main():
         return code
 
 
+def lex_smoke():
+    """Load the actual local Monaco page and complete its Qt ↔ JS handshake."""
+    if not getattr(sys, "frozen", False):
+        raise RuntimeError("This probe tests an isolated frozen build.")
+    # Headless test hosts need no GPU context. Leave the application default
+    # and WebEngine sandbox unchanged.
+    os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
+    from PySide6.QtWebEngineWidgets import QWebEngineView  # Initialize before QApplication.
+    from qt_compat import QtCore, QtWidgets, delete_qobject
+    from PYUI.lex_studio import ASSETS, EditorBridge, editor_view
+
+    QtCore.QCoreApplication.addLibraryPath(str(Path(sys._MEIPASS) / "PySide6" / "plugins"))
+    if not (ASSETS / "vendor/vs/loader.js").is_file():
+        return 31
+    app = QtWidgets.QApplication([sys.argv[0]])
+    bridge = EditorBridge()
+    view = editor_view(None, bridge)
+    assert isinstance(view, QWebEngineView)
+    source = "def main(inputs, ctx):\n    return None\n"
+    bridge.received.connect(lambda: bridge.load.emit(source, '{"api":[],"inputs":[]}'))
+    bridge.modified.connect(lambda code: app.exit(0) if code == source else None)
+    view.loadFinished.connect(lambda ok: None if ok else app.exit(32))
+    deadline = QtCore.QTimer()
+    deadline.setSingleShot(True)
+    deadline.timeout.connect(lambda: app.exit(33))
+    view.resize(700,400)
+    view.show()
+    deadline.start(15000)
+    view.load(QtCore.QUrl.fromLocalFile(str(ASSETS / "index.html")))
+    code = app.exec()
+    deadline.stop()
+    view.close()
+    view.deleteLater()
+    QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+    del view
+    QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+    delete_qobject(app)
+    return code
+
+
 if sys.argv[1:] == ["--isolated-media-smoke"]:
     raise SystemExit(main())
+if sys.argv[1:] == ["--isolated-lex-smoke"]:
+    raise SystemExit(lex_smoke())

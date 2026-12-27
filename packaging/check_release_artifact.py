@@ -28,6 +28,15 @@ REQUIRED_FILES = {
     "_internal/runtime/ffmpeg/license",
     "_internal/runtime/ffmpeg/readme.txt",
     "_internal/runtime/ffmpeg/build_info.txt",
+    "_internal/pyui/lex_assets/index.html",
+    "_internal/pyui/lex_assets/schema.js",
+    "_internal/pyui/lex_assets/studio.css",
+    "_internal/pyui/lex_assets/studio.js",
+    "_internal/pyui/lex_assets/vendor/license",
+    "_internal/pyui/lex_assets/vendor/thirdpartynotices.txt",
+    "_internal/pyui/lex_assets/vendor/version",
+    "_internal/pyui/lex_assets/vendor/vs/loader.js",
+    "_internal/pyui/lex_assets/vendor/vs/editor/editor.main.js",
 }
 RETIRED_COMPONENT_DIRECTORIES = {"flow_bridge", "flow_adapter", "flow_assistant", "flowcue"}
 PRIVATE_FILES = {

@@ -45,10 +45,14 @@ jobs:
       - name: Fetch pinned standard FFmpeg runtime
         run: python packaging/fetch_ffmpeg.py
 
+      - name: Fetch pinned offline LEX editor
+        run: python tools/fetch_lex_editor.py
+
       - name: Run tests
         env:
           PYTHONDONTWRITEBYTECODE: "1"
           NODE_FFMPEG: ${{ github.workspace }}/runtime/ffmpeg/ffmpeg.exe
+          ASSISTANTTOOL_REQUIRE_LEX_EDITOR: "1"
         run: python packaging/run_tests_isolated.py
 
       - name: Build Windows application

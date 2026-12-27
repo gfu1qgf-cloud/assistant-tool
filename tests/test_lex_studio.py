@@ -1,4 +1,5 @@
 import json
+import os
 import time
 import unittest
 from types import SimpleNamespace
@@ -16,6 +17,14 @@ from model.node_workflow.lex import segment_example
 from app_plugins.builtin.script_segmenter.nodes import segment_node
 from app_plugins.builtin.batch_text_video.workflow_layers import layer_node
 from app_plugins.builtin.batch_text_video.workflow_timing import timing_node
+
+
+class LexReleaseAssetTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("ASSISTANTTOOL_REQUIRE_LEX_EDITOR") == "1", "仅在发行构建强制校验")
+    def test_release_environment_has_nonoptional_local_editor(self):
+        for resource in ("LICENSE", "ThirdPartyNotices.txt", "vs/loader.js", "vs/editor/editor.main.js"):
+            self.assertTrue((ASSETS / "vendor" / resource).is_file(), resource)
+        self.assertEqual((ASSETS / "vendor" / "VERSION").read_text().strip(), "0.52.2")
 
 
 @unittest.skipUnless((ASSETS/'vendor/vs/loader.js').is_file(), '需要已校验的离线 Monaco 编辑器')

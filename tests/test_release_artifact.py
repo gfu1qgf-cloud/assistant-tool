@@ -33,6 +33,15 @@ REQUIRED = (
     "_internal/runtime/ffmpeg/LICENSE",
     "_internal/runtime/ffmpeg/README.txt",
     "_internal/runtime/ffmpeg/BUILD_INFO.txt",
+    "_internal/PYUI/lex_assets/index.html",
+    "_internal/PYUI/lex_assets/schema.js",
+    "_internal/PYUI/lex_assets/studio.css",
+    "_internal/PYUI/lex_assets/studio.js",
+    "_internal/PYUI/lex_assets/vendor/LICENSE",
+    "_internal/PYUI/lex_assets/vendor/ThirdPartyNotices.txt",
+    "_internal/PYUI/lex_assets/vendor/VERSION",
+    "_internal/PYUI/lex_assets/vendor/vs/loader.js",
+    "_internal/PYUI/lex_assets/vendor/vs/editor/editor.main.js",
 )
 
 
@@ -70,6 +79,13 @@ class ReleaseArtifactTests(unittest.TestCase):
     def test_clean_package_passes(self):
         archive = self.make_archive(REQUIRED)
         self.assertEqual(validate_release_archive(archive), len(REQUIRED))
+
+    def test_lex_without_offline_runtime_or_notices_cannot_ship(self):
+        for missing in ("vs/loader.js", "ThirdPartyNotices.txt"):
+            archive = self.make_archive([name for name in REQUIRED
+                                         if not name.endswith("/vendor/" + missing)])
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "lex_assets"):
+                validate_release_archive(archive)
 
     def test_retired_flow_extension_cannot_leak_into_release(self):
         archive = self.make_archive((*REQUIRED, "browser_extensions/flow_bridge/manifest.json"))

@@ -59,6 +59,21 @@ collect_reviewed_data(waste_data, (
     "sources/notice_black_bags_2026.pdf", "sources/valle_lomellina_2026.pdf",
 ))
 
+# LEX uses the version-pinned offline Monaco runtime. Its license and notices
+# are runtime distribution materials, not developer docs.
+lex_assets = project_root / "PYUI" / "lex_assets"
+collect_reviewed_data(lex_assets, ("index.html", "schema.js", "studio.css", "studio.js",
+    "vendor/LICENSE", "vendor/ThirdPartyNotices.txt", "vendor/VERSION",
+    "vendor/vs/loader.js", "vendor/vs/editor/editor.main.js"))
+if (lex_assets / "vendor/VERSION").read_text(encoding="ascii").strip() != "0.52.2":
+    raise SystemExit("Unexpected Monaco editor version; run tools/fetch_lex_editor.py.")
+lex_vs = lex_assets / "vendor" / "vs"
+for resource in sorted(lex_vs.rglob("*")):
+    if resource.resolve() != resource.absolute():
+        raise SystemExit("Redirected LEX runtime resource: " + str(resource))
+    if resource.is_file() and resource.relative_to(lex_vs).as_posix() not in {"loader.js", "editor/editor.main.js"}:
+        datas.append((str(resource), resource.parent.relative_to(project_root).as_posix()))
+
 # Prompt SKILL is runtime data, not developer documentation. Bundle only its
 # reviewed text resources; never collect private jobs/reference snapshots.
 image_skill_resources = {

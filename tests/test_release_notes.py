@@ -92,6 +92,8 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertIn("generate_release_notes: false", workflow)
         self.assertIn("Copy-Item CHANGELOG.md", workflow)
         self.assertLess(workflow.index("name: Fetch pinned standard FFmpeg runtime"), workflow.index("name: Run tests"))
+        self.assertLess(workflow.index("name: Fetch pinned offline LEX editor"), workflow.index("name: Run tests"))
+        self.assertIn('ASSISTANTTOOL_REQUIRE_LEX_EDITOR: "1"', workflow)
         self.assertNotIn("fetch_mpv.py", workflow)
 
 
