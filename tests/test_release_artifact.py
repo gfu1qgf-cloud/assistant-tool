@@ -19,6 +19,7 @@ REQUIRED = (
     "README.md",
     "CHANGELOG.md",
     "BUILD_INFO.json",
+    "NOTICE.md",
     "app_icon.png",
     "app_icon.ico",
     "_internal/任务登记表格.ods",
@@ -33,6 +34,15 @@ REQUIRED = (
     "_internal/runtime/ffmpeg/LICENSE",
     "_internal/runtime/ffmpeg/README.txt",
     "_internal/runtime/ffmpeg/BUILD_INFO.txt",
+    "_internal/av/_assistant_ffmpeg/avcodec-62.dll",
+    "_internal/av/_assistant_ffmpeg/avdevice-62.dll",
+    "_internal/av/_assistant_ffmpeg/avfilter-11.dll",
+    "_internal/av/_assistant_ffmpeg/avformat-62.dll",
+    "_internal/av/_assistant_ffmpeg/avutil-60.dll",
+    "_internal/av/_assistant_ffmpeg/swresample-6.dll",
+    "_internal/av/_assistant_ffmpeg/swscale-9.dll",
+    "_internal/av-17.1.0.dist-info/licenses/FFmpeg-LICENSE.txt",
+    "_internal/av-17.1.0.dist-info/licenses/AssistantTool-source-media.txt",
     "_internal/PYUI/lex_assets/index.html",
     "_internal/PYUI/lex_assets/schema.js",
     "_internal/PYUI/lex_assets/studio.css",
@@ -85,6 +95,12 @@ class ReleaseArtifactTests(unittest.TestCase):
             archive = self.make_archive([name for name in REQUIRED
                                          if not name.endswith("/vendor/" + missing)])
             with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "lex_assets"):
+                validate_release_archive(archive)
+
+    def test_release_requires_the_verified_pyav_layout_and_license(self):
+        for missing in ("_assistant_ffmpeg/avcodec-62.dll", "/licenses/FFmpeg-LICENSE.txt"):
+            archive = self.make_archive([name for name in REQUIRED if not name.endswith(missing)])
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "av"):
                 validate_release_archive(archive)
 
     def test_retired_flow_extension_cannot_leak_into_release(self):

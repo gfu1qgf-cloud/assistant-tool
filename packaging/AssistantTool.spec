@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from runpy import run_path
 
-from PyInstaller.utils.hooks import collect_all, collect_submodules
+from PyInstaller.utils.hooks import collect_all, collect_submodules, copy_metadata
 
 from comtypes.client import GetModule
 
@@ -181,6 +181,7 @@ hiddenimports += collect_submodules("googleapiclient")
 hiddenimports += collect_submodules("google_auth_oauthlib")
 hiddenimports += collect_submodules("comtypes.gen")
 hiddenimports += collect_submodules("app_plugins")
+datas += copy_metadata("av")
 
 a = Analysis(
     [str(project_root / "main.py")],

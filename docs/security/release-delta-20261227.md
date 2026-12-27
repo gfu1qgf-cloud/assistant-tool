@@ -25,16 +25,27 @@
 - 64 路压力测试的旧断言要求相互独立的任务按顺序写出文件，这与早已明确的「各自完成即可发布」行为冲突。现在分别验证确实达到 64 路、72 项恰好发布一次、返回路径按提交顺序、每个文件的内容都属于对应任务。未改生产调度；压力模块和渲染时序模块共 14 项复测通过。
 - 构建规则只剪除未使用的 Qt 图表、图形、3D、时间线、QML 调试器和虚拟键盘。对上一次测试包的 288 个 Qt 二进制静态扫描：其中 58 个命中裁剪规则（含 19 个门禁标记的 DLL），剩余 230 个的静态及延迟导入未引用被移除的 DLL。新裁剪测试包构建成功，验证了 Qt 关键 DLL 是否在包内、19 个标记 DLL 已排除、播放器实际解码并跳转到第 1 秒。包含 LEX 修复的下一份测试包需再跑播放器与编辑器。
 
-### 三套 FFmpeg 不共用同一份来源证明
+### 四套 FFmpeg 不共用同一份来源证明
 
 | 随包组件 | 已对应的上游记录 | 仍需完成 |
 | --- | --- | --- |
 | Qt / PySide6 6.11.2 | [Qt 6.11.2 源码](https://download.qt.io/official_releases/qt/6.11/6.11.2/single/)；[PySide6 6.11.2 源码](https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.11.2-src/)。从旧测试包的 `avutil-59.dll` 直接读回 [FFmpeg 7.1.5](https://github.com/FFmpeg/FFmpeg/tree/n7.1.5)，报告 LGPL 2.1 或更高版本，采用 MSVC 动态构建，配置包含 zlib 1.3.1。 | 核对最终包 DLL 构建信息；整理与该构建匹配的源码（包括 Qt 构建脚本、外部库）及许可；实测 DLL 替换。 |
 | OpenCV contrib 4.14.0.94 的视频后端 | 旧测试包的 `opencv_videoio_ffmpeg4140_64.dll` SHA-256 为 `131d7657a173f659de69e1e331916e4a9c0d8cf7bde7201a6988af6056b94853`；其 MD5 与 [OpenCV 4.14.0 WIN64 构建固定值](https://github.com/opencv/opencv/blob/4.14.0/3rdparty/ffmpeg/ffmpeg.cmake) 一致。对应的[源码与构建提交](https://github.com/opencv/opencv_3rdparty/tree/33d5aa904ed04725cedd042394227520e49db453)已固定。MD5 仅用于与上游记录比对，不作安全校验。 | 核对最终包是否仍是同一二进制；整理源码、构建脚本、子依赖和对应许可材料。 |
 | 独立 FFmpeg / FFprobe / FFplay 9.0.2 | [Gyan 9.0.2 发行记录](https://github.com/GyanD/codexffmpeg/releases/tag/9.0.2)对应 FFmpeg 源码 `946fcce07b`；当前 ZIP 由脚本固定 SHA-256，含上游许可和构建 README。 | 仍需核齐该构建的外部编码库源码、补丁及构建材料。它不是上面 Qt 或 OpenCV 的 FFmpeg，不能共用对应源码。 |
+| PyAV 17.1.0 的音频解码依赖 | 本地测试版使用 LGPL 共享库。原下载地址已返回 404；替代者固定到 [FFmpeg-Builds 2026-11-30 月末发行版](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45)，二进制 ZIP 的 SHA-256 为 `ee25bbe9f737686b2184ff119cada3f3db3371e73d9a5839c63feaee84537d4e`，FFmpeg 源码提交 `945159fc5b`。 | 干净环境已通过 DLL 来源、许可、编码开关和真实音频解码验证。正式构建仍需核对打包后七个 DLL 与许可元数据、对应第三方源文件和构建材料。 |
 
 以上是当前候选的工程验证记录，不是已发布公告或对再分发许可的最终结论。已按 `v3.5.4` 准备版本说明，未创建标签。
 
 - 发布说明提取已用 12 项测试确认：只提取 v3.5.4 自己的内容，不夹带下面其他插件的历史详情。
 - 将与上游 SHA-256 匹配的现有 Mosaic-9 文件放入模拟新装目录，使用本地合成 96×64、8 帧且有静音音轨的视频，实跑了 LUT、AI 关键帧及 AI 逐帧三种模式。三种输出均保留分辨率、视频帧数及音轨数量。随包 README 补充了独立安装模型的步骤；权重本身未随包再分发。
 - 查出原 EXE 打包规则没有收录 LEX 的本地页面和 Monaco 编辑器资源。修复后公开构建先从固定 npm 包校验获取 Monaco 0.52.2，发布检查要求同时有编辑器资源和原始许可证／第三方公告，构建环境缺少 Monaco 会使测试失败。已用新下载的编辑器实测该页面的补全、参数提示、保存、F5 只读试跑与错误行提示；表格规则及打包检查也通过，冻结版另做启动验证。Monaco 内置的 DOMPurify 曾被[上游讨论 CVE-2025-26791](https://github.com/microsoft/monaco-editor/issues/4844)，上游指出其适用的模式未开启；LEX 只加载本地页面，补全和参数说明使用纯文本。仍应单独跟踪随包编辑器的依赖升级。
+
+## 公开发行材料及实际 DLL 替换
+
+- 最新隔离测试包已实际通过播放器解码与跳转、打包版 LEX 本地页面及 Qt 与 Monaco 握手。它仍是测试包，不可作为公开发行附件。
+- Qt 6.11.2 源码 TAR.XZ 的 SHA-256 为 `6dcfbca271d76a6502741a2c0dc6fc98ef7dd0b7b4cfd0abcebb285a86a26f33`；PySide6/Shiboken6 6.11.2 为 `cba47efbaad1bedd529725cbc14e21f156c7a19366f07b3edfbb076ffd7afdf8`。已下载并与 Qt 官方 SHA-256 核对，归档含许可证原件。FFmpeg 7.1.5 与 9.0.2 的官方核心源码分别使用[上游公布的 PGP 密钥](https://ffmpeg.org/download.html#releases)验签通过；Qt 构建脚本、zlib、独立 CLI 静态依赖和发行声明是另外的材料。
+- 可替换性实测：以 Qt 6.11.2 的同一冻结 EXE 为基线，从经哈希验证的 Qt 6.11.3 Windows wheel 只换 Qt 播放器的五个同 ABI FFmpeg DLL，替换前后五个文件哈希均不同，Windows 进程中确认载入了副本的 `avcodec-61.dll`。视频解码、跳转与独立 LEX 冒烟通过。这不等同于 Qt 本体 DLL 已验证可替换：单换 `Qt6Core.dll` 超时，整组测试用 Qt 6.11.3 本体与资源也没有通过。后续应取得匹配构建配置的兼容 Qt 6.11.2 本体来复测；不能把媒体 DLL 的成功外推到 Qt 本体。
+- OpenCV：最新测试包 DLL 的 SHA-256 与上表一致。官方源码提交的说明直接标明二进制构建提交 `bd9418020a5c342be979c56d6e6434261959d3af`；已归档其许可、构建脚本和带版本的源码，其中含 FFmpeg n7.1、AOM 3.14.1、libvpx 1.16.0；OpenH264 2.5.0 的外部接口材料仍须按原构建方式核对。未用版本号相似的 DLL 代替。
+- 独立 CLI：官方 `n9.0.2` 标签提交 `946fcce07b6dcd0331c8cc609192aeff5e1924f8` 与现有 Gyan 包记录一致，但[上游对应源码请求](https://github.com/GyanD/codexffmpeg/issues/260)尚未公开所需的完整外部库源码、补丁与构建材料。仅有 FFmpeg 主仓库或许可证不能消除此缺口。现有 CLI 和默认功能没有被替换。
+- 在隔离区评估了公开构建脚本的另一套 CLI 9.1（[月末固定发行版](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45)，构建仓库提交 `c749f2e6531ef8ff4b83c5babe7af739d5243aa6`）。三个工具能启动，ASS 字幕、x264/x265、NVENC/QSV 等列于构建清单，实测 H.264 + AAC 编码通过。它不是原构建的无差异替代：滤镜清单没有原版 `drawvg`，外部编码器清单没有 `libvo_amrwbenc`、`libgsm`、`libgsm_ms` 和 `libspeex`；尚未验证所有目标机器上的硬件编码或旧媒体兼容。未切换默认版本。
+- 干净 CI 改用独立虚拟环境的固定 LGPL PyAV，而不是依赖 PyPI wheel 解析结果；产物检查要求七个经过选择的动态库及对应许可与来源文本。版本审核报告在打包检查通过后才加入发布附件。

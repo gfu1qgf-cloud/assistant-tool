@@ -18,9 +18,11 @@ from zipfile import ZIP_DEFLATED, ZipFile
 AV_ARCHIVE = "av-17.1.0-py314h8c1f940_0.conda"
 AV_URL = "https://conda.anaconda.org/conda-forge/win-64/" + AV_ARCHIVE
 AV_SHA = "f4483851c25c1302a267db00393d9efb1c1b63d5ca4d6a1e625bfd74891e7ffd"
-FF_ROOT = "ffmpeg-n8.1.3-41-ga8029b6528-win64-lgpl-shared-8.1"
-FF_URL = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-24-12-41/" + FF_ROOT + ".zip"
-FF_SHA = "dbed3e64d68de76472bf2cd0b0f3250384fb96bac14b635a708e998f6e1d6996"
+FF_ROOT = "ffmpeg-n8.1.3-1018-g945159fc5b-win64-lgpl-shared-8.1"
+# Month-end archives are retained longer than daily builds. Never point this
+# to the moving latest release or install an unverified fallback.
+FF_URL = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/" + FF_ROOT + ".zip"
+FF_SHA = "ee25bbe9f737686b2184ff119cada3f3db3371e73d9a5839c63feaee84537d4e"
 FF_DLLS = ("avcodec-62", "avdevice-62", "avfilter-11", "avformat-62", "avutil-60", "swresample-6", "swscale-9")
 DIST = "av-17.1.0.dist-info"
 WHEEL = "av-17.1.0-cp314-cp314-win_amd64.whl"
@@ -137,7 +139,7 @@ def build_wheel(av_path, ff_path, output):
         f"Source-only PyAV assembly; no command-line executables from the FFmpeg DLL archive.\n"
         f"PyAV: {AV_URL}\nSHA256: {AV_SHA}\nRecipe: https://github.com/conda-forge/av-feedstock\n"
         f"FFmpeg: {FF_URL}\nSHA256: {FF_SHA}\nSource revision: "
-        "https://github.com/FFmpeg/FFmpeg/commit/a8029b6528\n"
+        "https://github.com/FFmpeg/FFmpeg/commit/945159fc5b\n"
     ).encode()
     record = []
     with ZipFile(output, "w", compression=ZIP_DEFLATED, compresslevel=3) as wheel:

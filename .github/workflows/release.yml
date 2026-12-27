@@ -35,9 +35,20 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install "pip==26.2.1"
-          python -m pip install -r requirements.txt
-          python -m pip install -r packaging/requirements-build.txt
+          python -m venv .release-venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $scripts = (Resolve-Path .release-venv/Scripts).Path
+          $python = Join-Path $scripts python.exe
+          & $python -m pip install "pip==26.2.1"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -m pip install -r requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -m pip install -r packaging/requirements-build.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $scripts | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install verified LGPL PyAV runtime
+        run: python packaging/install_source_media.py
 
       - name: Check installed dependency consistency
         run: python -m pip check
@@ -70,11 +81,16 @@ jobs:
           Copy-Item config.example.json dist\AssistantTool\config.example.json
           Copy-Item app_icon.png dist\AssistantTool\app_icon.png
           Copy-Item app_icon.ico dist\AssistantTool\app_icon.ico
+          Copy-Item NOTICE.md dist\AssistantTool\NOTICE.md
           New-Item -ItemType Directory -Force dist_final | Out-Null
           Compress-Archive -Path dist\AssistantTool\* -DestinationPath dist_final\AssistantTool-Windows.zip
 
       - name: Check release privacy and completeness
         run: python packaging/check_release_artifact.py --public dist_final/AssistantTool-Windows.zip
+
+      - name: Stage the versioned v3.5.4 audit report
+        if: github.ref_name == 'v3.5.4'
+        run: Copy-Item docs/security/release-delta-20261227.md dist_final/SECURITY-AUDIT-v3.5.4.md
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
@@ -87,6 +103,7 @@ jobs:
         with:
           files: |
             dist_final/AssistantTool-Windows.zip
+            dist_final/SECURITY-AUDIT-*.md
           body_path: dist_final/RELEASE_NOTES.md
           generate_release_notes: false
 

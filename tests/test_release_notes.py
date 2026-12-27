@@ -94,6 +94,9 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertLess(workflow.index("name: Fetch pinned standard FFmpeg runtime"), workflow.index("name: Run tests"))
         self.assertLess(workflow.index("name: Fetch pinned offline LEX editor"), workflow.index("name: Run tests"))
         self.assertIn('ASSISTANTTOOL_REQUIRE_LEX_EDITOR: "1"', workflow)
+        self.assertIn("python packaging/install_source_media.py", workflow)
+        self.assertLess(workflow.index("name: Install verified LGPL PyAV runtime"), workflow.index("name: Run tests"))
+        self.assertIn("dist_final/SECURITY-AUDIT-*.md", workflow)
         self.assertNotIn("fetch_mpv.py", workflow)
 
 
