@@ -15,10 +15,11 @@ from .contracts import (ColorValue, NodeDefinition, NodeParameter, NodePort, Vid
 from .source_composition import SourceStage
 from .video_stream import VideoStream
 from .value_nodes import input_or
+from .artistic_lut import ARTISTIC_LOOKS, artistic_rgb, artistic_size
 
 LOOKS = (('warm', '暖色', '柔和的暖色增益，不是Log转709'), ('cool', '冷色', '降低红色、轻微增加蓝色'),
          ('soft', '柔和', '降低对比和饱和度'), ('vintage', '复古', '暖色、抬黑与低饱和'),
-         ('mono', '黑白', '按亮度生成中性灰'))
+         ('mono', '黑白', '按亮度生成中性灰')) + ARTISTIC_LOOKS
 
 
 def json_text(value):
@@ -149,6 +150,8 @@ def compile_transform(recipe, builder, *, need_audio=True):
 
 
 def look_rgb(style, red, green, blue):
+    if artistic_size(style):
+        return artistic_rgb(style, red, green, blue)
     luminance = .2126*red+.7152*green+.0722*blue
     if style == 'warm': result = (red*1.05+.012, green*1.01, blue*.94)
     elif style == 'cool': result = (red*.94, green*1.015, blue*1.04+.01)
@@ -238,7 +241,7 @@ def compile_lut(operation, directory, context, video_info):
     if values['style'] == 'file':
         ref = dict(operation.assets)['lut']; ref.verify(); size, rows = read_cube(ref.path)
     else:
-        size = 17; rows = lut_rows(values['style'], size)
+        size = artistic_size(values['style']) or 17; rows = lut_rows(values['style'], size)
     lines = ['TITLE "AssistantTool original display-referred SDR look"', f'LUT_3D_SIZE {size}', 'DOMAIN_MIN 0 0 0', 'DOMAIN_MAX 1 1 1']
     for index, row in enumerate(rows):
         context.check_canceled()
@@ -292,5 +295,5 @@ def register_visual_nodes(registry):
             NodeParameter('input_space', '源色彩空间', 'choice', 'strict', choices=(('strict', '必须有SDR元数据'), ('assume_sdr', '我确认源为SDR/Rec.709'))),
             NodeParameter('interpolation', '插值', 'choice', 'tetrahedral', choices=(('nearest', '最近邻'), ('trilinear', '三线性'), ('tetrahedral', '四面体')))),
         build=build_lut, prepare=prepare_lut, compile_operation=compile_lut,
-        description='暖／冷／柔和／复古／黑白为原创数学外观预设，无第三方LUT授权问题；适用于显示参考SDR。'
+        description='内置日常风格化调色（清透明亮、温暖金光、清冷蓝调、古典柔光、鲜艳清晰），含绿幕保护版、33³精细插值；保留原有预设。绿幕保护基于颜色，不是语义抠像。'
             '不是Log/HDR技术转换。强度0不改画面；预览和导出使用同一3D LUT，RGBA保留到合成。')

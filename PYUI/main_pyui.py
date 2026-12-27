@@ -26,6 +26,7 @@ from app_plugins.builtin import (
     ImageRemixPlugin,
     BatchTextVideoPlugin,
     VideoStitchPlugin,
+    VideoStylePlugin,
     ChromeLauncherPlugin,
     CodexAccountSwitcherPlugin,
     AntigravityAccountSwitcherPlugin,
@@ -325,6 +326,7 @@ class MainDialog(QtWidgets.QDialog, Ui_MainDialog):
         self.video_sorter_plugin = self.plugin_host.install(VideoSorterPlugin())
         self.batch_text_video_plugin = self.plugin_host.install(BatchTextVideoPlugin())
         self.video_stitch_plugin = self.plugin_host.install(VideoStitchPlugin())
+        self.video_style_plugin = self.plugin_host.install(VideoStylePlugin())
         self.facebook_contact_sheet_plugin = None
         if FacebookContactSheetPlugin is not None:
             try:

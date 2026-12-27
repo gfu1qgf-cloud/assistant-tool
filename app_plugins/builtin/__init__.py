@@ -4,6 +4,7 @@ from .image_remix import ImageRemixPlugin
 from .ai_agent_assistant import AIAgentAssistantPlugin
 from .batch_text_video import BatchTextVideoPlugin
 from .video_stitch import VideoStitchPlugin
+from .video_style import VideoStylePlugin
 from .chrome_launcher import ChromeLauncherPlugin
 from .codex_account_switcher import CodexAccountSwitcherPlugin
 try:
@@ -53,6 +54,7 @@ __all__ = [
     "AudioSplitterPlugin",
     "BatchTextVideoPlugin",
     "VideoStitchPlugin",
+    "VideoStylePlugin",
     "ChromeLauncherPlugin",
     "CodexAccountSwitcherPlugin",
     "AntigravityAccountSwitcherPlugin",
