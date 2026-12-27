@@ -87,6 +87,7 @@ jobs:
           Copy-Item app_icon.png dist\AssistantTool\app_icon.png
           Copy-Item app_icon.ico dist\AssistantTool\app_icon.ico
           Copy-Item NOTICE.md dist\AssistantTool\NOTICE.md
+          Copy-Item -LiteralPath packaging\qt_licenses -Destination dist\AssistantTool\ThirdPartyQt -Recurse
           New-Item -ItemType Directory -Force dist_final | Out-Null
           Compress-Archive -Path dist\AssistantTool\* -DestinationPath dist_final\AssistantTool-Windows.zip
 
@@ -95,7 +96,9 @@ jobs:
 
       - name: Stage the versioned v3.5.4 audit report
         if: github.ref_name == 'v3.5.4'
-        run: Copy-Item docs/security/release-delta-20261227.md dist_final/SECURITY-AUDIT-v3.5.4.md
+        run: |
+          Copy-Item docs/security/release-delta-20261227.md dist_final/SECURITY-AUDIT-v3.5.4.md
+          Copy-Item docs/security/qt-distribution-qa-20261227.md dist_final/SECURITY-AUDIT-v3.5.4-QT.md
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2

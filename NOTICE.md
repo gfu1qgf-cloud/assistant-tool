@@ -10,4 +10,8 @@ Nothing in this notice limits the rights those licenses grant, including
 modification, replacement, and reverse engineering for debugging modifications
 to LGPL libraries to the extent the applicable license permits.
 
+The Windows distribution includes the Qt runtime notices and replacement
+instructions in `ThirdPartyQt/README.md`. In the source tree, see
+`packaging/qt_licenses/README.md`.
+
 Local credentials, API keys, OAuth tokens, customer data, task records, runtime state, and private configuration are intentionally excluded from this repository and its release artifacts.
