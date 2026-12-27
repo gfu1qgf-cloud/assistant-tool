@@ -85,19 +85,14 @@ class ReleaseNotesTests(unittest.TestCase):
                 self.assertEqual(main(["--version", "v1.0.3", "--changelog", str(source), "--output", str(output)]), 1)
             self.assertEqual(output.read_bytes(), original)
 
-    def test_workflow_uses_same_version_notes_and_packages_complete_changelog(self):
+    def test_workflow_checks_same_version_notes_in_existing_archive(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        self.assertIn('--version "$env:GITHUB_REF_NAME"', workflow)
-        self.assertIn("body_path: dist_final/RELEASE_NOTES.md", workflow)
-        self.assertIn("generate_release_notes: false", workflow)
-        self.assertIn("Copy-Item CHANGELOG.md", workflow)
-        self.assertLess(workflow.index("name: Fetch pinned standard FFmpeg runtime"), workflow.index("name: Run tests"))
-        self.assertLess(workflow.index("name: Fetch pinned offline LEX editor"), workflow.index("name: Run tests"))
-        self.assertIn('ASSISTANTTOOL_REQUIRE_LEX_EDITOR: "1"', workflow)
-        self.assertIn("python packaging/install_source_media.py", workflow)
-        self.assertLess(workflow.index("name: Install verified LGPL PyAV runtime"), workflow.index("name: Run tests"))
-        self.assertIn("dist_final/SECURITY-AUDIT-*.md", workflow)
-        self.assertNotIn("fetch_mpv.py", workflow)
+        verifier = (ROOT / "packaging/verify_reviewed_release.py").read_text(encoding="utf-8")
+        self.assertIn("--version $evidence.version", workflow)
+        self.assertIn('archive.read("CHANGELOG.md")', verifier)
+        self.assertIn("extract_release_notes(notes, version)", verifier)
+        self.assertNotIn("Compress-Archive", workflow)
+        self.assertNotIn("action-gh-release", workflow)
 
 
 class ReleaseNotesUiTests(unittest.TestCase):

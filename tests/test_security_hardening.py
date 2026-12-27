@@ -125,9 +125,11 @@ class SecurityHardeningTests(unittest.TestCase):
         release = (ROOT / '.github/workflows/release.yml').read_text(encoding='utf-8-sig')
         self.assertIn('  workflow_call:', codeql)
         self.assertIn('  workflow_dispatch:', codeql)
-        self.assertIn('needs: build-and-release', release)
-        self.assertIn('uses: ./.github/workflows/codeql.yml', release)
-        self.assertIn('security-events: write', release)
+        self.assertIn('  release:\n    types: [published]', codeql)
+        self.assertIn('security-events: write', codeql)
+        self.assertIn('contents: read', release)
+        self.assertNotIn('contents: write', release)
+        self.assertNotIn('security-events: write', release)
 
 
 if __name__ == '__main__':

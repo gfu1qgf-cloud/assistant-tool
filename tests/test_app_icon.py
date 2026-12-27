@@ -34,9 +34,9 @@ class AppIconTests(unittest.TestCase):
     def test_packaging_embeds_the_icon(self):
         root = Path(__file__).resolve().parents[1]
         self.assertIn('icon=str(app_icon)', (root/'packaging/AssistantTool.spec').read_text(encoding='utf-8'))
-        workflow = (root/'.github/workflows/release.yml').read_text(encoding='utf-8')
-        self.assertIn('Copy-Item app_icon.png', workflow)
-        self.assertIn('Copy-Item app_icon.ico', workflow)
+        checker = (root/'packaging/check_release_artifact.py').read_text(encoding='utf-8')
+        self.assertIn('"app_icon.png"', checker)
+        self.assertIn('"app_icon.ico"', checker)
 
 
 if __name__ == '__main__':

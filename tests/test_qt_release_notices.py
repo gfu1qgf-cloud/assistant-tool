@@ -26,8 +26,11 @@ class QtReleaseNoticeTests(unittest.TestCase):
             with self.subTest(file=name):
                 self.assertEqual(hashlib.sha256((NOTICES / name).read_bytes()).hexdigest(), expected)
 
-    def test_workflow_stages_notices_before_compression(self):
+    def test_workflow_verifies_final_notices_without_copying_old_ones(self):
         workflow = (ROOT / '.github/workflows/release.yml').read_text(encoding='utf-8')
-        staged = r'Copy-Item -LiteralPath packaging\qt_licenses -Destination dist\AssistantTool\ThirdPartyQt -Recurse'
-        self.assertLess(workflow.index(staged), workflow.index('Compress-Archive'))
+        verifier = (ROOT / 'packaging/verify_reviewed_release.py').read_text(encoding='utf-8')
+        self.assertIn('packaging/verify_reviewed_release.py', workflow)
+        self.assertNotIn('packaging\\qt_licenses', workflow)
+        self.assertNotIn('Compress-Archive', workflow)
+        self.assertIn('Final Qt license documents are missing', verifier)
         self.assertIn('ThirdPartyQt/README.md', (ROOT / 'NOTICE.md').read_text(encoding='utf-8'))

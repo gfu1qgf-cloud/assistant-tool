@@ -1,131 +1,86 @@
-name: Build and Release
+name: Verify Reviewed Release
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: GitHub draft release ID
+        type: string
+        required: true
+      asset_id:
+        description: Reviewed Windows ZIP asset ID in that draft
+        type: string
+        required: true
+      sha256:
+        description: Approved SHA-256 of the final documentation-complete ZIP
+        type: string
+        required: true
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
-  build-and-release:
+  verify:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 20
     env:
       PYTHONUTF8: "1"
-      PYTHONIOENCODING: "utf-8"
-      ASSISTANTTOOL_EXTERNAL_CLI: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
       ASSISTANTTOOL_VERIFIED_MEDIA: "1"
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Setup Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.14.10"
-          cache: pip
 
-      - name: Check public distribution holds before expensive build
-        run: python packaging/check_release_artifact.py --preflight --external-cli
+      - name: Check distribution holds before downloading anything
+        run: python -B packaging/check_release_artifact.py --preflight --external-cli
 
-      - name: Require version-specific release notes
-        run: python packaging/release_notes.py --version "$env:GITHUB_REF_NAME" --output dist_final/RELEASE_NOTES.md
-
-      - name: Install dependencies
+      - name: Verify version-specific release notes
         run: |
-          python -m venv .release-venv
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $scripts = (Resolve-Path .release-venv/Scripts).Path
-          $python = Join-Path $scripts python.exe
-          & $python -m pip install "pip==26.2.1"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -m pip --isolated install --no-deps --index-url https://download.pytorch.org/whl/cpu -r packaging/requirements-cpu.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -m pip install -r requirements.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -m pip install -r packaging/requirements-build.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $scripts | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $evidence = Get-Content -Raw -LiteralPath packaging/reviewed-release.json | ConvertFrom-Json
+          python -B packaging/release_notes.py --version $evidence.version --output "$env:RUNNER_TEMP/RELEASE_NOTES.md"
+          exit $LASTEXITCODE
 
-      - name: Install verified LGPL PyAV runtime
-        run: python packaging/install_source_media.py
-
-      - name: Check installed dependency consistency
-        run: python -m pip check
-
-      - name: Fetch pinned standard FFmpeg runtime
-        run: python packaging/fetch_ffmpeg.py
-
-      - name: Fetch pinned offline LEX editor
-        run: python tools/fetch_lex_editor.py
-
-      - name: Check exact release candidate environment
-        run: python packaging/check_source_environment.py
-
-      - name: Run tests
+      - name: Verify the draft's exact ZIP (read-only)
         env:
-          PYTHONDONTWRITEBYTECODE: "1"
-          NODE_FFMPEG: ${{ github.workspace }}/runtime/ffmpeg/ffmpeg.exe
-          ASSISTANTTOOL_REQUIRE_LEX_EDITOR: "1"
-        run: python packaging/run_tests_isolated.py
-
-      - name: Build Windows application
-        run: pyinstaller --noconfirm --clean packaging/AssistantTool.spec
-
-      - name: Record source and actual dependency versions
-        run: python packaging/build_manifest.py --version "$env:GITHUB_REF_NAME" --commit "$env:GITHUB_SHA" --output dist/AssistantTool/BUILD_INFO.json
-
-      - name: Package release
-        shell: pwsh
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ inputs.release_id }}
+          ASSET_ID: ${{ inputs.asset_id }}
+          EXPECTED_SHA: ${{ inputs.sha256 }}
         run: |
-          Copy-Item README.md dist\AssistantTool\README.md
-          Copy-Item 启动离线模式.cmd dist\AssistantTool\启动离线模式.cmd
-          Copy-Item CHANGELOG.md dist\AssistantTool\CHANGELOG.md
-          Copy-Item config.example.json dist\AssistantTool\config.example.json
-          Copy-Item app_icon.png dist\AssistantTool\app_icon.png
-          Copy-Item app_icon.ico dist\AssistantTool\app_icon.ico
-          Copy-Item NOTICE.md dist\AssistantTool\NOTICE.md
-          Copy-Item -LiteralPath packaging\qt_licenses -Destination dist\AssistantTool\ThirdPartyQt -Recurse
-          New-Item -ItemType Directory -Force dist_final | Out-Null
-          Compress-Archive -Path dist\AssistantTool\* -DestinationPath dist_final\AssistantTool-Windows.zip
-
-      - name: Check release privacy and completeness
-        run: python packaging/check_release_artifact.py --public dist_final/AssistantTool-Windows.zip
-
-      - name: Stage the versioned v3.5.4 audit report
-        if: github.ref_name == 'v3.5.4'
-        run: |
-          Copy-Item docs/security/release-delta-20261227.md dist_final/SECURITY-AUDIT-v3.5.4.md
-          Copy-Item docs/security/qt-distribution-qa-20261227.md dist_final/SECURITY-AUDIT-v3.5.4-QT.md
-
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
-        with:
-          subject-path: |
-            dist_final/AssistantTool-Windows.zip
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
-        with:
-          files: |
-            dist_final/AssistantTool-Windows.zip
-            dist_final/SECURITY-AUDIT-*.md
-          body_path: dist_final/RELEASE_NOTES.md
-          generate_release_notes: false
-
-  # Run only after the Release exists: the review platform requires a fresh
-  # SARIF upload newer than Release.published_at, not just a pre-release scan.
-  post-release-codeql:
-    needs: build-and-release
-    uses: ./.github/workflows/codeql.yml
-    permissions:
-      contents: read
-      actions: read
-      security-events: write
+          $ErrorActionPreference = 'Stop'
+          if ($env:DRAFT_ID -notmatch '\A[1-9][0-9]{0,18}\z' -or
+              $env:ASSET_ID -notmatch '\A[1-9][0-9]{0,18}\z' -or
+              $env:EXPECTED_SHA -notmatch '\A[0-9a-f]{64}\z') {
+            throw 'Invalid numeric IDs or SHA-256.'
+          }
+          $evidence = Get-Content -Raw -LiteralPath packaging/reviewed-release.json | ConvertFrom-Json
+          $draftJson = gh api "repos/$env:GITHUB_REPOSITORY/releases/$env:DRAFT_ID"
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to read the selected draft.' }
+          $draft = $draftJson | ConvertFrom-Json
+          if (-not $draft.draft -or $draft.published_at -or $draft.tag_name -ne $evidence.version -or
+              $draft.target_commitish -ne $env:GITHUB_SHA) {
+            throw 'Expected an unpublished draft for this version targeting the exact checked-out commit.'
+          }
+          $assets = @($draft.assets | Where-Object { "$($_.id)" -eq $env:ASSET_ID })
+          if ($assets.Count -ne 1 -or $assets[0].name -ne 'AssistantTool-Windows.zip' -or
+              $assets[0].state -ne 'uploaded' -or $assets[0].size -le 0 -or
+              $assets[0].size -gt 2147483648 -or
+              $assets[0].digest -ne "sha256:$($env:EXPECTED_SHA.ToLowerInvariant())") {
+            throw 'The uploaded Windows ZIP in this draft does not match the approved digest.'
+          }
+          $zip = Join-Path $env:RUNNER_TEMP 'AssistantTool-Windows.zip'
+          $assetUrl = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/assets/$env:ASSET_ID"
+          # curl follows the asset redirect without forwarding auth across origins.
+          curl.exe --fail --silent --show-error --location --max-filesize 2147483648 `
+            --header 'Accept: application/octet-stream' `
+            --header "Authorization: Bearer $env:GH_TOKEN" --output $zip $assetUrl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B packaging/verify_reviewed_release.py $zip --sha256 $env:EXPECTED_SHA --release-commit $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "Verified draft $env:DRAFT_ID, asset $env:ASSET_ID, ZIP SHA-256 $env:EXPECTED_SHA. No release was published." >> $env:GITHUB_STEP_SUMMARY

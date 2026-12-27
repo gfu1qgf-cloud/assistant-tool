@@ -21,10 +21,12 @@ class SourceEnvironmentTests(unittest.TestCase):
             (root/"a").write_bytes(b"xxx")
             self.assertNotEqual(API["tree_manifest"](root),manifest)
 
-    def test_candidate_ci_runs_exact_check_and_installs_cpu_first(self):
+    def test_release_ci_only_verifies_the_pinned_candidate(self):
         workflow=(API["ROOT"]/".github/workflows/release.yml").read_text(encoding="utf8")
-        self.assertLess(workflow.index("requirements-cpu.txt"),workflow.index("pip install -r requirements.txt"))
-        self.assertLess(workflow.index("python tools/fetch_lex_editor.py"),workflow.index("python packaging/check_source_environment.py"))
-        self.assertLess(workflow.index("python packaging/check_source_environment.py"),workflow.index("pyinstaller --noconfirm"))
+        self.assertIn('ASSISTANTTOOL_VERIFIED_MEDIA: "1"',workflow)
+        self.assertLess(workflow.index("--preflight --external-cli"),workflow.index("curl.exe"))
+        self.assertIn("packaging/verify_reviewed_release.py",workflow)
+        for command in ("pip install","pyinstaller","fetch_ffmpeg.py","Compress-Archive"):
+            self.assertNotIn(command,workflow)
 
 if __name__=="__main__":unittest.main()
