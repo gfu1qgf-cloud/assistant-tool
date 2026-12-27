@@ -145,12 +145,14 @@ def add_timed_plane(filters, plane, label, width, height, duration, fps, window,
         base_w, base_h = ('iw', 'ih') if raw_object else (str(width), str(height))
         effect.append(f"scale=w='max(2,round({base_w}*({factor})/2)*2)':"
                       f"h='max(2,round({base_h}*({factor})/2)*2)':eval=frame")
-    # Apply opacity after resizing: bicubic alpha ringing must not make a
-    # fading edge more opaque than the intended fade amount.
+    # Alpha fading must be after the animated resize (avoid bicubic ringing),
+    # but FFmpeg 9.1's fade rejects variable-size inputs. Apply it after
+    # compositing onto the fixed-size transparent canvas, on the global clock.
+    fades = []
     if window.fade_in:
-        effect.append(f"fade=t=in:st={window.start:.9f}:d={window.fade_in:.9f}:alpha=1")
+        fades.append(f"fade=t=in:st={window.start:.9f}:d={window.fade_in:.9f}:alpha=1")
     if window.fade_out:
-        effect.append(f"fade=t=out:st={window.end-window.fade_out:.9f}:d={window.fade_out:.9f}:alpha=1")
+        fades.append(f"fade=t=out:st={window.end-window.fade_out:.9f}:d={window.fade_out:.9f}:alpha=1")
     filters.append(f"[{plane}]" + ",".join(effect) + f"[{label}_moving]")
     filters.append(f"color=c=black@0:s={width}x{height}:r={float(fps):.9f}:d={duration:.9f},"
                    f"format=rgba[{label}_blank]")
@@ -186,6 +188,9 @@ def add_timed_plane(filters, plane, label, width, height, duration, fps, window,
     enabled = (f"gte(t,{window.start:.9f})" if window.end >= duration - 1e-6
                else f"gte(t,{window.start:.9f})*lt(t,{window.end:.9f})")
     eof_opt = "eof_action=repeat:repeatlast=1" if hold_end else "eof_action=pass:repeatlast=0"
+    composited = f"{label}_composited" if fades else label
     filters.append(f"[{label}_blank][{label}_moving]overlay=x='{xx}':y='{yy}':eval=frame:"
-                   f"enable='{enabled}':format=auto:{eof_opt}[{label}]")
+                   f"enable='{enabled}':format=auto:{eof_opt}[{composited}]")
+    if fades:
+        filters.append(f"[{composited}]" + ",".join(fades) + f"[{label}]")
     return label

@@ -340,11 +340,34 @@ class NativeVerticalMotionTests(unittest.TestCase):
             self.ffmpeg(["-f", "lavfi", "-i", "sine=frequency=400:duration=4", str(voice)])
             state["settings"].update(use_voice=True, loop_transition="none")
             job["voice_path"] = str(voice)
-            output, _ = render_static_text(job, state, root)
+            # The hold is a geometry contract, not an equality contract for
+            # lossy NVENC reconstruction. Verify exact pre-encoder pixels on
+            # the production filtergraph, then check the real encoded output.
+            from app_plugins.builtin.batch_text_video.engine import prepare_static_text
+            with prepare_static_text(job, state, root) as prepared:
+                args = list(prepared.args)
+                video_map = args.index("-map")
+                raw_path = Path(root) / "hold-preencode.rgba"
+                raw_command = args[:video_map+2] + ["-an", "-c:v", "rawvideo", "-pix_fmt", "rgba",
+                    "-f", "rawvideo", "-t", "4", str(raw_path), "-map", "[a]", "-f", "null", os.devnull]
+                rendered = subprocess.run(raw_command, cwd=prepared.cwd, capture_output=True, timeout=60,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                self.assertEqual(rendered.returncode, 0, rendered.stderr.decode("utf-8", "replace"))
+                frame_bytes = 240*160*4
+                raw = raw_path.read_bytes()
+                self.assertEqual(len(raw), 80*frame_bytes)
+                for first, last in ((2,16), (62,76)):
+                    self.assertEqual(raw[first*frame_bytes:(first+1)*frame_bytes],
+                                     raw[last*frame_bytes:(last+1)*frame_bytes])
+                prepared.encode()
+                output = prepared.publish()
             _, ffprobe = resolve_tools(FFMPEG)
             self.assertAlmostEqual(probe(output, ffprobe)["duration"], 4, delta=.1)
-            self.assertEqual(self.red_box(self.frame(output, .1)), self.red_box(self.frame(output, .8)))
-            self.assertEqual(self.red_box(self.frame(output, 3.1)), self.red_box(self.frame(output, 3.8)))
+            for first, last in ((.1,.8), (3.1,3.8)):
+                frame_a, frame_b = self.frame(output, first), self.frame(output, last)
+                for actual, expected in zip(self.red_box(frame_a), self.red_box(frame_b)):
+                    self.assertAlmostEqual(actual, expected, delta=1)
+                self.assertLess(self.difference(frame_a, frame_b), .05)
             self.assertGreater(self.red_box(self.frame(output, 3.1))[2]-self.red_box(self.frame(output, 3.1))[0],
                 self.red_box(self.frame(output, .1))[2]-self.red_box(self.frame(output, .1))[0]+25)
             before = output.read_bytes()

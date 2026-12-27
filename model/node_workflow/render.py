@@ -369,7 +369,18 @@ def render_plan(plan, context, configured=""):
                 command = [ffmpeg, "-n", "-nostdin", "-hide_banner", "-loglevel", "error",
                            "-progress", "pipe:1", "-i", plan.video.path if plan.video.storage == "file" else "pipe:0"]
                 options = file_filter_options(chain, command, directory)
-                command += options + ['-map', '0:a?'] + video_encoder_args(plan.encoding, nvenc=nvenc) + audio_encoder_args(plan.encoding)
+                audio_input = 0
+                # Fragmented MP4 transport can lose the final AAC discard-padding
+                # flag in FFmpeg 9.1. Keep video on its chosen memory/pipe path,
+                # but map audio from the verified unchanged original file. This
+                # preserves the complete edit list without re-encoding or creating
+                # a temporary video. Generated streams have no original file.
+                if plan.video.storage != 'file' and plan.video.path and info['audio']:
+                    original = context.media.source_file(plan.video)
+                    audio_input = 1 + sum(len(step.inputs) for step in getattr(chain, 'steps', ())
+                                          if not isinstance(step, str))
+                    command += ['-vn', '-i', original.path]
+                command += options + ['-map', f'{audio_input}:a?'] + video_encoder_args(plan.encoding, nvenc=nvenc) + audio_encoder_args(plan.encoding)
                 command += mux_args(plan.encoding) + [str(target)]
             _run_render_process(command, directory, destination, plan.video, info["duration"], context, started)
             return target
