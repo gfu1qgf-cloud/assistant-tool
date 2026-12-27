@@ -42,6 +42,15 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertEqual(extract(text, "v1.0.1"), "## v1.0.1 2026-08-26\n\n- 一。\n")
         self.assertNotIn("一。", extract(text, "v1.0.10"))
 
+    def test_release_notes_stop_before_separate_plugin_history(self):
+        text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        notes = extract(text, "v3.5.4")
+        self.assertIn("GPT 图片翻版", notes)
+        self.assertIn("Windows 包", notes)
+        self.assertNotIn("end-release-notes", notes)
+        self.assertEqual(len([line for line in notes.splitlines() if line.startswith("## ")]), 1)
+        self.assertNotIn("\n## 移除 Google Flow 视频助手", notes)
+
     def test_unknown_duplicate_empty_or_placeholder_notes_fail(self):
         invalid = [
             "## v1.0.1\n- 不同版本。\n",

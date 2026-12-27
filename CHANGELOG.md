@@ -8,6 +8,8 @@
 - 表格规则、快捷工作台、智能剪辑、Packet 视频和素材管理器同步本轮改动。
 - Windows 包只裁掉未使用的 Qt 图表、图形、3D、QML 调试和虚拟键盘组件；保留播放器、Qt WebEngine 与 LEX。未恢复已移除的 Flow 批量提交及其 Chrome 扩展。
 
+<!-- end-release-notes -->
+
 ## 移除 Google Flow 视频助手
 
 - 移除 Flow 批量提交、积分与 Chrome 桥接扩展；参数守卫独立保留，其设置沿用旧配置。

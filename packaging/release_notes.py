@@ -8,6 +8,7 @@ import sys
 
 VERSION = r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?"
 HEADING = re.compile(rf"^## (?P<version>{VERSION})(?:[ \t]+[^\n]+)?$", re.MULTILINE)
+END_NOTES = re.compile(r"^<!-- end-release-notes -->[ \t]*$", re.MULTILINE)
 
 
 def extract_release_notes(markdown, version):
@@ -20,6 +21,9 @@ def extract_release_notes(markdown, version):
         raise ValueError(f"CHANGELOG.md 必须包含且仅包含一条 {version} 更新日志。")
     index, heading = matches[0]
     end = headings[index + 1].start() if index + 1 < len(headings) else len(markdown)
+    marker = END_NOTES.search(markdown, heading.end(), end)
+    if marker:
+        end = marker.start()
     body = markdown[heading.end():end].strip()
     if not body or not re.search(r"^[-*] \S", body, re.MULTILINE):
         raise ValueError(f"{version} 更新日志为空或没有具体改动条目。")

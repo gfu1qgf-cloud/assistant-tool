@@ -86,6 +86,8 @@ py -3.14 -m venv .venv-py314
 
 下载后解压整个目录，运行 `AssistantTool.exe` 并完成首次使用向导。保留 `config.example.json` 作为初始化模板；不要只移动 EXE，旁边的 `_internal` 目录是运行所需依赖。
 
+视频风格化的 LUT 模式无需安装模型。要启用本地 AI 风格模式，从 [ONNX Model Zoo 的固定版本](https://huggingface.co/onnxmodelzoo/mosaic-9/tree/9a267ba8540fba8fb12bc78f3770e0fd9c923c56)获取 `mosaic-9.onnx`，放在程序目录下的 `PluginData/video_style/mosaic-9.onnx`（与 EXE 同级开始，不放进 `_internal`）。程序读取前会核对长度和 SHA-256；不上传素材，也不自动下载权重。
+
 视频预览使用 PySide6 自带的 Qt Multimedia，等比显示完整画面，不再嵌入 mpv／FFplay 外部窗口。
 发布包包含 Qt6 媒体模块与解码插件，完整性检查会验证这些文件，不再下载或打包 mpv。
 剪辑导出、字幕渲染和媒体探测继续使用随包提供的标准 FFmpeg 工具。
