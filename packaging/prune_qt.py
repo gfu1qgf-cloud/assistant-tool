@@ -19,7 +19,12 @@ _OPTIONAL_DLL_PREFIXES = (
 
 def should_prune(name):
     parts = PurePosixPath(name.replace("\\", "/").casefold()).parts
-    if not parts or parts[0] != "pyside6":
+    if not parts:
+        return False
+    # Current PyInstaller puts Qt 6.x DLLs directly in _internal.
+    if len(parts) == 1:
+        return parts[0].endswith(".dll") and parts[0].startswith(_OPTIONAL_DLL_PREFIXES)
+    if parts[0] != "pyside6":
         return False
     relative = parts[1:]
     if not relative:
@@ -43,7 +48,7 @@ def prune_qt(binaries, datas):
         tables = ("IMAGE_DIRECTORY_ENTRY_IMPORT", "IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT")
         for name, filename, _ in retained:
             parts = PurePosixPath(name.replace("\\", "/").casefold()).parts
-            if parts[:1] != ("pyside6",) or Path(filename).suffix.casefold() not in {".dll", ".pyd", ".exe"}:
+            if Path(filename).suffix.casefold() not in {".dll", ".pyd", ".exe"}:
                 continue
             with pefile.PE(filename, fast_load=True) as image:
                 image.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY[table] for table in tables])

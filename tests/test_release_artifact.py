@@ -60,6 +60,7 @@ REQUIRED = (
 class ReleaseArtifactTests(unittest.TestCase):
     def test_qt_pruning_targets_only_unused_modules(self):
         for path in (
+            "Qt6Charts.dll", "Qt6Quick3D.dll", "Qt6VirtualKeyboardQml.dll",
             "PySide6/Qt6Charts.dll",
             "pyside6\\Qt6Quick3DParticleEffects.dll",
             "PySide6/qml/QtQuick/Timeline/BlendTrees/qmldir",
