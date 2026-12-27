@@ -29,8 +29,8 @@
 
 | 随包组件 | 已对应的上游记录 | 仍需完成 |
 | --- | --- | --- |
-| Qt / PySide6 6.11.2 | [Qt 6.11.2 源码](https://download.qt.io/official_releases/qt/6.11/6.11.2/single/)；[PySide6 6.11.2 源码](https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.11.2-src/)。旧测试包的 Qt 媒体后端同时包含 avcodec-61 和 avformat-61 等 FFmpeg DLL。 | 从最终包读取这些 DLL 的完整 FFmpeg 构建信息，对上对应源码和许可；验证 Qt DLL 可替换。不能拿新版文档的 FFmpeg 版本替代实测。 |
-| OpenCV contrib 4.14.0.94 的视频后端 | 旧测试包的 `opencv_videoio_ffmpeg4140_64.dll` SHA-256 为 `131d7657a173f659de69e1e331916e4a9c0d8cf7bde7201a6988af6056b94853`；其 MD5 与 [OpenCV 4.14.0 WIN64 构建固定值](https://github.com/opencv/opencv/blob/4.14.0/3rdparty/ffmpeg/ffmpeg.cmake) 一致。该版本的[对应源码与构建分支](https://github.com/opencv/opencv_3rdparty/tree/ffmpeg/4.x_20260715_src)已定位。MD5 仅用于与上游记录比对，不作安全校验。 | 核对最终包是否仍是同一二进制；固定并整理源码、构建脚本、子依赖和对应许可材料。 |
+| Qt / PySide6 6.11.2 | [Qt 6.11.2 源码](https://download.qt.io/official_releases/qt/6.11/6.11.2/single/)；[PySide6 6.11.2 源码](https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.11.2-src/)。从旧测试包的 `avutil-59.dll` 直接读回 [FFmpeg 7.1.5](https://github.com/FFmpeg/FFmpeg/tree/n7.1.5)，报告 LGPL 2.1 或更高版本，采用 MSVC 动态构建，配置包含 zlib 1.3.1。 | 核对最终包 DLL 构建信息；整理与该构建匹配的源码（包括 Qt 构建脚本、外部库）及许可；实测 DLL 替换。 |
+| OpenCV contrib 4.14.0.94 的视频后端 | 旧测试包的 `opencv_videoio_ffmpeg4140_64.dll` SHA-256 为 `131d7657a173f659de69e1e331916e4a9c0d8cf7bde7201a6988af6056b94853`；其 MD5 与 [OpenCV 4.14.0 WIN64 构建固定值](https://github.com/opencv/opencv/blob/4.14.0/3rdparty/ffmpeg/ffmpeg.cmake) 一致。对应的[源码与构建提交](https://github.com/opencv/opencv_3rdparty/tree/33d5aa904ed04725cedd042394227520e49db453)已固定。MD5 仅用于与上游记录比对，不作安全校验。 | 核对最终包是否仍是同一二进制；整理源码、构建脚本、子依赖和对应许可材料。 |
 | 独立 FFmpeg / FFprobe / FFplay 9.0.2 | [Gyan 9.0.2 发行记录](https://github.com/GyanD/codexffmpeg/releases/tag/9.0.2)对应 FFmpeg 源码 `946fcce07b`；当前 ZIP 由脚本固定 SHA-256，含上游许可和构建 README。 | 仍需核齐该构建的外部编码库源码、补丁及构建材料。它不是上面 Qt 或 OpenCV 的 FFmpeg，不能共用对应源码。 |
 
 以上是当前候选的工程验证记录，不是已发布公告或对再分发许可的最终结论。已按 `v3.5.4` 准备版本说明，未创建标签。
