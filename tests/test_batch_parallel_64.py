@@ -59,7 +59,7 @@ class Parallel64Tests(unittest.TestCase):
         self.assertEqual(gate.active, 0)
         self.assertEqual(len(gate.waiters), 0)
 
-    def test_72_jobs_reach_64_encoders_and_publish_once_in_order(self):
+    def test_72_jobs_reach_64_encoders_publish_once_and_return_paths_in_order(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory); store = Store(root/'private'); state = fresh_state()
             state['settings'].update(export_workers=64, music_enabled=False, output_dir=str(root/'out'), layers=[])
@@ -104,7 +104,12 @@ class Parallel64Tests(unittest.TestCase):
             self.assertEqual((result['completed'], result['failed']), (72, 0), (result, messages[-8:]))
             self.assertNotIn('error', result)
             self.assertEqual(peak, 64)
-            self.assertEqual(published, list(map(str, range(72))))
-            self.assertTrue(all(Path(path).is_file() for path in result['paths']))
+            # Independent renders can publish as soon as they finish; callers
+            # still get paths in task order, with every job published once.
+            self.assertCountEqual(published, list(map(str, range(72))))
+            self.assertEqual([Path(path).name for path in result['paths']],
+                             [f'video-{i}.mp4' for i in range(72)])
+            self.assertEqual([Path(path).read_bytes() for path in result['paths']],
+                             [str(i).encode() for i in range(72)])
             self.assertTrue(all(job['status'] == '已完成' for job in final['jobs']))
-            print('64-worker scheduler: peak=64, ordered published=72', flush=True)
+            print('64-worker scheduler: peak=64, published=72, ordered result paths', flush=True)

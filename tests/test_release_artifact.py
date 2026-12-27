@@ -9,6 +9,9 @@ release_guard = run_path(
     str(Path(__file__).resolve().parents[1] / "packaging" / "check_release_artifact.py")
 )
 validate_release_archive = release_guard["validate_release_archive"]
+should_prune_qt = run_path(
+    str(Path(__file__).resolve().parents[1] / "packaging" / "prune_qt.py")
+)["should_prune"]
 
 
 REQUIRED = (
@@ -34,6 +37,27 @@ REQUIRED = (
 
 
 class ReleaseArtifactTests(unittest.TestCase):
+    def test_qt_pruning_targets_only_unused_modules(self):
+        for path in (
+            "PySide6/Qt6Charts.dll",
+            "pyside6\\Qt6Quick3DParticleEffects.dll",
+            "PySide6/qml/QtQuick/Timeline/BlendTrees/qmldir",
+            "PySide6/qml/QtQuick/VirtualKeyboard/Layouts/qtvkblayoutsplugin.dll",
+            "PySide6/plugins/qmltooling/qmldbg_quick3dprofiler.dll",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(should_prune_qt(path))
+        for path in (
+            "PySide6/Qt6Quick.dll",
+            "PySide6/Qt6WebEngineCore.dll",
+            "PySide6/qml/QtQuick/Controls/qmldir",
+            "PySide6/qml/QtMultimedia/qmldir",
+            "PySide6/plugins/multimedia/ffmpegmediaplugin.dll",
+            "OtherPackage/Qt6Charts.dll",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(should_prune_qt(path))
+
     def make_archive(self, names):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

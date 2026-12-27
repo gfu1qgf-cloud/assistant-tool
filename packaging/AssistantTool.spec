@@ -2,6 +2,7 @@
 import sys
 import os
 from pathlib import Path
+from runpy import run_path
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
@@ -195,14 +196,10 @@ a = Analysis(
     optimize=0,
 )
 
-# Qt's GUI hook discovers all platform input contexts. This app uses the
-# native Windows input context and does not use GPL-only Qt Virtual Keyboard.
-def is_virtual_keyboard(entry):
-    return "virtualkeyboard" in Path(entry[0]).name.casefold()
-
-
-a.binaries = [entry for entry in a.binaries if not is_virtual_keyboard(entry)]
-a.datas = [entry for entry in a.datas if not is_virtual_keyboard(entry)]
+# Qt hooks discover optional QML plugins this Widgets/WebEngine app does not
+# use. Keep Qt Multimedia, Quick/Quick Controls, and WebEngine intact.
+prune_qt = run_path(str(project_root / "packaging/prune_qt.py"))["prune_qt"]
+a.binaries, a.datas = prune_qt(a.binaries, a.datas)
 
 pyz = PYZ(a.pure)
 

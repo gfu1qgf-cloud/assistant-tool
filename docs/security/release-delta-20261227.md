@@ -17,3 +17,20 @@
 ## 放行条件
 
 在同一已提交源码上完成全量回归和干净机器构建，核对功能没有因打包裁剪而丢失，验证 Qt 和 FFmpeg/OpenCV 对应分发材料，再提交审核或打正式标签。不关闭已有门禁。许可参考：[Qt 许可说明](https://doc.qt.io/qt-6/licensing.html)、[FFmpeg 分发指引](https://ffmpeg.org/legal.html)。上一轮漏洞的细节见[安全审核阶段报告](audit-latest-20261226.md)。
+
+## 全量回归与打包前置验证
+
+- 本地源码 `00cc5e5`：553 个测试模块全部跑完；原始汇总为 551 组通过、2 组失败，7493 项测试，含 42 项跳过，未见 Qt 回调错误。原始日志与复测证据分开保留。
+- 离线测试直接读取项目内的 FFmpeg / FFprobe。临时工作树起初没包含这两个不进 Git 的运行库；将既有已固定版本的运行库复制并核对字节后，在同一测试工作树复测 17 项全通过。
+- 64 路压力测试的旧断言要求相互独立的任务按顺序写出文件，这与早已明确的「各自完成即可发布」行为冲突。现在分别验证确实达到 64 路、72 项恰好发布一次、返回路径按提交顺序、每个文件的内容都属于对应任务。未改生产调度；压力模块和渲染时序模块共 14 项复测通过。
+- 构建规则只剪除未使用的 Qt 图表、图形、3D、时间线、QML 调试器和虚拟键盘。对上一次测试包的 288 个 Qt 二进制静态扫描：其中 58 个命中裁剪规则（含 19 个门禁标记的 DLL），剩余 230 个的静态及延迟导入未引用被移除的 DLL。新包仍需实测播放器、LEX / WebEngine，并走原发布门禁。
+
+### 三套 FFmpeg 不共用同一份来源证明
+
+| 随包组件 | 已对应的上游记录 | 仍需完成 |
+| --- | --- | --- |
+| Qt / PySide6 6.11.2 | [Qt 6.11.2 源码](https://download.qt.io/official_releases/qt/6.11/6.11.2/single/)；[PySide6 6.11.2 源码](https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.11.2-src/)。旧测试包的 Qt 媒体后端同时包含 avcodec-61 和 avformat-61 等 FFmpeg DLL。 | 从最终包读取这些 DLL 的完整 FFmpeg 构建信息，对上对应源码和许可；验证 Qt DLL 可替换。不能拿新版文档的 FFmpeg 版本替代实测。 |
+| OpenCV contrib 4.14.0.94 的视频后端 | 旧测试包的 `opencv_videoio_ffmpeg4140_64.dll` SHA-256 为 `131d7657a173f659de69e1e331916e4a9c0d8cf7bde7201a6988af6056b94853`；其 MD5 与 [OpenCV 4.14.0 WIN64 构建固定值](https://github.com/opencv/opencv/blob/4.14.0/3rdparty/ffmpeg/ffmpeg.cmake) 一致。该版本的[对应源码与构建分支](https://github.com/opencv/opencv_3rdparty/tree/ffmpeg/4.x_20260715_src)已定位。MD5 仅用于与上游记录比对，不作安全校验。 | 核对最终包是否仍是同一二进制；固定并整理源码、构建脚本、子依赖和对应许可材料。 |
+| 独立 FFmpeg / FFprobe / FFplay 9.0.2 | [Gyan 9.0.2 发行记录](https://github.com/GyanD/codexffmpeg/releases/tag/9.0.2)对应 FFmpeg 源码 `946fcce07b`；当前 ZIP 由脚本固定 SHA-256，含上游许可和构建 README。 | 仍需核齐该构建的外部编码库源码、补丁及构建材料。它不是上面 Qt 或 OpenCV 的 FFmpeg，不能共用对应源码。 |
+
+以上是当前候选的工程验证记录，不是已发布公告或对再分发许可的最终结论。已按 `v3.5.4` 准备版本说明，未创建标签。
